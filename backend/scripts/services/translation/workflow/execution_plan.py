@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import logging
 from typing import TYPE_CHECKING
 
 from services.translation.artifacts import TranslationRunDiagnostics
@@ -19,6 +20,8 @@ from services.translation.workflow.scheduling.allocation import provider_adaptiv
 from services.translation.workflow.page_range import resolve_page_range
 from services.translation.workflow.batching.plan import effective_translation_batch_size
 
+_LOG = logging.getLogger(__name__)
+
 if TYPE_CHECKING:
     from services.translation.workflow.execution import TranslationExecutionRequest
 
@@ -33,6 +36,9 @@ class TranslationExecutionPlan:
     translation_context: TranslationControlContext
     run_diagnostics: TranslationRunDiagnostics
     glossary_entries: list[GlossaryEntry]
+    fixed_translations: dict[str, str]
+    agent_book_terms: list[GlossaryEntry]
+    agent_summary: dict
 
 
 def build_translation_execution_plan(request: TranslationExecutionRequest) -> TranslationExecutionPlan:
@@ -64,10 +70,39 @@ def build_translation_execution_plan(request: TranslationExecutionRequest) -> Tr
     print(f"rule profile: {policy_config.rule_profile_name}", flush=True)
 
     glossary_entries = normalize_glossary_entries(request.glossary_entries or [])
+    options = request.options if isinstance(request.options, dict) else {}
+    fixed_translations: dict[str, str] = {}
+    agent_book_terms: list[GlossaryEntry] = []
+    agent_summary: dict = {}
+    if str(options.get("toc", "off") or "off").strip().lower() == "agent":
+        try:
+            from services.translation.services.agents.toc_stage import annotate_document_with_fixed_translations
+            from services.translation.services.agents.toc_stage import prepare_toc_agent
 
+            preparation = prepare_toc_agent(
+                data,
+                output_dir=request.output_dir,
+                model=request.model,
+                base_url=request.base_url,
+                api_key=request.api_key,
+                glossary_entries=glossary_entries,
+                skip_titles=request.skip_title_translation,
+                mode="agent",
+                source_pdf_path=request.source_pdf_path,
+                context_mode=options.get("toc_context"),
+            )
+            fixed_translations = preparation.fixed_translations
+            agent_book_terms = preparation.book_terms
+            agent_summary = preparation.summary
+            annotate_document_with_fixed_translations(data, fixed_translations)
+        except Exception as error:  # noqa: BLE001 - opt-in agent setup must not block classic translation.
+            _LOG.warning("toc-agent setup failed; continuing with classic translation (%s: %s)", type(error).__name__, error)
+            agent_summary = {"mode": "agent", "status": "failed", "error": type(error).__name__}
+
+    context_glossary_entries = normalize_glossary_entries([*glossary_entries, *agent_book_terms])
     translation_context = build_translation_context_from_policy(
         policy_config,
-        glossary_entries=glossary_entries,
+        glossary_entries=context_glossary_entries,
         model=request.model,
         base_url=request.base_url,
         context_mode=request.context_mode,
@@ -115,4 +150,7 @@ def build_translation_execution_plan(request: TranslationExecutionRequest) -> Tr
         translation_context=translation_context,
         run_diagnostics=run_diagnostics,
         glossary_entries=glossary_entries,
+        fixed_translations=fixed_translations,
+        agent_book_terms=agent_book_terms,
+        agent_summary=agent_summary,
     )

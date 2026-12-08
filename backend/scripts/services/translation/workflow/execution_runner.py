@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import re
 from collections import Counter
 from typing import TYPE_CHECKING
@@ -16,6 +17,8 @@ if TYPE_CHECKING:
     from services.translation.workflow.execution import TranslationExecutionRequest
     from services.translation.workflow.execution_plan import TranslationExecutionPlan
 
+
+_LOG = logging.getLogger(__name__)
 
 _REQUEST_ID_RE = re.compile(r',?\s*"request_id"\s*:\s*"[^"]*"')
 
@@ -79,7 +82,27 @@ def run_translation_execution_plan(
             domain_guidance=plan.policy_config.domain_guidance,
             translation_context=plan.translation_context,
             run_diagnostics=plan.run_diagnostics,
+            fixed_translations=plan.fixed_translations,
         )
+    table_agent_summary = None
+    options = request.options if isinstance(request.options, dict) else {}
+    if str(options.get("tables", "off") or "off").strip().lower() == "agent":
+        try:
+            from services.translation.services.agents.tables_stage import translate_tables
+
+            table_agent_summary = translate_tables(
+                document=plan.data,
+                output_dir=request.output_dir,
+                api_key=request.api_key,
+                model=request.model,
+                base_url=request.base_url,
+                glossary_entries=plan.glossary_entries,
+                mode="agent",
+            )
+        except Exception as error:  # noqa: BLE001 - the original table stays available to rendering.
+            _LOG.warning("table-agent stage failed; retaining original tables (%s: %s)", type(error).__name__, error)
+            table_agent_summary = {"mode": "agent", "status": "failed", "error": type(error).__name__}
+
     total_items = sum(item["total_items"] for item in summaries)
     translated_items = sum(item["translated_items"] for item in summaries)
     if total_items and translated_items == 0 and blocking_untranslated_items(translated_pages_map):
@@ -116,9 +139,11 @@ def run_translation_execution_plan(
             "review_issue_count": review_summary.get("issue_count", 0),
             "review_has_errors": review_summary.get("has_errors", False),
             **({"invocation": request.invocation} if request.invocation else {}),
+            **({"toc_agent": plan.agent_summary} if plan.agent_summary else {}),
+            **({"table_agent": table_agent_summary} if table_agent_summary is not None else {}),
         },
     )
-    return {
+    result = {
         "output_dir": request.output_dir,
         "start_page": plan.start,
         "end_page": plan.stop,
@@ -138,3 +163,8 @@ def run_translation_execution_plan(
         "translation_context": plan.translation_context,
         "translation_run_diagnostics": plan.run_diagnostics,
     }
+    if plan.agent_summary:
+        result["toc_agent"] = plan.agent_summary
+    if table_agent_summary is not None:
+        result["table_agent"] = table_agent_summary
+    return result

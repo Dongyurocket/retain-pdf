@@ -59,6 +59,7 @@ def run_book_pipeline(
     source_cleanup_strategy: str = "pikepdf_text_strip",
     invocation: dict | None = None,
     force_full_reprocess: bool = False,
+    translation_options: dict | None = None,
     render_visual_prewarm_handle: RenderPrewarmHandle | None = None,
 ) -> dict:
     total_started = time.perf_counter()
@@ -90,6 +91,7 @@ def run_book_pipeline(
         memory_mode=memory_mode,
         invocation=invocation,
         force_full_reprocess=force_full_reprocess,
+        translation_options=translation_options,
     )
     translate_elapsed = time.perf_counter() - total_started
     diagnostics_path = output_dir.parent / ARTIFACTS_DIR_NAME / "translation_diagnostics.json"

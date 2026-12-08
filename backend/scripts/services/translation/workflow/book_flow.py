@@ -39,6 +39,7 @@ def translate_book_with_global_continuations(
     domain_guidance: str = "",
     translation_context: TranslationControlContext | None = None,
     run_diagnostics: TranslationRunDiagnostics | None = None,
+    fixed_translations: dict[str, str] | None = None,
 ) -> tuple[dict[int, list[dict]], list[dict]]:
     if translation_context is not None:
         domain_guidance = translation_context.merged_guidance
@@ -81,6 +82,12 @@ def translate_book_with_global_continuations(
         run_diagnostics=run_diagnostics,
     )
     finalize_orchestration_metadata_by_page(page_payloads)
+    if fixed_translations:
+        from services.translation.services.agents.toc_stage import apply_fixed_translations
+
+        fixed_count = apply_fixed_translations(page_payloads)
+        if fixed_count:
+            print(f"toc agent: fixed translation payloads={fixed_count}", flush=True)
     context_window_updates = annotate_translation_context_windows(
         page_payloads,
         mode=str(getattr(translation_context, "context_mode", "needed") if translation_context is not None else "needed"),

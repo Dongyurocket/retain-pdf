@@ -152,7 +152,11 @@ def main() -> None:
             timeout=getattr(args, "timeout_seconds", None),
             max_attempts=getattr(args, "max_retries", None),
             reasoning_effort=getattr(args, "reasoning_effort", ""),
-            extra_body=getattr(args, "options", None) if isinstance(getattr(args, "options", None), dict) else None,
+            extra_body=(
+                {key: value for key, value in args.options.items() if key not in {"tables", "toc", "toc_context"}}
+                if isinstance(getattr(args, "options", None), dict)
+                else None
+            ),
         ):
             result = translate_book_pipeline(
             source_json_path=source_json_path,
@@ -185,6 +189,7 @@ def main() -> None:
                 stage_spec_schema_version=stage_spec_schema_version,
             ),
             force_full_reprocess=bool(spec.params.options.get("bypass_cache", False)),
+            translation_options=spec.params.options,
         )
         elapsed = time.perf_counter() - started
         diagnostics_path = job_dirs.artifacts_dir / "translation_diagnostics.json"

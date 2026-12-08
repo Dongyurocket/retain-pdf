@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "retainpdf-table-agent"
+version = "4.2.6"
+description = "RetainPDF table agent: translates one table at a time in a bounded loop, checks every cell, and keeps the original table when it cannot finish"
+requires-python = ">=3.10"
+# 核心 retainpdf_table_agent 不依赖第三方库：模型调用、截图、排版都由调用方传进来（函数），测试钉着。
+dependencies = []
+
+[project.optional-dependencies]
+# The engine binds to this repository's services.translation package at runtime.
+engine = []
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = [
+  "retainpdf_table_agent",
+  "retainpdf_table_agent.prompts",
+  "retainpdf_table_agent_engine",
+]
+
+[tool.setuptools.package-data]
+"retainpdf_table_agent.prompts" = ["*.txt"]

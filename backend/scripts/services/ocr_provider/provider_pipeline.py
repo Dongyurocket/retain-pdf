@@ -449,6 +449,7 @@ def main() -> None:
                 spec.translation.options.get("bypass_cache", False)
             ),
             render_visual_prewarm_handle=render_visual_prewarm_handle,
+            translation_options=spec.translation.options,
         )
         summary_path = job_dirs.artifacts_dir / PIPELINE_SUMMARY_FILE_NAME
         write_pipeline_summary(
