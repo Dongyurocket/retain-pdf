@@ -6,7 +6,9 @@ from typing import Callable
 from services.document_schema import DocumentSchemaValidationError
 from services.document_schema import adapt_path_to_document_v1_with_report
 from services.document_schema import build_validation_report
+from services.document_schema.formula_number_ocr import attach_formula_numbers_from_page_images
 from services.document_schema.formula_numbers import attach_formula_numbers_from_pdf_text
+from services.document_schema.formula_numbers import repair_formula_number_separators
 from services.document_schema.provider_adapters.paddle.content_extract import build_lines as build_paddle_lines
 from services.document_schema.provider_adapters.paddle.content_extract import tighten_text_bbox as tighten_paddle_text_bbox
 from services.document_schema.reporting import build_normalization_summary
@@ -138,6 +140,10 @@ def rescale_document_geometry_to_pdf(document: dict, source_pdf_path: Path) -> d
                         scale_y,
                     )
         attach_formula_numbers_from_pdf_text(document, pdf)
+        # Scanned pages have no PDF text layer; inspect only unmatched formulas
+        # with the optional, locally bundled CPU OCR model.
+        attach_formula_numbers_from_page_images(document, pdf)
+        repair_formula_number_separators(document)
     finally:
         pdf.close()
     return document

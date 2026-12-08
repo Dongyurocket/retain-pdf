@@ -674,8 +674,11 @@ adapter 产出的当前版 `document.v1.json` 在进入主线前，会统一补�
 1. 同页、同一水平带内的 `formula_number` 块几何配对；
 2. 公式文本中的单一且无冲突 `\tag{...}` / `\tag*{...}`；
 3. 坐标缩放到 PDF 点后，从原 PDF 文字层的公式同行查找括号编号。
+4. 对没有 PDF 文字层的扫描页，对尚未配号的公式截图并使用可选的 `ocr_crop` CPU 小模型识别。
 
-候选距离含糊、编号跨栏或文字层编号落在无关正文中时不挂接。公式块记录 `text`、`label`、`source` 和 `in_latex`；几何配对还记录编号块 `block_id`，并在编号块的 `content.number_of_block_id` 与 `related_block_ids` 中保留反向关系。`validator.py` 校验编号字段及同页双向关系。
+截图识别只处理页面有可见内容、但 PDF 文字层为空的页面；每页渲染一次，在公式左右同一水平带窄条中检测最近字框，再扩边裁切识别。检测采用置信度、邻近文字、块遮挡、跨栏和多公式争用检查。识别引擎延迟导入 `rapidocr`，只使用包内带有固定 SHA-256 校验的 PP-OCRv6 small 模型，不联网下载；未安装、导入失败、模型缺失或设置 `RETAINPDF_FORMULA_NUMBER_OCR=0` 时只跳过截图识别，并在 `derived.formula_numbers.ocr_crop.skipped` 记录原因。通过 `retainpdf-core[scan-ocr]` 可显式安装可选依赖。
+
+候选距离含糊、编号跨栏或文字层编号落在无关正文中时不挂接。公式块记录 `text`、`label`、`source` 和 `in_latex`；几何配对还记录编号块 `block_id`，并在编号块的 `content.number_of_block_id` 与 `related_block_ids` 中保留反向关系。截图识别若丢失章节号与序号间的点（如 `(57)` 或 `(5 7)`），仅在全书阅读顺序的前后编号能唯一证明修复结果时补点；未能修复的可疑截图编号会丢弃并计入 `ocr_crop.rejected.unrepaired`。`validator.py` 校验编号字段及同页双向关系。
 
 ## `tags / markers / derived` 分层
 

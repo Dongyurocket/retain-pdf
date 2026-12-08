@@ -257,7 +257,8 @@
           "enum": [
             "layout_block",
             "latex_tag",
-            "pdf_text_layer"
+            "pdf_text_layer",
+            "ocr_crop"
           ]
         },
         "in_latex": {
@@ -266,6 +267,14 @@
         "block_id": {
           "type": "string",
           "minLength": 1
+        },
+        "repaired": {
+          "type": "boolean",
+          "description": "The separator was restored from neighbouring formula numbers."
+        },
+        "repaired_from": {
+          "type": "string",
+          "description": "The OCR number before its separator was restored."
         }
       }
     },

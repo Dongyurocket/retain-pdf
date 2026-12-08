@@ -119,6 +119,7 @@ def test_pdf_text_layer_attaches_same_line_number_when_other_sources_are_absent(
     assert formula["content"]["formula_number"]["label"] == "3"
     assert formula["content"]["formula_number"]["source"] == "pdf_text_layer"
     validate_document_payload(normalized)
+    assert normalized["derived"]["formula_numbers"]["numbered"]["ocr_crop"] == 0
 
 
 def test_pdf_text_layer_ignores_unrelated_prose_numbers(tmp_path: Path) -> None:
@@ -133,3 +134,4 @@ def test_pdf_text_layer_ignores_unrelated_prose_numbers(tmp_path: Path) -> None:
 
     assert "formula_number" not in normalized["pages"][0]["blocks"][0]["content"]
     validate_document_payload(normalized)
+    assert normalized["derived"]["formula_numbers"]["numbered"]["ocr_crop"] == 0

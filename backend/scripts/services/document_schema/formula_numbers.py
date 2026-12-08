@@ -5,7 +5,9 @@ import re
 SOURCE_LAYOUT_BLOCK = "layout_block"
 SOURCE_LATEX_TAG = "latex_tag"
 SOURCE_PDF_TEXT_LAYER = "pdf_text_layer"
-FORMULA_NUMBER_SOURCES = (SOURCE_LAYOUT_BLOCK, SOURCE_LATEX_TAG, SOURCE_PDF_TEXT_LAYER)
+SOURCE_OCR_CROP = "ocr_crop"
+FORMULA_NUMBER_SOURCES = (SOURCE_LAYOUT_BLOCK, SOURCE_LATEX_TAG, SOURCE_PDF_TEXT_LAYER, SOURCE_OCR_CROP)
+REPAIRABLE_SOURCES = (SOURCE_LAYOUT_BLOCK, SOURCE_LATEX_TAG, SOURCE_OCR_CROP)
 
 VERTICAL_TOLERANCE_RATIO = 0.4
 MAX_GAP_RATIO = 0.5
@@ -120,6 +122,7 @@ def _new_summary() -> dict:
         "numbered": {source: 0 for source in FORMULA_NUMBER_SOURCES},
         "number_block_count": 0,
         "unpaired_number_blocks": {},
+        "repaired": 0,
     }
 
 
@@ -336,6 +339,130 @@ def _overlap_area(left: list[float], right: list[float]) -> float:
     return width * height if width > 0 and height > 0 else 0.0
 
 
+def _inside(box: list[float], container: list[float], slack: float = 1.0) -> bool:
+    return (
+        box[0] >= container[0] - slack
+        and box[1] >= container[1] - slack
+        and box[2] <= container[2] + slack
+        and box[3] <= container[3] + slack
+    )
+
+
+def _is_paragraph_like(block: dict, box: list[float], number_box: list[float]) -> bool:
+    content = _content(block)
+    if str(content.get("kind", block.get("type", "")) or "").strip().lower() != "text":
+        return False
+    return box[3] - box[1] > 2 * (number_box[3] - number_box[1])
+
+
+def _different_column(
+    *,
+    number_box: list[float],
+    formula_box: list[float],
+    paragraphs: list[list[float]],
+    near: float,
+) -> bool:
+    number_center_x = (number_box[0] + number_box[2]) / 2
+    number_width = number_box[2] - number_box[0]
+    for box in paragraphs:
+        if box[2] - box[0] < 3 * number_width:
+            continue
+        vertical_gap = max(box[1] - number_box[3], number_box[1] - box[3], 0.0)
+        if vertical_gap > near or not box[0] <= number_center_x <= box[2]:
+            continue
+        if min(box[2], formula_box[2]) <= max(box[0], formula_box[0]):
+            return True
+    return False
+
+
+def number_position_blocked(
+    *,
+    box: list[float],
+    side: str,
+    formula: dict,
+    blocks: list[dict],
+    page_height: float,
+) -> bool:
+    """Reject a detected number that belongs to another block, column, or text row."""
+    formula_box = _bbox(formula)
+    if formula_box is None:
+        return True
+    number_boxes = [_bbox(block) for block in blocks if is_formula_number_block(block)]
+    if any(
+        number_box and (_inside(box, number_box) or _overlap_area(box, number_box) > 0)
+        for number_box in number_boxes
+    ):
+        return True
+
+    other_blocks = [
+        (block, block_box)
+        for block in blocks
+        if block is not formula
+        and not is_formula_number_block(block)
+        and (block_box := _bbox(block)) is not None
+    ]
+    covering = [(block, block_box) for block, block_box in other_blocks if _overlap_area(box, block_box) > 0]
+    if any(parse_number_text(_text(block), strict=True) is None for block, _block_box in covering):
+        return True
+
+    x_from, x_to = (formula_box[2], box[0]) if side == "right" else (box[2], formula_box[0])
+    y_center = (box[1] + box[3]) / 2
+    half_band = max(1e-6, (box[3] - box[1]) / 4)
+    covering_ids = {id(block) for block, _block_box in covering}
+    for block, block_box in other_blocks:
+        if id(block) in covering_ids:
+            continue
+        if block_box[3] <= y_center - half_band or block_box[1] >= y_center + half_band:
+            continue
+        if min(block_box[2], x_to) > max(block_box[0], x_from):
+            return True
+
+    paragraphs = [
+        block_box
+        for block, block_box in other_blocks
+        if _is_paragraph_like(block, block_box, box)
+    ]
+    return _different_column(
+        number_box=box,
+        formula_box=formula_box,
+        paragraphs=paragraphs,
+        near=0.1 * page_height,
+    )
+
+
+def block_bbox(block: dict) -> list[float] | None:
+    """Return a block's valid bbox, preferring normalized geometry."""
+    return _bbox(block)
+
+
+def page_size(page: dict) -> tuple[float, float]:
+    """Return page dimensions, estimating missing values from its blocks."""
+    blocks = [block for block in page.get("blocks", []) or [] if isinstance(block, dict)]
+    return _page_size(page, blocks)
+
+
+def pending_formulas(blocks: list[dict]) -> list[dict]:
+    return [
+        block
+        for block in blocks
+        if is_formula_block(block) and not isinstance(_content(block).get("formula_number"), dict)
+    ]
+
+
+def attach_found_number(formula: dict, *, text: str, label: str, source: str) -> None:
+    _attach(
+        formula,
+        _number_record(text=text, label=label, source=source, in_latex=latex_tag_number(_text(formula)) is not None),
+    )
+
+
+def count_numbered(document: dict, source: str, count: int) -> None:
+    summary = (document.get("derived") or {}).get("formula_numbers")
+    if count and isinstance(summary, dict):
+        numbered = summary.setdefault("numbered", {})
+        numbered[source] = int(numbered.get(source, 0)) + count
+
+
 def _text_layer_candidates(
     formula: dict,
     blocks: list[dict],
@@ -451,15 +578,193 @@ def attach_formula_numbers_from_pdf_text(document: dict, pdf) -> int:
     return attached
 
 
+# ---- Repair separators dropped by OCR ---------------------------------------------------------------
+
+_CHAPTER_NUMBER_RE = re.compile(r"^(\d{1,3})([.\-])(\d{1,4})([a-z]?)$")
+_JOINED_NUMBER_RE = re.compile(r"^(\d{2,5})([a-z]?)$")
+_SPACED_NUMBER_RE = re.compile(r"^(\d{1,3}) (\d{1,4})([a-z]?)$")
+MAX_REPAIR_RUN = 12
+
+
+def _chapter_number(label: str) -> tuple[int, int, str, str] | None:
+    match = _CHAPTER_NUMBER_RE.fullmatch(label)
+    if match is None or (len(match.group(3)) > 1 and match.group(3).startswith("0")):
+        return None
+    chapter, separator, sequence, letter = match.groups()
+    return int(chapter), int(sequence), letter, separator
+
+
+def _separator_splits(label: str) -> list[tuple[int, int, str]] | None:
+    spaced = _SPACED_NUMBER_RE.fullmatch(label)
+    if spaced:
+        pieces = [(spaced.group(1), spaced.group(2), spaced.group(3))]
+    else:
+        joined = _JOINED_NUMBER_RE.fullmatch(label)
+        if joined is None:
+            return None
+        digits, letter = joined.groups()
+        pieces = [(digits[:cut], digits[cut:], letter) for cut in range(1, len(digits))]
+    result = []
+    for chapter, sequence, letter in pieces:
+        if chapter.startswith("0") or sequence.startswith("0") or len(chapter) > 3:
+            continue
+        result.append((int(chapter), int(sequence), letter))
+    return result
+
+
+def _follows(previous: tuple[int, int, str], current: tuple[int, int, str]) -> bool:
+    previous_chapter, previous_sequence, previous_letter = previous
+    chapter, sequence, letter = current
+    if chapter == previous_chapter and sequence == previous_sequence + 1:
+        return letter in ("", "a")
+    if chapter == previous_chapter and sequence == previous_sequence and previous_letter:
+        return letter == chr(ord(previous_letter) + 1)
+    return chapter == previous_chapter + 1 and sequence == 1 and letter in ("", "a")
+
+
+def _reading_sequence(document: dict) -> list[dict]:
+    numbered = []
+    for page in document.get("pages", []) or []:
+        page_blocks = [block for block in page.get("blocks", []) or [] if isinstance(block, dict)]
+        ordered = sorted(
+            enumerate(page_blocks),
+            key=lambda item: (
+                item[1].get("reading_order") if isinstance(item[1].get("reading_order"), int) else item[0],
+                item[0],
+            ),
+        )
+        numbered.extend(
+            block
+            for _index, block in ordered
+            if is_formula_block(block) and isinstance(_content(block).get("formula_number"), dict)
+        )
+    return numbered
+
+
+def _rebracket(text: str, label: str) -> str:
+    raw = str(text or "").strip()
+    if raw and raw[0] in _OPEN and raw[-1] in _CLOSE:
+        return f"{raw[0]}{label}{raw[-1]}"
+    return f"({label})"
+
+
+def repair_formula_number_separators(
+    document: dict,
+    *,
+    sources: tuple[str, ...] = REPAIRABLE_SOURCES,
+    drop_sources: tuple[str, ...] = (SOURCE_OCR_CROP,),
+) -> tuple[int, int]:
+    """Restore OCR-lost chapter separators using unambiguous neighbouring numbers."""
+    sequence = _reading_sequence(document)
+    records = [_content(block)["formula_number"] for block in sequence]
+    candidates = [
+        str(record.get("source", "")) in sources
+        and not record.get("repaired")
+        and _separator_splits(str(record.get("label", ""))) is not None
+        for record in records
+    ]
+    repaired = dropped = 0
+    index = 0
+    while index < len(records):
+        if not candidates[index]:
+            index += 1
+            continue
+        end = index
+        while end < len(records) and candidates[end]:
+            end += 1
+        before = _neighbour_anchor(records, index - 1)
+        after = _neighbour_anchor(records, end)
+        fixed = _repair_run(records[index:end], before, after)
+        repaired += fixed
+        if not fixed:
+            same_chapter = before is not None and after is not None and before[0] == after[0]
+            for block, record in zip(sequence[index:end], records[index:end]):
+                source = str(record.get("source", ""))
+                label = str(record.get("label", ""))
+                if source in drop_sources and (
+                    _SPACED_NUMBER_RE.fullmatch(label)
+                    or (same_chapter and _JOINED_NUMBER_RE.fullmatch(label))
+                ):
+                    del _content(block)["formula_number"]
+                    dropped += 1
+                    _count_dropped(document, source)
+        index = end
+    summary = (document.get("derived") or {}).get("formula_numbers")
+    if isinstance(summary, dict) and (repaired or "repaired" in summary):
+        summary["repaired"] = int(summary.get("repaired", 0)) + repaired
+    return repaired, dropped
+
+
+def _neighbour_anchor(records: list[dict], position: int) -> tuple[int, int, str, str] | None:
+    if not 0 <= position < len(records):
+        return None
+    return _chapter_number(str(records[position].get("label", "")))
+
+
+def _repair_run(
+    run: list[dict],
+    before: tuple[int, int, str, str] | None,
+    after: tuple[int, int, str, str] | None,
+) -> int:
+    if before is None or after is None or before[3] != after[3] or len(run) > MAX_REPAIR_RUN:
+        return 0
+    options = [_separator_splits(str(record.get("label", ""))) or [] for record in run]
+    solutions: list[list[tuple[int, int, str]]] = []
+
+    def search(previous: tuple[int, int, str], chosen: list[tuple[int, int, str]]) -> None:
+        if len(solutions) > 1:
+            return
+        if len(chosen) == len(options):
+            if _follows(previous, after[:3]):
+                solutions.append(list(chosen))
+            return
+        for option in options[len(chosen)]:
+            if _follows(previous, option):
+                search(option, [*chosen, option])
+
+    search(before[:3], [])
+    if len(solutions) != 1:
+        return 0
+    separator = before[3]
+    for record, (chapter, sequence, letter) in zip(run, solutions[0]):
+        label = f"{chapter}{separator}{sequence}{letter}"
+        record["repaired_from"] = record.get("text", "")
+        record["text"] = _rebracket(str(record.get("text", "")), label)
+        record["label"] = label
+        record["repaired"] = True
+    return len(run)
+
+
+def _count_dropped(document: dict, source: str) -> None:
+    summary = (document.get("derived") or {}).get("formula_numbers")
+    if not isinstance(summary, dict):
+        return
+    numbered = summary.setdefault("numbered", {})
+    numbered[source] = max(0, int(numbered.get(source, 0)) - 1)
+    if source == SOURCE_OCR_CROP:
+        stats = summary.setdefault(SOURCE_OCR_CROP, {})
+        rejected = stats.setdefault("rejected", {})
+        rejected["unrepaired"] = int(rejected.get("unrepaired", 0)) + 1
+
+
 __all__ = [
     "FORMULA_NUMBER_SOURCES",
+    "REPAIRABLE_SOURCES",
     "SOURCE_LAYOUT_BLOCK",
     "SOURCE_LATEX_TAG",
+    "SOURCE_OCR_CROP",
     "SOURCE_PDF_TEXT_LAYER",
     "attach_formula_numbers",
     "attach_formula_numbers_from_pdf_text",
+    "attach_found_number",
+    "block_bbox",
+    "count_numbered",
     "is_formula_block",
     "is_formula_number_block",
     "latex_tag_number",
+    "number_position_blocked",
+    "page_size",
     "parse_number_text",
+    "pending_formulas",
+    "repair_formula_number_separators",
 ]
