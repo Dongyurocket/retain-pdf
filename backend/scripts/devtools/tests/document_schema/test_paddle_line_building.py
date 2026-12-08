@@ -10,10 +10,6 @@ sys.path.insert(0, str(REPO_SCRIPTS_ROOT))
 
 from services.document_schema import adapt_path_to_document_v1_with_report
 from services.document_schema.provider_adapters.paddle import looks_like_paddle_layout
-from services.document_schema.provider_adapters.paddle.column_signals import (
-    analyze_page_column_signals,
-)
-from services.document_schema.provider_adapters.paddle.body_repair import repair_body_cross_column_blocks
 from services.document_schema.provider_adapters.paddle.content_extract import build_lines
 from services.document_schema.provider_adapters.paddle.content_extract import build_segments
 from services.document_schema.provider_adapters.paddle.page_reader import build_page_spec

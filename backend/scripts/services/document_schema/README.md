@@ -306,7 +306,6 @@ Paddle 当前 rich-content trace 也已经继续拆分成三层：
 
 新 provider 可以参考：
 
-- `services/document_schema/provider_adapters/provider_adapter_template.py`
 - `services/document_schema/provider_adapters/paddle/`
 
 后续新增 OCR provider 时，正确做法是：

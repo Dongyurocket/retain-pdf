@@ -42,7 +42,6 @@ RENDERING_ALLOWED_ROOT_DIRS = {
 }
 RENDERING_ALLOWED_ROOT_FILES = {
     "__init__.py",
-    "performance.py",
     "README.md",
 }
 RENDERING_LAYER_IMPORT_RULES: dict[str, tuple[str, ...]] = {

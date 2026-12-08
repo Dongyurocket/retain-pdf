@@ -289,10 +289,6 @@ class TranslationDirectTypstFastPathTests(unittest.TestCase):
             "services.translation.llm.shared.control_context",
             REPO_SCRIPTS_ROOT / "services" / "translation" / "llm" / "shared" / "control_context.py",
         )
-        placeholder_guard = _load_module(
-            "services.translation.llm.placeholder_guard",
-            REPO_SCRIPTS_ROOT / "services" / "translation" / "llm" / "placeholder_guard.py",
-        )
         item = {
             "item_id": "p001-b002",
             "page_idx": 0,

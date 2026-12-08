@@ -7,7 +7,7 @@ sys.path.insert(0, str(REPO_SCRIPTS_ROOT))
 
 
 from services.translation.services.classification.page_classifier import _candidate_record
-from services.translation.llm.style_hints import structure_style_hint
+from services.translation.core.text_rules import structure_style_hint
 
 
 def test_structure_style_hint_prefers_top_level_structure_role() -> None:

@@ -8,7 +8,8 @@ REPO_SCRIPTS_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_SCRIPTS_ROOT))
 
 
-from services.translation.llm import placeholder_guard
+from services.translation.llm.validation.english_residue import looks_like_untranslated_english_output
+from services.translation.llm.validation.english_residue import should_force_translate_body_text
 from services.translation.llm.providers.deepseek.client import _extract_stream_delta_text
 from services.translation.llm.shared import cache
 from services.translation.llm.shared.orchestration import segment_routing
@@ -37,8 +38,8 @@ def test_citation_rich_body_text_still_forces_translation() -> None:
         "protected_source_text": source_text,
     }
 
-    assert placeholder_guard.should_force_translate_body_text(item)
-    assert placeholder_guard.looks_like_untranslated_english_output(item, source_text)
+    assert should_force_translate_body_text(item)
+    assert looks_like_untranslated_english_output(item, source_text)
 
 
 def test_apply_translation_salvages_reasoning_leak_final_answer() -> None:

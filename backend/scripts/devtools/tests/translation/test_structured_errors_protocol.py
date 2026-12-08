@@ -53,7 +53,7 @@ def test_direct_typst_protocol_shell_is_classified_as_translation_not_render():
     trace = (
         'File "/Applications/RetainPDF.app/Contents/Resources/backend/scripts/'
         'services/translation/llm/shared/orchestration/direct_typst.py", line 399\n'
-        "services.translation.llm.placeholder_guard.TranslationProtocolError: "
+        "services.translation.llm.validation.errors.TranslationProtocolError: "
         "p007-b004: translated output still contains protocol/json shell"
     )
 

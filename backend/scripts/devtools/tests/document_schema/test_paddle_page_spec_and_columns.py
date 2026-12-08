@@ -3,7 +3,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-
 REPO_SCRIPTS_ROOT = Path(__file__).resolve().parents[3]
 REPO_ROOT = REPO_SCRIPTS_ROOT.parent
 sys.path.insert(0, str(REPO_SCRIPTS_ROOT))
@@ -13,7 +12,6 @@ from services.document_schema.provider_adapters.paddle import looks_like_paddle_
 from services.document_schema.provider_adapters.paddle.column_signals import (
     analyze_page_column_signals,
 )
-from services.document_schema.provider_adapters.paddle.body_repair import repair_body_cross_column_blocks
 from services.document_schema.provider_adapters.paddle.content_extract import build_lines
 from services.document_schema.provider_adapters.paddle.page_reader import build_page_spec
 from services.document_schema.provider_adapters.paddle.adapter import build_paddle_document
@@ -21,7 +19,6 @@ from services.document_schema.provider_adapters.paddle.relations import classify
 from services.translation.core.ocr.json_extractor import extract_text_items
 from foundation.shared.job_dirs import ensure_job_dirs
 from foundation.shared.job_dirs import resolve_job_dirs
-
 
 PADDLE_FIXTURE_JSON = REPO_ROOT / "rust_api" / "src" / "ocr_provider" / "paddle" / "json_full.json"
 PADDLE_SCI_FIXTURE_JSON = REPO_ROOT / "rust_api" / "src" / "ocr_provider" / "paddle" / "json_sci.json"
@@ -58,7 +55,6 @@ def test_paddle_column_signals_ignore_header_footer_false_positives() -> None:
     assert signals["suspected_count"] == 0
     assert signals["suspected_orders"] == []
 
-
 def test_paddle_column_signals_detect_sparse_double_column_empty_slot() -> None:
     signals = analyze_page_column_signals(
         parsing_res_list=[
@@ -83,86 +79,6 @@ def test_paddle_column_signals_detect_sparse_double_column_empty_slot() -> None:
 
     assert signals["column_layout_mode"] == "double"
     assert signals["suspected_orders"] == [1, 2]
-
-
-def test_paddle_page_spec_marks_empty_bbox_and_absorber_blocks() -> None:
-    page_spec = build_page_spec(
-        page_payload={
-            "prunedResult": {
-                "width": 1200,
-                "height": 1600,
-                "model_settings": {"enable_body_repair": True},
-                "parsing_res_list": [
-                    {
-                        "block_label": "text",
-                        "block_content": "left support text",
-                        "block_bbox": [100, 100, 360, 160],
-                    },
-                    {
-                        "block_label": "text",
-                        "block_content": "left merged text absorbed from right column",
-                        "block_bbox": [100, 220, 380, 300],
-                    },
-                    {
-                        "block_label": "text",
-                        "block_content": "",
-                        "block_bbox": [760, 220, 1040, 300],
-                    },
-                    {
-                        "block_label": "text",
-                        "block_content": "right support text",
-                        "block_bbox": [760, 360, 1040, 430],
-                    },
-                    {
-                        "block_label": "text",
-                        "block_content": "another right support text",
-                        "block_bbox": [760, 480, 1040, 550],
-                    },
-                ],
-                "layout_det_res": {"boxes": []},
-            },
-            "markdown": {"text": "", "images": {}},
-            "outputImages": {},
-            "inputImage": "",
-        },
-        page_index=0,
-        page_meta={"width": 1200, "height": 1600},
-        preprocessed_image="",
-    )
-
-    blocks = page_spec["blocks"]
-    absorber = blocks[1]["metadata"]
-    empty_peer = blocks[2]["metadata"]
-    page_metadata = page_spec["metadata"]
-
-    assert blocks[1]["text"] == "left merged text absorbed"
-    assert blocks[2]["text"] == "from right column"
-
-    assert absorber["provider_body_repair_attempted"] is True
-    assert absorber["provider_body_repair_applied"] is True
-    assert absorber["provider_body_repair_role"] == "absorber"
-    assert absorber["provider_suspected_peer_block_id"] == "p001-b0002"
-    assert absorber["body_repair_attempted"] is True
-    assert absorber["body_repair_applied"] is True
-    assert absorber["body_repair_role"] == "absorber"
-    assert absorber["body_repair_peer_block_id"] == "p001-b0002"
-
-    assert empty_peer["provider_body_repair_attempted"] is True
-    assert empty_peer["provider_body_repair_applied"] is True
-    assert empty_peer["provider_body_repair_role"] == "peer"
-    assert empty_peer["provider_suspected_peer_block_id"] == "p001-b0001"
-    assert empty_peer["body_repair_attempted"] is True
-    assert empty_peer["body_repair_applied"] is True
-    assert empty_peer["body_repair_role"] == "peer"
-    assert empty_peer["body_repair_peer_block_id"] == "p001-b0001"
-
-    assert page_metadata["suspected_cross_column_merge_block_count"] == 0
-    assert page_metadata["text_missing_but_bbox_present_count"] == 0
-    assert page_metadata["peer_block_absorbed_text_count"] == 0
-    assert page_metadata["body_repair_pair_count"] == 1
-    assert page_metadata["body_repair_block_count"] == 2
-    assert page_metadata["body_repair_block_ids"] == ["p001-b0001", "p001-b0002"]
-
 
 def test_paddle_page_spec_marks_text_title_and_vision_footnote_translation_candidates() -> None:
     page_payload = {
@@ -251,7 +167,6 @@ def test_paddle_page_spec_marks_text_title_and_vision_footnote_translation_candi
         "Note: Values are averaged over three runs.",
     ]
 
-
 def test_paddle_content_label_becomes_translatable_toc() -> None:
     page_payload = {
         "prunedResult": {
@@ -302,7 +217,6 @@ def test_paddle_content_label_becomes_translatable_toc() -> None:
     assert items[0].structure_role == "table_of_contents"
     assert items[0].toc_entries
 
-
 def test_paddle_body_numbered_line_block_preserves_text_flow() -> None:
     page_payload = {
         "prunedResult": {
@@ -347,4 +261,3 @@ def test_paddle_body_numbered_line_block_preserves_text_flow() -> None:
         "4. University of Michigan",
     ]
     assert block["content"]["text_flow"] == "preserve_lines"
-

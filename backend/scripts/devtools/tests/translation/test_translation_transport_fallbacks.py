@@ -246,9 +246,9 @@ class TranslationTransportFallbackTests(unittest.TestCase):
             "services.translation.llm.shared.control_context",
             REPO_SCRIPTS_ROOT / "services" / "translation" / "llm" / "shared" / "control_context.py",
         )
-        placeholder_module = _load_module(
-            "services.translation.llm.placeholder_guard",
-            REPO_SCRIPTS_ROOT / "services" / "translation" / "llm" / "placeholder_guard.py",
+        validation_errors = _load_module(
+            "services.translation.llm.validation.errors",
+            REPO_SCRIPTS_ROOT / "services" / "translation" / "llm" / "validation" / "errors.py",
         )
         context = control_module.build_translation_control_context()
         batch = [
@@ -273,7 +273,7 @@ class TranslationTransportFallbackTests(unittest.TestCase):
             "p001-b001": {"decision": "keep_origin", "translated_text": "", "final_status": "kept_origin"},
             "p001-b002": {"decision": "translate", "translated_text": "这一段应该直接接受。", "final_status": "translated"},
         }
-        suspicious_error = placeholder_module.SuspiciousKeepOriginError("p001-b001", batch_result)
+        suspicious_error = validation_errors.SuspiciousKeepOriginError("p001-b001", batch_result)
         retried_items: list[str] = []
 
         def fake_single(item, **kwargs):

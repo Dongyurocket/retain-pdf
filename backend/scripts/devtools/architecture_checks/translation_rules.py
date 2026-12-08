@@ -99,20 +99,10 @@ TRANSLATION_WORKFLOW_PRIVATE_IMPORT_EXCEPTIONS: dict[Path, tuple[str, ...]] = {
     Path("workflow/stages.py"): (
         "services.translation.workflow.phases.repair._agent_repair_limit_from_env",
     ),
-    Path("workflow/workers.py"): (
-        "services.translation.workflow.scheduling.allocation._",
-    ),
-    Path("workflow/batch_plan.py"): (
-        "services.translation.workflow.scheduling.allocation._",
-    ),
     Path("workflow/batch_runner.py"): (
         "services.translation.workflow.batching.executor._translate_batch_or_keep_origin",
         "services.translation.workflow.scheduling.failures._failed_results_for_unhandled_batch_exception",
         "services.translation.workflow.scheduling.tail_retry._",
-    ),
-    Path("workflow/batch_plan.py"): (
-        "services.translation.workflow.batching.plan._",
-        "services.translation.workflow.scheduling.allocation._",
     ),
     Path("workflow/execution_plan.py"): (
         "services.translation.workflow.scheduling.allocation._adaptive_floor_limit",
@@ -218,7 +208,6 @@ TRANSLATION_LAYER_IMPORT_RULES: dict[str, tuple[str, ...]] = {
     "context": (
         "services.translation.services.context",
         "services.translation.llm.shared.control_context",
-        "services.translation.llm.style_hints",
         "services.translation.services.policy",
         "services.translation.services.terms",
     ),

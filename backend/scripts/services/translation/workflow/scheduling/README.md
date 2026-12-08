@@ -11,8 +11,7 @@
 
 它不应该决定某个 block 是否翻译，不应该构造 prompt，也不应该实现 provider HTTP 调用。
 
-后续需要迁移的当前源文件：
+后续需要整理的当前源文件：
 
 - `workflow/batch_runner.py`
-- `workflow/workers.py`
 - `workflow/batching/pending_units.py` 里和调度相关的部分

@@ -27,11 +27,9 @@
 ## 推荐入口
 
 - `scripts/entrypoints/run_provider_case.py`
-  本地人工使用时优先走这个通用入口名。它是中性入口名，不把 provider 名字写死。
+  Provider-only 本地入口，调用 `services/ocr_provider/provider_pipeline.py`，不把具体 provider 写进入口名。
 - `mineru_pipeline.py`
-  `entrypoints/run_provider_case.py` 背后的稳定实现。
-- `mineru_job.py`
-  只做解析和解包，适合先拿 MinerU 结果再手动接翻译。
+  完整 OCR、翻译和渲染流程入口；`.github/workflows/translate-sample-pdf.yml` 仍调用它跑 sample 模式。
 - `mineru_api.py`
   最底层 API 调用封装，只在需要直接调 MinerU 接口时使用。
 - `scripts/devtools/tools/mineru_api_example.py`
@@ -67,13 +65,15 @@
   只负责 MinerU provider 私有产物文件名、目录名
 - `job_flow.py`
   只负责任务编排、下载解包和持久化
+- `services/ocr_provider/provider_pipeline.py`
+  负责 provider-backed OCR 阶段，并通过 `job_flow.py` 整理 MinerU 原始产物
 - `mineru_pipeline.py`
-  只负责把规范化后的 OCR 输入送进翻译/渲染主链路
+  保留完整 sample workflow 所需的 OCR、翻译和渲染编排
 
 注意：
 
 - 主线 `pipeline_summary.json`、stdout labels、source-json 选择规则都已经收口到 `services/pipeline_shared/`
-- `services/mineru/` 不再承担任何共享规范壳
+- `services/mineru/` 不承担共享规范壳；独立 `mineru_job.py` 已退出，`mineru_pipeline.py` 仅由 sample workflow 保留调用。
 
 现在这条链路已经通过 `services/document_schema/adapters.py` 暴露为统一 adapter，
 也就是 MinerU 不再直接把自己的原始结构泄漏到翻译主线。
@@ -82,7 +82,7 @@
 
 典型链路是：
 
-1. `mineru_job.py` 或 `mineru_pipeline.py` 向 MinerU 提交 PDF
+1. `entrypoints/run_provider_case.py` 或 Rust provider stage 通过 OCR provider service 向 MinerU 提交 PDF
 2. 轮询直到任务完成
 3. 下载并解包结果
 4. 把原始 PDF 复制到 `source`

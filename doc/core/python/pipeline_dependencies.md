@@ -31,7 +31,7 @@ Regenerate with:
 | `fitz` | `PyMuPDF` | yes | yes | `runtime/pipeline/render_mode.py`, `runtime/pipeline/render_stage.py`, `services/document_schema/normalize_pipeline.py` |
 | `pikepdf` | `pikepdf` | yes | no | `services/rendering/source/compression/image_ops.py`, `services/rendering/source/compression/image_pipeline.py`, `services/rendering/source/preparation/hidden_text_strip.py` |
 | `pytest` | `pytest` | no | yes | `devtools/tests/rendering/test_typst_render_refactor.py`, `devtools/tests/translation/test_formula_math_markers.py` |
-| `requests` | `requests` | yes | yes | `services/mineru/artifacts.py`, `services/mineru/mineru_api.py`, `services/mineru/mineru_job.py` |
+| `requests` | `requests` | yes | yes | `services/mineru/artifacts.py`, `services/mineru/mineru_api.py` |
 | `urllib3` | `urllib3` | yes | no | `services/translation/llm/providers/deepseek/client.py` |
 
 ## Existing Requirement Files
