@@ -20,6 +20,14 @@ import requests
 TRANSIENT_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
 NON_RETRYABLE_STATUS_CODES = frozenset({400, 401, 402, 403})
 QUOTA_STATUS_CODE = 402
+NON_RETRYABLE_BUSINESS_MARKERS = {
+    "upstream_model_unavailable": ("model_not_found", "model_not_exist", "model does not exist", "invalid_model"),
+    "upstream_region_unsupported": (
+        "unsupported_country_region_territory",
+        "region_not_supported",
+        "country, region, or territory not supported",
+    ),
+}
 
 REVIEW_MAX_RETRIES = 2
 REVIEW_BACKOFF_BASE_SECS = 1.0
@@ -70,8 +78,23 @@ def is_bad_request_error(exc: BaseException) -> bool:
     return http_status_of(exc) == 400
 
 
+def business_failure_code(exc: BaseException) -> str:
+    status = http_status_of(exc)
+    if status is None or not 400 <= status < 500:
+        return ""
+    response = getattr(exc, "response", None)
+    response_text = str(getattr(response, "text", "") or "") if response is not None else ""
+    text = f"{exc}\n{response_text}".lower()
+    for failure_code, markers in NON_RETRYABLE_BUSINESS_MARKERS.items():
+        if any(marker in text for marker in markers):
+            return failure_code
+    if "model" in text and "does not exist" in text:
+        return "upstream_model_unavailable"
+    return ""
+
+
 def is_non_retryable_client_error(exc: BaseException) -> bool:
-    return http_status_of(exc) in NON_RETRYABLE_STATUS_CODES
+    return http_status_of(exc) in NON_RETRYABLE_STATUS_CODES or bool(business_failure_code(exc))
 
 
 def is_transient_upstream_error(exc: BaseException) -> bool:
@@ -86,6 +109,8 @@ def is_transient_upstream_error(exc: BaseException) -> bool:
     except Exception:  # noqa: BLE001 - json import must never break classification
         pass
     status = http_status_of(exc)
+    if business_failure_code(exc):
+        return False
     if status is not None:
         if status in NON_RETRYABLE_STATUS_CODES:
             return False
@@ -150,6 +175,8 @@ __all__ = [
     "REVIEW_BACKOFF_CAP_SECS",
     "REVIEW_MAX_RETRIES",
     "TRANSIENT_STATUS_CODES",
+    "NON_RETRYABLE_BUSINESS_MARKERS",
+    "business_failure_code",
     "describe_upstream_error",
     "hint_for_status",
     "http_status_of",

@@ -130,6 +130,35 @@ class _StatusResponse:
     def __init__(self, status_code: int):
         self.status_code = status_code
 
+class _RejectingResponse:
+    def __init__(self, status_code: int, text: str):
+        self.status_code = status_code
+        self.url = "https://gateway.example/v1/chat/completions"
+        self.reason = "Rejected"
+        self.text = text
+        self.headers = {}
+
+
+class _RejectingSession:
+    def __init__(self, status_code: int, text: str):
+        self.calls = 0
+        self.response = _RejectingResponse(status_code, text)
+
+    def post(self, *args, **kwargs):
+        self.calls += 1
+        return self.response
+
+
+class _ThrottleThenSuccessSession:
+    def __init__(self):
+        self.calls = 0
+
+    def post(self, *args, **kwargs):
+        self.calls += 1
+        if self.calls == 1:
+            return _RejectingResponse(429, '{"error":{"code":"rate_limit_exceeded"}}')
+        return _FakeResponse({"choices": [{"message": {"content": "ok"}}]})
+
 
 class TranslationRunDiagnosticsTests(unittest.TestCase):
     def test_classifier_helpers(self):
@@ -281,6 +310,60 @@ class TranslationRunDiagnosticsTests(unittest.TestCase):
         self.assertEqual(summary["request_counts"]["succeeded_attempts"], 1)
         self.assertEqual(summary["retry_summary"]["max_http_attempt"], 2)
         self.assertEqual(summary["adaptive_concurrency"]["current_limit"], 16)
+
+    def test_auth_rejection_trips_run_breaker_for_remaining_requests(self):
+        deepseek_client = load_deepseek_client()
+        run = TranslationRunDiagnostics(
+            provider_family="other", model="model", base_url="https://gateway.example/v1",
+            configured_workers=2, configured_batch_size=1, configured_classify_batch_size=1,
+        )
+        session = _RejectingSession(401, '{"error":"invalid api key"}')
+        kwargs = dict(api_key="token", model="model", base_url="https://gateway.example/v1", max_attempts=3)
+        with translation_run_diagnostics_scope(run):
+            with patch.object(deepseek_client, "get_session", return_value=session), patch.object(deepseek_client, "_prewarm_dns"), patch.object(deepseek_client.time, "sleep"):
+                with self.assertRaises(requests.HTTPError):
+                    deepseek_client.request_chat_content([{"role": "user", "content": "first"}], **kwargs)
+                with self.assertRaises(requests.HTTPError):
+                    deepseek_client.request_chat_content([{"role": "user", "content": "second"}], **kwargs)
+        self.assertEqual(session.calls, 1)
+
+    def test_model_and_region_business_rejections_trip_run_breaker(self):
+        deepseek_client = load_deepseek_client()
+        for status, body in [
+            (429, '{"code":"model_not_found"}'),
+            (404, '{"code":"model_not_found"}'),
+            (400, '{"code":"invalid_model"}'),
+            (403, '{"code":"unsupported_country_region_territory"}'),
+        ]:
+            run = TranslationRunDiagnostics(
+                provider_family="other", model="model", base_url="https://gateway.example/v1",
+                configured_workers=2, configured_batch_size=1, configured_classify_batch_size=1,
+            )
+            session = _RejectingSession(status, body)
+            kwargs = dict(api_key="token", model="model", base_url="https://gateway.example/v1", max_attempts=3)
+            with translation_run_diagnostics_scope(run):
+                with patch.object(deepseek_client, "get_session", return_value=session), patch.object(deepseek_client, "_prewarm_dns"), patch.object(deepseek_client.time, "sleep"):
+                    with self.assertRaises(requests.HTTPError):
+                        deepseek_client.request_chat_content([{"role": "user", "content": "first"}], **kwargs)
+                    with self.assertRaises(requests.HTTPError):
+                        deepseek_client.request_chat_content([{"role": "user", "content": "second"}], **kwargs)
+            self.assertEqual(session.calls, 1, body)
+
+    def test_ordinary_429_throttling_remains_retryable(self):
+        deepseek_client = load_deepseek_client()
+        run = TranslationRunDiagnostics(
+            provider_family="other", model="model", base_url="https://gateway.example/v1",
+            configured_workers=1, configured_batch_size=1, configured_classify_batch_size=1,
+        )
+        session = _ThrottleThenSuccessSession()
+        with translation_run_diagnostics_scope(run):
+            with patch.object(deepseek_client, "get_session", return_value=session), patch.object(deepseek_client, "_prewarm_dns"), patch.object(deepseek_client.time, "sleep"):
+                result = deepseek_client.request_chat_content(
+                    [{"role": "user", "content": "retry"}], api_key="token", model="model",
+                    base_url="https://gateway.example/v1", max_attempts=2,
+                )
+        self.assertEqual(result, "ok")
+        self.assertEqual(session.calls, 2)
 
     def test_deepseek_session_pool_uses_small_per_thread_pool(self):
         deepseek_client = load_deepseek_client()
@@ -547,6 +630,24 @@ class StructuredFailureClassificationTests(unittest.TestCase):
         self.assertEqual(failure.error_type, "auth_failed")
         self.assertEqual(failure.summary, "鉴权失败")
         self.assertFalse(failure.retryable)
+
+
+    def test_credential_rejection_is_scoped_to_base_url_and_key_without_storing_key(self):
+        diagnostics = TranslationRunDiagnostics(
+            provider_family="other", model="model", base_url="https://gateway.example/v1",
+            configured_workers=1, configured_batch_size=1, configured_classify_batch_size=1,
+        )
+        diagnostics.record_credential_rejection(
+            base_url="https://gateway.example/v1", api_key="secret-key", status=403, message="forbidden"
+        )
+        self.assertEqual(
+            diagnostics.credential_rejection(base_url="https://gateway.example/v1", api_key="secret-key"),
+            (403, "forbidden"),
+        )
+        self.assertIsNone(
+            diagnostics.credential_rejection(base_url="https://other.example/v1", api_key="secret-key")
+        )
+        self.assertNotIn("secret-key", repr(diagnostics._credential_rejections))
 
 
 if __name__ == "__main__":

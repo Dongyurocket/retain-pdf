@@ -35,6 +35,18 @@ class PaddleRateLimitError(RetainRateLimitError, PaddleNetworkError):
     pass
 
 
+class PaddleQuotaExhaustedError(RuntimeError):
+    """Paddle rejected the request because the account quota is exhausted."""
+
+
+class PaddleSubmitError(RuntimeError):
+    def __init__(self, code: int | None, message: str, trace_id: str, http_status: int | None = None):
+        self.code = code
+        self.trace_id = trace_id
+        self.http_status = http_status
+        super().__init__(message)
+
+
 def get_paddle_token(*, explicit_value: str = "") -> str:
     return get_secret(
         explicit_value=explicit_value,
@@ -181,11 +193,68 @@ def build_optional_payload(model: str) -> dict[str, Any]:
 
 
 def _check_envelope(payload: dict[str, Any], *, stage: str) -> dict[str, Any]:
-    if int(payload.get("errorCode", 0) or 0) != 0:
-        raise RuntimeError(
-            f"Paddle {stage} failed: code={payload.get('errorCode')} msg={payload.get('errorMsg', '')} logId={payload.get('logId', '')}"
-        )
+    code = _extract_envelope_code(payload)
+    message = str(payload.get("msg", payload.get("errorMsg", payload.get("message", ""))) or "")
+    trace_id = str(payload.get("traceId", payload.get("logId", "")) or "")
+    if code != 0:
+        error = PaddleSubmitError(code, f"Paddle {stage} failed: code={code} msg={message} traceId={trace_id}", trace_id)
+        if code == 12001:
+            raise PaddleQuotaExhaustedError(str(error)) from error
+        raise error
     return payload
+
+
+def _extract_envelope_code(payload: dict[str, Any]) -> int:
+    raw_code = payload.get("code", payload.get("errorCode", 0))
+    try:
+        return int(raw_code or 0)
+    except (TypeError, ValueError):
+        return -1
+
+
+def _check_submit_response(response: requests.Response, *, stage: str) -> dict[str, Any]:
+    try:
+        payload = response.json()
+    except (ValueError, json.JSONDecodeError):
+        payload = {}
+    if isinstance(payload, dict):
+        if _extract_envelope_code(payload) != 0:
+            return _check_envelope(payload, stage=stage)
+    if response.status_code >= 400:
+        raise PaddleSubmitError(response.status_code, f"Paddle {stage} failed: HTTP {response.status_code}", "", response.status_code)
+    return payload if isinstance(payload, dict) else {}
+
+
+def _submit_with_retry(send: Callable[[], requests.Response]) -> requests.Response:
+    attempts = min(5, _retry_attempts())
+
+    def wait(attempt: int) -> None:
+        time.sleep(min(8.0, _retry_backoff_seconds() * (2 ** attempt)))
+
+    for attempt in range(attempts):
+        try:
+            response = send()
+            try:
+                payload = response.json()
+            except (ValueError, json.JSONDecodeError):
+                payload = {}
+            if isinstance(payload, dict):
+                code = _extract_envelope_code(payload)
+                if code == 12001:
+                    _check_envelope(payload, stage="submit")
+                transient_envelope = code == 10010
+            else:
+                transient_envelope = False
+            transient_status = response.status_code in {429, 500, 502, 503, 504}
+            if (transient_envelope or transient_status) and attempt + 1 < attempts:
+                wait(attempt)
+                continue
+            return response
+        except (PaddleNetworkError, RetainRateLimitError, requests.RequestException) as exc:
+            if attempt + 1 >= attempts:
+                raise
+            wait(attempt)
+    raise RuntimeError("Paddle submit failed without a response")
 
 
 def submit_local_file(
@@ -198,23 +267,17 @@ def submit_local_file(
 ) -> tuple[str, str]:
     resolved_base = (base_url or PADDLE_BASE_URL).strip().rstrip("/")
     file_bytes = file_path.read_bytes()
-    response = _request_with_retry(
-        "post",
-        f"{resolved_base}/api/v2/ocr/jobs",
-        headers=build_headers(token),
-        data={
-            "model": model,
-            "optionalPayload": json.dumps(optional_payload, ensure_ascii=False),
-        },
-        files={"file": (file_path.name, file_bytes)},
-        timeout=120,
-    )
-    envelope = _check_envelope(response.json(), stage="submit")
+    response = _submit_with_retry(lambda: _get_session().post(
+        f"{resolved_base}/api/v2/ocr/jobs", headers=build_headers(token),
+        data={"model": model, "optionalPayload": json.dumps(optional_payload, ensure_ascii=False)},
+        files={"file": (file_path.name, file_bytes)}, timeout=120,
+    ))
+    envelope = _check_submit_response(response, stage="submit")
     data = dict(envelope.get("data") or {})
     job_id = str(data.get("jobId", "") or "").strip()
     if not job_id:
         raise RuntimeError("Paddle submit returned empty jobId")
-    return job_id, str(envelope.get("logId", "") or "").strip()
+    return job_id, str(envelope.get("traceId", envelope.get("logId", "")) or "").strip()
 
 
 def submit_remote_url(
@@ -226,23 +289,17 @@ def submit_remote_url(
     base_url: str = "",
 ) -> tuple[str, str]:
     resolved_base = (base_url or PADDLE_BASE_URL).strip().rstrip("/")
-    response = _request_with_retry(
-        "post",
+    response = _submit_with_retry(lambda: _get_session().post(
         f"{resolved_base}/api/v2/ocr/jobs",
         headers={**build_headers(token), "Content-Type": "application/json"},
-        json={
-            "fileUrl": source_url,
-            "model": model,
-            "optionalPayload": optional_payload,
-        },
-        timeout=120,
-    )
-    envelope = _check_envelope(response.json(), stage="submit")
+        json={"fileUrl": source_url, "model": model, "optionalPayload": optional_payload}, timeout=120,
+    ))
+    envelope = _check_submit_response(response, stage="submit")
     data = dict(envelope.get("data") or {})
     job_id = str(data.get("jobId", "") or "").strip()
     if not job_id:
         raise RuntimeError("Paddle submit returned empty jobId")
-    return job_id, str(envelope.get("logId", "") or "").strip()
+    return job_id, str(envelope.get("traceId", envelope.get("logId", "")) or "").strip()
 
 
 def query_job(*, token: str, job_id: str, base_url: str = "") -> dict[str, Any]:
@@ -307,7 +364,9 @@ def poll_until_done(
                 raise RuntimeError("Paddle task finished but resultUrl.jsonUrl is missing")
             return payload, jsonl_url
         if state == "failed":
-            raise RuntimeError(f"Paddle task failed: {payload.get('errorMsg', '') or 'unknown error'}")
+            raise RuntimeError(
+                f"Paddle task failed: {payload.get('msg', payload.get('errorMsg', '')) or 'unknown error'}"
+            )
         elapsed = time.time() - started
         if elapsed > poll_timeout:
             raise TimeoutError(f"Timed out waiting for Paddle task {job_id}")

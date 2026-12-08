@@ -6,6 +6,7 @@ from .common import (
     clear_translation_fields,
     effective_translation_unit_id,
     existing_group_unit_id,
+    has_item_translation,
     is_group_unit_id,
 )
 from .final_status import TRANSLATED_STATUS
@@ -263,7 +264,11 @@ def apply_translated_text_map(payload: list[dict], translated: dict) -> None:
     for item_id, raw_result in translated.items():
         if not is_group_unit_id(item_id):
             continue
-        apply_group_translated_entry(group_items.get(item_id, []), raw_result)
+        active_members = [
+            item for item in group_items.get(item_id, [])
+            if item.get("should_translate", True) and not has_item_translation(item)
+        ]
+        apply_group_translated_entry(active_members, raw_result)
 
     for item in payload:
         item_id = item.get("item_id")

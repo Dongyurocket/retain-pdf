@@ -280,6 +280,7 @@ fn sanitize_body_excerpt(text: &str) -> Option<String> {
 
 fn category_for_provider_code(code: &str) -> Option<OcrErrorCategory> {
     match code.trim() {
+        "12001" => Some(OcrErrorCategory::QuotaExceeded),
         "10010" | "429" => Some(OcrErrorCategory::QueueFull),
         "401" | "403" => Some(OcrErrorCategory::Unauthorized),
         "404" => Some(OcrErrorCategory::TaskNotFound),
@@ -368,6 +369,22 @@ mod tests {
         );
         assert_eq!(err.info().trace_id.as_deref(), Some("trace-queue"));
         assert!(err.stage_detail().contains("任务提交队列已满"));
+    }
+
+    #[test]
+    fn paddle_12001_http_403_is_quota_exhausted() {
+        let err = PaddleProviderError::http_status(
+            "submit",
+            StatusCode::FORBIDDEN,
+            r#"{"errorCode":12001,"errorMsg":"daily quota exhausted","logId":"quota-trace"}"#,
+            None,
+            None,
+        );
+
+        assert_eq!(err.info().category, OcrErrorCategory::QuotaExceeded);
+        assert_eq!(err.info().provider_code.as_deref(), Some("12001"));
+        assert_eq!(err.info().trace_id.as_deref(), Some("quota-trace"));
+        assert_eq!(err.info().http_status, Some(403));
     }
 
     #[test]

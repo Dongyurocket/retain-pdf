@@ -247,15 +247,16 @@ def pending_translation_items(payload: list[dict]) -> list[dict]:
         items = [item for item in items if item.get("should_translate", True)]
         if not items:
             continue
-        if any(has_group_translation(item) for item in items) or (
-            items and all(has_item_translation(item) for item in items)
-        ):
+        # A completed group is an atomic cached unit. For a partial resume,
+        # rebuild a continuation unit from only members that still need work.
+        if all(has_item_translation(item) for item in items):
             continue
-        unit = _build_group_translation_unit(unit_id, items)
+        active_items = [item for item in items if not has_item_translation(item)]
+        if not active_items:
+            continue
+        unit = _build_group_translation_unit(unit_id, active_items)
         if unit is None:
-            for item in items:
-                if not has_item_translation(item):
-                    units.append(item)
+            units.extend(active_items)
             continue
         units.append(unit)
 

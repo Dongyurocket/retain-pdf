@@ -97,16 +97,17 @@ fn attach_untranslated_content_warning(job: &mut JobRuntimeState, data_root: &st
         Ok(value) => value,
         Err(_) => return,
     };
-    let kept = value
-        .get("status_summary")
-        .and_then(|summary| summary.get("kept_origin"))
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or(0);
     let dead = value
         .get("dead_letter_count")
         .and_then(serde_json::Value::as_u64)
         .unwrap_or(0);
-    let count = kept.max(dead);
+    // unresolved_translation_count is derived from policy-translatable blocks
+    // that remained untranslated. kept_origin also contains formulas by design.
+    let unresolved = value
+        .get("unresolved_translation_count")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let count = dead.max(unresolved);
     if count == 0 {
         return;
     }
@@ -177,6 +178,69 @@ mod tests {
         let mut job = warning_job("job-1");
         attach_untranslated_content_warning(&mut job, &data_root);
         assert_eq!(job.stage_detail.as_deref(), Some("任务完成"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn warning_uses_unresolved_translation_count_instead_of_all_kept_origin() {
+        let root = std::env::temp_dir().join(format!(
+            "rust-api-dead-letter-formulas-{}-{}",
+            std::process::id(),
+            fastrand::u64(..)
+        ));
+        let data_root = root.join("data");
+        write_diagnostics(
+            &data_root,
+            "job-1",
+            r#"{"status_summary":{"kept_origin":246},"dead_letter_count":0,"unresolved_translation_count":12}"#,
+        );
+        let mut job = warning_job("job-1");
+        attach_untranslated_content_warning(&mut job, &data_root);
+        assert!(job
+            .stage_detail
+            .as_deref()
+            .unwrap_or_default()
+            .contains("12"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn formula_only_kept_origin_does_not_add_untranslated_warning() {
+        let root = std::env::temp_dir().join(format!(
+            "rust-api-dead-letter-formulas-only-{}-{}",
+            std::process::id(),
+            fastrand::u64(..)
+        ));
+        let data_root = root.join("data");
+        write_diagnostics(
+            &data_root,
+            "job-1",
+            r#"{"status_summary":{"kept_origin":246,"translated":0},"dead_letter_count":0,"unresolved_translation_count":0}"#,
+        );
+        let mut job = warning_job("job-1");
+        attach_untranslated_content_warning(&mut job, &data_root);
+        assert_eq!(job.stage_detail.as_deref(), Some("任务完成"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn mixed_formula_and_translated_blocks_report_only_untranslated_count() {
+        let root = std::env::temp_dir().join(format!(
+            "rust-api-dead-letter-mixed-{}-{}",
+            std::process::id(),
+            fastrand::u64(..)
+        ));
+        let data_root = root.join("data");
+        write_diagnostics(
+            &data_root,
+            "job-1",
+            r#"{"status_summary":{"kept_origin":8,"translated":11},"dead_letter_count":2,"unresolved_translation_count":2}"#,
+        );
+        let mut job = warning_job("job-1");
+        attach_untranslated_content_warning(&mut job, &data_root);
+        let detail = job.stage_detail.as_deref().unwrap_or_default();
+        assert!(detail.contains("2"), "detail: {detail}");
+        assert!(!detail.contains("8"), "detail: {detail}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

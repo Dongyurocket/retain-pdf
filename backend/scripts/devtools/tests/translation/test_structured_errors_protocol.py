@@ -2,6 +2,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 
 REPO_SCRIPTS_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_SCRIPTS_ROOT))
@@ -84,3 +86,59 @@ def test_rate_limit_errors_are_classified_as_retryable_rate_limit():
     assert payload["failure_category"] == "rate_limit"
     assert payload["retryable"] is True
     assert "限流" in payload["summary"]
+
+
+@pytest.mark.parametrize("status, body", [(402, "payment required"), (429, "Arrearage: account balance exhausted")])
+def test_quota_failures_are_non_retryable_billing_failures(status, body):
+    import requests
+
+    response = requests.Response()
+    response.status_code = status
+    response.url = "https://gateway.example/v1/chat/completions"
+    response._content = body.encode()
+    try:
+        raise requests.HTTPError(f"{status} upstream rejection {body}", response=response)
+    except requests.HTTPError as exc:
+        failure = classify_exception(exc, default_stage="translation", provider="translation")
+    payload = json.loads(failure.to_json())
+    assert payload["failed_stage"] == "translation"
+    assert payload["failure_code"] == "upstream_quota_exhausted"
+    assert payload["failure_category"] == "billing"
+    assert payload["retryable"] is False
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "failure_code"),
+    [
+        (429, '{"code":"model_not_found"}', "upstream_model_unavailable"),
+        (404, '{"code":"model_not_found"}', "upstream_model_unavailable"),
+        (400, '{"code":"invalid_model"}', "upstream_model_unavailable"),
+        (403, '{"code":"unsupported_country_region_territory"}', "upstream_region_unsupported"),
+        (400, '{"message":"country, region, or territory not supported"}', "upstream_region_unsupported"),
+    ],
+)
+def test_model_and_region_business_rejections_are_non_retryable(status, body, failure_code):
+    import requests
+
+    response = requests.Response()
+    response.status_code = status
+    response.url = "https://gateway.example/v1/chat/completions"
+    response._content = body.encode()
+    try:
+        raise requests.HTTPError(f"{status} upstream rejection {body}", response=response)
+    except requests.HTTPError as exc:
+        failure = classify_exception(exc, default_stage="translation", provider="translation")
+    payload = json.loads(failure.to_json())
+    assert payload["failure_code"] == failure_code
+    assert payload["retryable"] is False
+
+
+def test_paddle_12001_is_structured_as_quota_exhaustion():
+    try:
+        raise RuntimeError("Paddle submit failed: errorCode=12001 msg=daily request quota reached")
+    except RuntimeError as exc:
+        failure = classify_exception(exc, default_stage="provider", provider="paddle")
+    payload = json.loads(failure.to_json())
+    assert payload["failure_code"] == "upstream_quota_exhausted"
+    assert payload["provider_code"] == "12001"
+    assert payload["retryable"] is False

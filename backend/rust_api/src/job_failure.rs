@@ -4,6 +4,7 @@ mod job_failure_structured;
 mod job_failure_support;
 
 use crate::models::domain::{JobFailureInfo, JobSnapshot, JobStatusKind};
+use crate::ocr_provider::{OcrErrorCategory, OcrProviderDiagnostics, OcrProviderKind};
 
 use self::job_failure_structured::{
     classify_provider_auth_failure, classify_structured_failure, extract_structured_failure,
@@ -63,6 +64,17 @@ pub fn classify_job_failure(job: &JobSnapshot) -> Option<JobFailureInfo> {
         error,
     ) {
         return Some(provider_failure);
+    }
+
+    if let Some(ocr_failure) = classify_ocr_provider_failure(
+        diagnostics,
+        &failed_stage,
+        job,
+        error,
+        &haystack,
+        raw_diagnostic.clone(),
+    ) {
+        return Some(ocr_failure);
     }
 
     if haystack.contains("Failed to resolve")
@@ -198,6 +210,202 @@ pub fn classify_job_failure(job: &JobSnapshot) -> Option<JobFailureInfo> {
                     .to_string(),
             ),
             select_relevant_log_line(job, error, &["source pdf not found"]),
+            first_error_excerpt(error, &haystack),
+            raw_diagnostic.clone(),
+        ));
+    }
+
+    let lowered_haystack = haystack.to_ascii_lowercase();
+    if ["model_not_found", "model_not_exist", "invalid_model"]
+        .iter()
+        .any(|marker| lowered_haystack.contains(marker))
+        || (lowered_haystack.contains("model") && lowered_haystack.contains("does not exist"))
+    {
+        return Some(build_failure(
+            failed_stage,
+            "upstream_model_unavailable",
+            None,
+            "上游模型不存在或不可用",
+            Some("上游拒绝了当前模型名称或该模型对当前账户不可用".to_string()),
+            false,
+            extract_upstream_host(&haystack),
+            provider_name(diagnostics),
+            Some("检查模型名称、服务商模型列表和账户模型权限".to_string()),
+            select_relevant_log_line(
+                job,
+                error,
+                &["model_not_found", "model_not_exist", "invalid_model"],
+            ),
+            first_error_excerpt(error, &haystack),
+            raw_diagnostic.clone(),
+        ));
+    }
+    if [
+        "unsupported_country_region_territory",
+        "region_not_supported",
+        "country, region, or territory not supported",
+    ]
+    .iter()
+    .any(|marker| lowered_haystack.contains(marker))
+    {
+        return Some(build_failure(
+            failed_stage,
+            "upstream_region_unsupported",
+            None,
+            "上游服务不支持当前国家或地区",
+            Some("当前国家、地区或领土无法访问该服务".to_string()),
+            false,
+            extract_upstream_host(&haystack),
+            provider_name(diagnostics),
+            Some("确认服务商在该国家或地区提供服务，检查账户地区设置".to_string()),
+            select_relevant_log_line(
+                job,
+                error,
+                &[
+                    "unsupported_country_region_territory",
+                    "region_not_supported",
+                ],
+            ),
+            first_error_excerpt(error, &haystack),
+            raw_diagnostic.clone(),
+        ));
+    }
+    let paddle_12001 = diagnostics
+        .filter(|diagnostic| diagnostic.provider == OcrProviderKind::Paddle)
+        .and_then(|diagnostic| diagnostic.last_error.as_ref())
+        .and_then(|last_error| last_error.provider_code.as_deref())
+        == Some("12001")
+        || (lowered_haystack.contains("paddle") && contains_numeric_code_token(&haystack, "12001"));
+    let quota_diagnostic = diagnostics
+        .and_then(|diagnostic| diagnostic.last_error.as_ref())
+        .is_some_and(|last_error| {
+            matches!(
+                last_error.category,
+                OcrErrorCategory::QuotaExceeded | OcrErrorCategory::HtmlQuotaExceeded
+            )
+        });
+    if paddle_12001
+        || quota_diagnostic
+        || lowered_haystack.contains("upstream_quota_exhausted")
+        || lowered_haystack.contains("insufficient_quota")
+        || lowered_haystack.contains("quota exhausted")
+        || lowered_haystack.contains("quota_exceeded")
+    {
+        let upstream_code = if paddle_12001 {
+            Some("12001".to_string())
+        } else {
+            diagnostics
+                .and_then(|diagnostic| diagnostic.last_error.as_ref())
+                .and_then(|last_error| last_error.provider_code.clone())
+        };
+        return Some(build_failure(
+            failed_stage,
+            "upstream_quota_exhausted",
+            upstream_code,
+            "上游账户额度已用尽",
+            Some("Paddle 当日额度或翻译上游账户额度已用尽".to_string()),
+            false,
+            extract_upstream_host(&haystack),
+            provider_name(diagnostics),
+            Some("等待额度重置、检查账户用量或充值后重试".to_string()),
+            select_relevant_log_line(job, error, &["12001", "quota", "额度"]),
+            first_error_excerpt(error, &haystack),
+            raw_diagnostic.clone(),
+        ));
+    }
+
+    if lowered_haystack.contains("outofmemory")
+        || lowered_haystack.contains("out of memory")
+        || lowered_haystack.contains("cannot allocate memory")
+    {
+        return Some(build_failure(
+            failed_stage,
+            "out_of_memory",
+            None,
+            "运行内存不足",
+            Some("进程申请内存失败或系统无法满足内存分配".to_string()),
+            false,
+            None,
+            provider_name(diagnostics),
+            Some("降低并发或处理规模后重试".to_string()),
+            select_relevant_log_line(
+                job,
+                error,
+                &["MemoryError", "out of memory", "cannot allocate memory"],
+            ),
+            first_error_excerpt(error, &haystack),
+            raw_diagnostic.clone(),
+        ));
+    }
+
+    if lowered_haystack.contains("filename too long")
+        || lowered_haystack.contains("path too long")
+        || lowered_haystack.contains("winerror 206")
+    {
+        return Some(build_failure(
+            failed_stage,
+            "path_too_long",
+            None,
+            "文件路径过长",
+            Some("文件系统拒绝了超出长度限制的路径".to_string()),
+            false,
+            None,
+            provider_name(diagnostics),
+            Some("缩短输入文件名或任务目录路径后重试".to_string()),
+            select_relevant_log_line(
+                job,
+                error,
+                &["filename too long", "path too long", "WinError 206"],
+            ),
+            first_error_excerpt(error, &haystack),
+            raw_diagnostic.clone(),
+        ));
+    }
+
+    if lowered_haystack.contains("sslerror")
+        || lowered_haystack.contains("ssl:")
+        || lowered_haystack.contains("tls handshake")
+        || lowered_haystack.contains("tls error")
+        || lowered_haystack.contains("tls connection")
+        || lowered_haystack.contains("tls_error")
+        || lowered_haystack.contains("certificate verify failed")
+        || lowered_haystack.contains("self signed certificate")
+        || lowered_haystack.contains("x509:")
+    {
+        return Some(build_failure(
+            failed_stage,
+            "tls_error",
+            None,
+            "TLS 安全连接失败",
+            Some("与上游服务建立 TLS 连接时握手或证书校验失败".to_string()),
+            true,
+            extract_upstream_host(&haystack),
+            provider_name(diagnostics),
+            Some("检查系统时间、证书链、代理 TLS 配置和网络拦截后重试".to_string()),
+            select_relevant_log_line(
+                job,
+                error,
+                &["SSLError", "TLS", "certificate verify failed"],
+            ),
+            first_error_excerpt(error, &haystack),
+            raw_diagnostic.clone(),
+        ));
+    }
+
+    if lowered_haystack.contains("connectionrefused")
+        || lowered_haystack.contains("connection refused")
+    {
+        return Some(build_failure(
+            failed_stage,
+            "connection_refused",
+            None,
+            "上游连接被拒绝",
+            Some("目标服务拒绝建立 TCP 连接".to_string()),
+            true,
+            extract_upstream_host(&haystack),
+            provider_name(diagnostics),
+            Some("检查服务地址、端口和上游服务状态后重试".to_string()),
+            select_relevant_log_line(job, error, &["ConnectionRefused", "connection refused"]),
             first_error_excerpt(error, &haystack),
             raw_diagnostic.clone(),
         ));
@@ -349,11 +557,295 @@ pub fn classify_job_failure(job: &JobSnapshot) -> Option<JobFailureInfo> {
     ))
 }
 
+fn contains_numeric_code_token(text: &str, code: &str) -> bool {
+    text.match_indices(code).any(|(index, matched)| {
+        let before_is_digit = text[..index]
+            .chars()
+            .next_back()
+            .is_some_and(|character| character.is_ascii_digit());
+        let after_is_digit = text[index + matched.len()..]
+            .chars()
+            .next()
+            .is_some_and(|character| character.is_ascii_digit());
+        !before_is_digit && !after_is_digit
+    })
+}
+
+fn classify_ocr_provider_failure(
+    diagnostics: Option<&OcrProviderDiagnostics>,
+    failed_stage: &str,
+    job: &JobSnapshot,
+    error: &str,
+    haystack: &str,
+    raw_diagnostic: Option<crate::models::domain::JobRawDiagnostic>,
+) -> Option<JobFailureInfo> {
+    if !matches!(
+        failed_stage.trim().to_ascii_lowercase().as_str(),
+        "ocr"
+            | "ocr_submitting"
+            | "ocr_processing"
+            | "ocr_upload"
+            | "mineru_upload"
+            | "mineru_processing"
+    ) {
+        return None;
+    }
+    let diagnostics = diagnostics?;
+    let last_error = diagnostics.last_error.as_ref()?;
+    let (failure_code, summary_label, retryable, suggestion) = match &last_error.category {
+        OcrErrorCategory::EmptyFile
+        | OcrErrorCategory::FileReadFailed
+        | OcrErrorCategory::FileTooLarge
+        | OcrErrorCategory::TooManyPages
+        | OcrErrorCategory::UnsupportedFileFormat
+        | OcrErrorCategory::ConversionFailed => (
+            "ocr_file_rejected",
+            "拒收了这份文件",
+            false,
+            "更换可读取的 PDF，或压缩、拆分后再提交。",
+        ),
+        OcrErrorCategory::InvalidRequest
+        | OcrErrorCategory::TaskNotFound
+        | OcrErrorCategory::OperationNotAllowed => (
+            "upstream_bad_request",
+            "拒绝了请求参数",
+            false,
+            "检查 OCR 请求参数和任务状态后重试。",
+        ),
+        OcrErrorCategory::Unauthorized
+        | OcrErrorCategory::CredentialExpired
+        | OcrErrorCategory::PermissionDenied => (
+            "auth_failed",
+            "拒绝了鉴权或访问",
+            false,
+            "检查 OCR 服务的 Token、权限和任务归属。",
+        ),
+        OcrErrorCategory::QueueFull => (
+            "upstream_rate_limited",
+            "排队已满或请求过快",
+            true,
+            "稍后重试，或降低 OCR 并发。",
+        ),
+        OcrErrorCategory::QuotaExceeded | OcrErrorCategory::HtmlQuotaExceeded => (
+            "upstream_quota_exhausted",
+            "服务商额度已用尽",
+            false,
+            "等待额度重置或检查服务商账户用量。",
+        ),
+        OcrErrorCategory::ServiceUnavailable
+        | OcrErrorCategory::UploadLinkRequestFailed
+        | OcrErrorCategory::UploadedFileMissing
+        | OcrErrorCategory::ParseFailed
+        | OcrErrorCategory::FileSplitFailed
+        | OcrErrorCategory::PageCountReadFailed
+        | OcrErrorCategory::WebReadFailed
+        | OcrErrorCategory::RetryLimitReached
+        | OcrErrorCategory::UploadFailed
+        | OcrErrorCategory::ProviderFailed => (
+            "ocr_provider_failed",
+            "OCR 服务商处理失败",
+            !matches!(&last_error.category, OcrErrorCategory::RetryLimitReached),
+            "稍后重试，反复失败时可切换 OCR 服务商。",
+        ),
+        OcrErrorCategory::RemoteReadTimeout if last_error.provider_code.is_some() => (
+            "ocr_provider_failed",
+            "OCR 服务商读取文件超时",
+            true,
+            "稍后重试，反复失败时可切换 OCR 服务商。",
+        ),
+        _ => return None,
+    };
+    let provider_label = match &diagnostics.provider {
+        OcrProviderKind::Paddle => "PaddleOCR",
+        OcrProviderKind::Mineru => "MinerU",
+        OcrProviderKind::Local => "本地 OCR",
+        OcrProviderKind::Unknown => "OCR 服务商",
+    };
+    let provider_code = last_error
+        .provider_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|code| !code.is_empty());
+    let provider_message = last_error
+        .provider_message
+        .as_deref()
+        .map(str::trim)
+        .filter(|message| !message.is_empty());
+    let mut summary = format!("{provider_label} {summary_label}");
+    if let Some(code) = provider_code {
+        summary.push_str(&format!("（{code}）"));
+    }
+    if let Some(message) = provider_message {
+        summary.push_str(&format!(
+            "：{}",
+            message.chars().take(120).collect::<String>()
+        ));
+    }
+    Some(build_failure(
+        failed_stage.to_string(),
+        failure_code,
+        last_error.provider_code.clone(),
+        &summary,
+        provider_message
+            .map(str::to_string)
+            .or_else(|| last_error.operator_hint.clone()),
+        retryable,
+        extract_upstream_host(haystack),
+        Some(provider_label.to_ascii_lowercase()),
+        Some(suggestion.to_string()),
+        select_relevant_log_line(job, error, &["Paddle", "MinerU"]),
+        first_error_excerpt(error, haystack),
+        raw_diagnostic,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::classify_job_failure;
     use crate::models::domain::{JobSnapshot, JobStatusKind};
     use crate::models::request::CreateJobInput;
+    use crate::models::{JobArtifacts, OcrProviderDiagnostics, OcrProviderErrorInfo};
+    use crate::ocr_provider::{OcrErrorCategory, OcrProviderKind};
+
+    fn failure_for_text(error: &str, stage: &str) -> crate::models::domain::JobFailureInfo {
+        let mut job = JobSnapshot::new(
+            "job-classification".to_string(),
+            CreateJobInput::default(),
+            vec!["python".to_string()],
+        );
+        job.status = JobStatusKind::Failed;
+        job.error = Some(error.to_string());
+        job.stage = Some(stage.to_string());
+        classify_job_failure(&job).expect("classified failure")
+    }
+
+    fn failure_for_ocr_diagnostic(
+        category: OcrErrorCategory,
+        provider_code: Option<&str>,
+        provider_message: &str,
+    ) -> crate::models::domain::JobFailureInfo {
+        let mut job = JobSnapshot::new(
+            "job-ocr-diagnostic".to_string(),
+            CreateJobInput::default(),
+            vec!["python".to_string()],
+        );
+        job.status = JobStatusKind::Failed;
+        job.stage = Some("ocr_processing".to_string());
+        job.error = Some("Paddle OCR task failed".to_string());
+        let mut diagnostic = OcrProviderDiagnostics::new(OcrProviderKind::Paddle);
+        diagnostic.last_error = Some(OcrProviderErrorInfo {
+            category,
+            provider_code: provider_code.map(str::to_string),
+            provider_message: Some(provider_message.to_string()),
+            ..OcrProviderErrorInfo::default()
+        });
+        job.artifacts = Some(JobArtifacts {
+            ocr_provider_diagnostics: Some(diagnostic),
+            ..JobArtifacts::default()
+        });
+        classify_job_failure(&job).expect("classified OCR diagnostic")
+    }
+
+    #[test]
+    fn maps_ocr_file_rejection_and_provider_task_failure() {
+        let rejected = failure_for_ocr_diagnostic(
+            OcrErrorCategory::FileTooLarge,
+            Some("10004"),
+            "file exceeds provider limit",
+        );
+        assert_eq!(rejected.failure_code.as_deref(), Some("ocr_file_rejected"));
+        assert_eq!(rejected.provider_code.as_deref(), Some("10004"));
+        assert!(!rejected.retryable);
+
+        let failed = failure_for_ocr_diagnostic(
+            OcrErrorCategory::ParseFailed,
+            Some("11003"),
+            "provider parser failed",
+        );
+        assert_eq!(failed.failure_code.as_deref(), Some("ocr_provider_failed"));
+        assert_eq!(failed.provider_code.as_deref(), Some("11003"));
+        assert!(failed.retryable);
+    }
+
+    #[test]
+    fn classifies_environment_fallback_failures_explicitly() {
+        assert_eq!(
+            failure_for_text("MemoryError: out of memory", "translation").category,
+            "out_of_memory"
+        );
+        assert_eq!(
+            failure_for_text("OSError: [WinError 206] filename too long", "rendering").category,
+            "path_too_long"
+        );
+    }
+
+    #[test]
+    fn tls_and_connection_refused_are_not_rate_limits() {
+        assert_eq!(
+            failure_for_text(
+                "requests.exceptions.SSLError: certificate verify failed",
+                "translation"
+            )
+            .category,
+            "tls_error"
+        );
+        assert_eq!(
+            failure_for_text("ConnectionRefusedError: connection refused", "translation").category,
+            "connection_refused"
+        );
+        let ordinary_rate_limit = failure_for_text("HTTP 429 Too Many Requests", "translation");
+        assert_eq!(ordinary_rate_limit.category, "rate_limited");
+        assert!(ordinary_rate_limit.retryable);
+        assert_ne!(
+            failure_for_text("tls_file_name parse failed", "translation").category,
+            "tls_error"
+        );
+    }
+
+    #[test]
+    fn only_standalone_paddle_12001_gets_the_paddle_code() {
+        let quota = failure_for_text("HTTP 429 insufficient_quota", "translation");
+        assert_eq!(
+            quota.failure_code.as_deref(),
+            Some("upstream_quota_exhausted")
+        );
+        assert_eq!(quota.provider_code, None);
+
+        let timestamp = failure_for_text("job-2026120012 failed", "ocr_processing");
+        assert_ne!(
+            timestamp.failure_code.as_deref(),
+            Some("upstream_quota_exhausted")
+        );
+        let paddle = failure_for_text(
+            "Paddle errorCode=12001 daily quota exhausted",
+            "ocr_processing",
+        );
+        assert_eq!(
+            paddle.failure_code.as_deref(),
+            Some("upstream_quota_exhausted")
+        );
+        assert_eq!(paddle.provider_code.as_deref(), Some("12001"));
+    }
+
+    #[test]
+    fn model_and_region_business_rejections_are_non_retryable() {
+        for (message, expected) in [
+            ("HTTP 429 model_not_found", "upstream_model_unavailable"),
+            ("invalid_model", "upstream_model_unavailable"),
+            (
+                "unsupported_country_region_territory",
+                "upstream_region_unsupported",
+            ),
+            (
+                "country, region, or territory not supported",
+                "upstream_region_unsupported",
+            ),
+        ] {
+            let failure = failure_for_text(message, "translation");
+            assert_eq!(failure.failure_code.as_deref(), Some(expected), "{message}");
+            assert!(!failure.retryable, "{message}");
+        }
+    }
 
     #[test]
     fn classify_job_failure_maps_placeholder_instability() {

@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import re
+from collections import Counter
 from typing import TYPE_CHECKING
 
 from services.translation.artifacts import aggregate_payload_diagnostics
+from services.translation.artifacts import blocking_untranslated_items
 from services.translation.artifacts import translation_run_diagnostics_scope
 from services.translation.services.agents.review_artifact import build_translation_review
 from services.translation.core.payload import write_translation_manifest
@@ -12,6 +15,40 @@ from services.translation.workflow.translation_workflow import default_page_tran
 if TYPE_CHECKING:
     from services.translation.workflow.execution import TranslationExecutionRequest
     from services.translation.workflow.execution_plan import TranslationExecutionPlan
+
+
+_REQUEST_ID_RE = re.compile(r',?\s*"request_id"\s*:\s*"[^"]*"')
+
+
+def dominant_failure_cause(translated_pages_map: dict[int, list[dict]]) -> str:
+    blocking = blocking_untranslated_items(translated_pages_map)
+    failed_ids = {str(item.get("item_id", "") or "") for item in blocking}
+    causes: Counter[str] = Counter()
+    samples: dict[str, str] = {}
+    for items in translated_pages_map.values():
+        for item in items:
+            if str(item.get("item_id", "") or "") not in failed_ids:
+                continue
+            diagnostics = item.get("translation_diagnostics") or {}
+            text = str(
+                diagnostics.get("final_recovery_error")
+                or diagnostics.get("agent_repair_error")
+                or ""
+            ).strip()
+            if not text:
+                trace = diagnostics.get("error_trace") or []
+                if trace and isinstance(trace[-1], dict):
+                    entry = trace[-1]
+                    text = f"{entry.get('code', '')}: {entry.get('message', '')}".strip(": ")
+            if not text:
+                continue
+            key = text.split(" | ", 1)[0].strip()
+            causes[key] += 1
+            samples.setdefault(key, _REQUEST_ID_RE.sub("", text))
+    if not causes:
+        return ""
+    key, count = causes.most_common(1)[0]
+    return f"{samples[key]} ({count}/{len(blocking)} failed translatable items)"
 
 
 def run_translation_execution_plan(
@@ -45,6 +82,12 @@ def run_translation_execution_plan(
         )
     total_items = sum(item["total_items"] for item in summaries)
     translated_items = sum(item["translated_items"] for item in summaries)
+    if total_items and translated_items == 0 and blocking_untranslated_items(translated_pages_map):
+        cause = dominant_failure_cause(translated_pages_map)
+        if cause:
+            raise RuntimeError(
+                f"Translation finished with zero translated items; most frequent upstream error: {cause}"
+            )
     glossary_summary = summarize_glossary_usage(
         entries=glossary_entries,
         translated_pages_map=translated_pages_map,

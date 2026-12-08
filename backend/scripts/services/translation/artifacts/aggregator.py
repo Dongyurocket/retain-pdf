@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import hashlib
 import re
 import threading
 import time
@@ -121,6 +122,7 @@ class TranslationRunDiagnostics:
     _queue_split: dict[str, int] = field(default_factory=dict, init=False, repr=False)
     _flush_stats: dict[str, int] = field(default_factory=dict, init=False, repr=False)
     _tail_retry_stats: dict[str, int] = field(default_factory=dict, init=False, repr=False)
+    _credential_rejections: dict[str, tuple[int, str]] = field(default_factory=dict, init=False, repr=False)
     _token_usage: dict[str, int] = field(
         default_factory=lambda: {
             "requests_with_usage": 0,
@@ -467,6 +469,18 @@ class TranslationRunDiagnostics:
             if error_class:
                 slow_sample["error_class"] = error_class
             self._remember_slow_request(slow_sample)
+
+    @staticmethod
+    def _credential_key(base_url: str, api_key: str) -> str:
+        return hashlib.sha256(f"{base_url.strip().lower()}\0{api_key}".encode("utf-8")).hexdigest()
+
+    def record_credential_rejection(self, *, base_url: str, api_key: str, status: int, message: str) -> None:
+        with self._lock:
+            self._credential_rejections[self._credential_key(base_url, api_key)] = (status, message[:500])
+
+    def credential_rejection(self, *, base_url: str, api_key: str) -> tuple[int, str] | None:
+        with self._lock:
+            return self._credential_rejections.get(self._credential_key(base_url, api_key))
 
     def record_token_usage(self, usage: dict[str, Any]) -> None:
         # Accumulates the provider-reported `usage` block (OpenAI-compatible),

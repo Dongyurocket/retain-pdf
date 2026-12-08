@@ -118,8 +118,12 @@ def _extract_provider_stage(text: str) -> str:
 
 
 def _failure_category_for(*, failure_code: str, failed_stage: str) -> str:
+    if failure_code == "upstream_quota_exhausted":
+        return "billing"
     if failure_code in {"auth_failed"}:
         return "auth"
+    if failure_code in {"upstream_model_unavailable", "upstream_region_unsupported"}:
+        return "provider"
     if failure_code in {"dns_resolution_failed"}:
         return "network"
     if failure_code in {"upstream_timeout"}:
@@ -151,6 +155,9 @@ def _suggestion_for(*, failure_code: str, failure_category: str, provider: str) 
     provider_label = provider.strip() or "上游服务"
     suggestions = {
         "auth_failed": f"检查 {provider_label} 凭据、模型 API Key 或相关访问令牌是否有效。",
+        "upstream_quota_exhausted": f"检查 {provider_label} 账户余额、消费上限或可用额度。",
+        "upstream_model_unavailable": "检查模型名称、上游模型列表和当前账户的模型权限。",
+        "upstream_region_unsupported": "该服务目前不支持此国家或地区，检查服务区域或账户访问范围。",
         "dns_resolution_failed": "检查当前机器的 DNS / 网络连通性，确认目标域名可解析后再重试。",
         "upstream_timeout": "检查网络质量、上游服务负载或适当增大超时后再重试。",
         "upstream_rate_limited": f"{provider_label} 当前限流，请稍后重试或降低并发。",
@@ -203,12 +210,21 @@ def classify_exception(exc: BaseException, *, default_stage: str, provider: str 
     http_status_code = _http_status_code(exc, f"{detail}\n{raw_traceback}")
     provider_code = _extract_provider_code(f"{detail}\n{raw_traceback}")
     provider_stage = _extract_provider_stage(f"{detail}\n{raw_traceback}")
+    paddle_quota_code = "paddle" in provider.strip().lower() and provider_code == "12001"
 
     error_type = "python_unhandled_exception"
     summary = "任务失败，但暂未识别出明确根因"
     retryable = True
 
-    if any(token in lowered for token in ("failed to resolve", "temporary failure in name resolution", "nameresolutionerror", "socket.gaierror")):
+    if any(token in lowered for token in ("model_not_found", "model_not_exist", "invalid_model")) or ("model" in lowered and "does not exist" in lowered):
+        error_type = "upstream_model_unavailable"
+        summary = "上游模型不存在或不可用"
+        retryable = False
+    elif any(token in lowered for token in ("unsupported_country_region_territory", "region_not_supported", "country, region, or territory not supported")):
+        error_type = "upstream_region_unsupported"
+        summary = "上游服务不支持当前国家或地区"
+        retryable = False
+    elif any(token in lowered for token in ("failed to resolve", "temporary failure in name resolution", "nameresolutionerror", "socket.gaierror")):
         error_type = "dns_resolution_failed"
         summary = "外部服务域名解析失败"
     elif any(token in lowered for token in ("readtimeout", "connecttimeout", "timed out")):
@@ -218,6 +234,12 @@ def classify_exception(exc: BaseException, *, default_stage: str, provider: str 
         error_type = "render_failed"
         summary = "排版或编译阶段失败"
         retryable = True
+    elif http_status_code == 402 or paddle_quota_code or any(token in lowered for token in ("insufficient_quota", "credit_balance_exhausted", "arrearage", "prepaidbilloverdue", "postpaidbilloverdue", "budgetlimitexceeded", "quota exhausted", "账户欠费", "额度已用完")):
+        error_type = "upstream_quota_exhausted"
+        summary = "上游账户余额或额度不足"
+        retryable = False
+        if default_stage in {"translation", "translate", "translation_prepare"} or "chat/completions" in lowered:
+            stage = "translation"
     elif http_status_code == 429 or any(token in lowered for token in ("rate limited", "rate limit", "too many requests", "retry-after")):
         error_type = "upstream_rate_limited"
         summary = "外部服务请求被限流"

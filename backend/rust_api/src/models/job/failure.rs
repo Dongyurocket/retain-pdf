@@ -251,6 +251,12 @@ fn infer_failure_category(failure_code: &str, failed_stage: &str) -> Option<Stri
 
     let category = match code.as_str() {
         "auth_failed" => "auth",
+        "upstream_quota_exhausted" => "billing",
+        "upstream_model_unavailable" | "upstream_region_unsupported" => "provider",
+        "out_of_memory" | "path_too_long" | "local_permission_denied" => "environment",
+        "tls_error" | "connection_refused" | "network_unreachable" => "network",
+        "ocr_file_rejected" | "upstream_bad_request" => "input",
+        "ocr_provider_failed" => "provider",
         "dns_resolution_failed" => "network",
         "upstream_timeout" => "timeout",
         "rate_limited" => "provider",

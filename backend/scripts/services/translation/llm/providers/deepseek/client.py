@@ -335,6 +335,19 @@ def request_chat_content(
             extra_body = merged_extra
     request_stage = infer_stage_from_request_label(request_label)
     diagnostics = get_active_translation_run_diagnostics()
+    if diagnostics is not None and api_key:
+        rejected = diagnostics.credential_rejection(base_url=base_url, api_key=api_key)
+        if rejected is not None:
+            status, reason = rejected
+            response = requests.Response()
+            response.status_code = status
+            response.url = ""
+            response.reason = "Credential rejected by upstream"
+            response._content = reason.encode("utf-8", errors="replace")
+            raise requests.HTTPError(
+                f"Translation credential already rejected by upstream (HTTP {status}), request skipped: {reason}",
+                response=response,
+            )
     active_response_format = response_format
     if _supports_response_schema_fallback(active_response_format) and not _provider_supports_json_schema(
         model=model,
@@ -429,6 +442,19 @@ def request_chat_content(
             last_error = exc
             elapsed = time.perf_counter() - started
             status_code = exc.response.status_code if isinstance(exc, requests.HTTPError) and exc.response is not None else None
+            response_text = ""
+            if isinstance(exc, requests.HTTPError) and exc.response is not None:
+                response_text = str(getattr(exc.response, "text", "") or "").lower()
+            quota_markers = ("insufficient_quota", "credit_balance_exhausted", "arrearage", "prepaidbilloverdue", "postpaidbilloverdue", "budgetlimitexceeded", "quota exhausted", "欠费", "额度已用完")
+            business_failure_code = _resilience.business_failure_code(exc)
+            if diagnostics is not None and api_key and (
+                status_code in {401, 403, 402}
+                or (status_code == 429 and any(marker in response_text for marker in quota_markers))
+                or bool(business_failure_code)
+            ):
+                diagnostics.record_credential_rejection(
+                    base_url=base_url, api_key=api_key, status=int(status_code or 0), message=str(exc)
+                )
             if diagnostics is not None and diagnostics_request_id is not None:
                 diagnostics.record_request_end(
                     diagnostics_request_id,
@@ -449,6 +475,10 @@ def request_chat_content(
                     f"{request_label}: http failed attempt {attempt}/{attempt_limit} after {elapsed:.2f}s: {type(exc).__name__}: {exc}",
                     flush=True,
                 )
+            if status_code in {401, 403, 402} or (
+                status_code == 429 and any(marker in response_text for marker in quota_markers)
+            ) or business_failure_code:
+                raise
             if (
                 not attempted_schema_fallback
                 and _supports_response_schema_fallback(active_response_format)

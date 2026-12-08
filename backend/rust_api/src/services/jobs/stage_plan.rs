@@ -48,6 +48,53 @@ pub(crate) fn stage_plan(job: &JobSnapshot, stage: RetryStageKind) -> JobStagePl
 
 pub(crate) fn resume_plan(job: &JobSnapshot) -> JobResumePlan {
     let availability = StageArtifactAvailability::from_job(job);
+    let failure = job.failure.as_ref();
+    let failed_stage = failure
+        .and_then(|failure| failure.failed_stage.as_deref())
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let failure_code = failure
+        .and_then(|failure| failure.failure_code.as_deref())
+        .unwrap_or_else(|| {
+            failure
+                .map(|failure| failure.category.as_str())
+                .unwrap_or("")
+        });
+
+    // A failed OCR stage can leave old translation artifacts in a rerun directory.
+    // Do not treat those as a valid checkpoint for resuming past OCR.
+    if failed_stage.starts_with("ocr") || failed_stage.starts_with("mineru") {
+        return JobResumePlan {
+            can_resume: false,
+            from_stage: None,
+            resume_workflow: None,
+            reuses_artifacts: Vec::new(),
+            reruns_stages: Vec::new(),
+            reason: Some(
+                "OCR failed; rerun from the original input to recreate OCR artifacts".to_string(),
+            ),
+        };
+    }
+    // Translation credentials/quota may fail after a partial translations directory
+    // is written. Reuse completed OCR and rerun translation to finish missing blocks.
+    if failed_stage == "translation"
+        && matches!(failure_code, "auth_failed" | "upstream_quota_exhausted")
+        && availability.ocr_available
+    {
+        return JobResumePlan {
+            can_resume: true,
+            from_stage: Some("translate".to_string()),
+            resume_workflow: Some(WorkflowKind::Book),
+            reuses_artifacts: vec![
+                "source_pdf".to_string(),
+                "normalized_document_json".to_string(),
+                "normalization_report_json".to_string(),
+            ],
+            reruns_stages: vec!["translation".to_string(), "rendering".to_string()],
+            reason: None,
+        };
+    }
     if availability.translations_available {
         return JobResumePlan {
             can_resume: true,
@@ -83,6 +130,69 @@ pub(crate) fn resume_plan(job: &JobSnapshot) -> JobResumePlan {
         reuses_artifacts: Vec::new(),
         reruns_stages: Vec::new(),
         reason: Some(resume_unavailable_reason(&availability)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resume_plan;
+    use crate::models::domain::{
+        JobArtifacts, JobFailureInfo, JobSnapshot, JobStatusKind, WorkflowKind,
+    };
+    use crate::models::request::CreateJobInput;
+
+    fn job_with_failure(failed_stage: &str, failure_code: &str, include_ocr: bool) -> JobSnapshot {
+        let mut job = JobSnapshot::new(
+            "resume-failure-stage".to_string(),
+            CreateJobInput::default(),
+            vec!["python".to_string()],
+        );
+        job.status = JobStatusKind::Failed;
+        job.failure = Some(JobFailureInfo {
+            failed_stage: Some(failed_stage.to_string()),
+            failure_code: Some(failure_code.to_string()),
+            category: failure_code.to_string(),
+            ..JobFailureInfo::default()
+        });
+        job.artifacts = Some(JobArtifacts {
+            source_pdf: Some("jobs/j1/source/input.pdf".to_string()),
+            normalized_document_json: include_ocr
+                .then(|| "jobs/j1/ocr/document.v1.json".to_string()),
+            translations_dir: Some("jobs/j1/translations".to_string()),
+            ..JobArtifacts::default()
+        });
+        job
+    }
+
+    #[test]
+    fn translation_auth_and_quota_failures_resume_from_translation_even_with_partial_translations()
+    {
+        for failure_code in ["auth_failed", "upstream_quota_exhausted"] {
+            let plan = resume_plan(&job_with_failure("translation", failure_code, true));
+            assert!(plan.can_resume, "{failure_code}");
+            assert_eq!(
+                plan.from_stage.as_deref(),
+                Some("translate"),
+                "{failure_code}"
+            );
+            assert_eq!(
+                plan.resume_workflow,
+                Some(WorkflowKind::Book),
+                "{failure_code}"
+            );
+        }
+    }
+
+    #[test]
+    fn ocr_stage_failure_does_not_resume_from_stale_translation_artifacts() {
+        let plan = resume_plan(&job_with_failure("ocr_processing", "auth_failed", false));
+        assert!(!plan.can_resume);
+        assert_eq!(plan.from_stage, None);
+        assert!(plan
+            .reason
+            .as_deref()
+            .unwrap_or_default()
+            .contains("OCR failed"));
     }
 }
 

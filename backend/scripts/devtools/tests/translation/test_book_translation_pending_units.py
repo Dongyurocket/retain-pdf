@@ -5,6 +5,7 @@ REPO_SCRIPTS_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_SCRIPTS_ROOT))
 
 from services.translation.core.orchestration.units import finalize_payload_orchestration_metadata
+from services.translation.core.payload.parts.apply import apply_translated_text_map
 from services.translation.core.payload.parts.units import pending_translation_items
 
 
@@ -112,6 +113,78 @@ def test_pending_translation_items_refreshes_member_ids_for_real_group() -> None
     assert payload[1]["translation_unit_member_ids"] == ["a", "b"]
     assert payload[0]["translation_unit_kind"] == "group"
     assert payload[1]["translation_unit_kind"] == "group"
+
+
+def test_resume_regroups_only_untranslated_members_and_keeps_completed_member():
+    payload = [
+        {
+            "item_id": item_id,
+            "translation_unit_id": "__cg__:resume",
+            "translation_unit_kind": "group",
+            "translation_unit_member_ids": ["done", "pending"],
+            "block_type": "text",
+            "should_translate": True,
+            "protected_source_text": text,
+            "source_text": text,
+            "translated_text": translation,
+            "continuation_group": "resume",
+            "metadata": {"structure_role": "body"},
+        }
+        for item_id, text, translation in [
+            ("done", "This member has already been translated.", "已翻译"),
+            ("pending", "This member still requires translation.", ""),
+        ]
+    ]
+
+    units = pending_translation_items(payload)
+
+    assert len(units) == 1
+    assert units[0]["item_id"] == "__cg__:resume"
+    assert payload[1]["translation_unit_member_ids"] == ["pending"]
+    assert payload[0]["translated_text"] == "已翻译"
+
+
+def test_resume_does_not_split_fully_translated_group():
+    payload = [
+        {
+            "item_id": item_id,
+            "translation_unit_id": "__cg__:completed",
+            "translation_unit_kind": "group",
+            "translation_unit_member_ids": ["a", "b"],
+            "should_translate": True,
+            "protected_source_text": f"Source body for {item_id}.",
+            "translated_text": f"译文 {item_id}",
+            "group_translated_text": "完整组译文",
+            "continuation_group": "completed",
+        }
+        for item_id in ("a", "b")
+    ]
+
+    assert pending_translation_items(payload) == []
+
+
+def test_group_writeback_updates_only_active_members():
+    payload = [
+        {
+            "item_id": item_id,
+            "translation_unit_id": "__cg__:writeback",
+            "translation_unit_kind": "group",
+            "translation_unit_member_ids": ["done", "pending"],
+            "should_translate": True,
+            "protected_source_text": f"Text for {item_id} continues the paragraph.",
+            "source_text": f"Text for {item_id} continues the paragraph.",
+            "translated_text": translation,
+            "continuation_group": "writeback",
+            "metadata": {"structure_role": "body"},
+        }
+        for item_id, translation in [("done", "原有译文"), ("pending", "")]
+    ]
+    pending_translation_items(payload)
+
+    apply_translated_text_map(payload, {"__cg__:writeback": "新增组译文"})
+
+    assert payload[0]["translated_text"] == "原有译文"
+    assert payload[1]["translated_text"] == "新增组译文"
 
 
 def test_fragmented_formula_continuation_group_stays_grouped() -> None:
