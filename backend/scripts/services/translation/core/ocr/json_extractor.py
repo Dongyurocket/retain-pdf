@@ -3,6 +3,8 @@ import json
 import re
 from pathlib import Path
 
+from foundation.config.toc_mode import TOC_MODE_REPLACE
+from foundation.config.toc_mode import resolve_toc_mode
 from services.document_schema.defaults import normalize_block_continuation_hint
 from services.document_schema.adapters import adapt_path_to_document_v1
 from services.document_schema.semantics import is_algorithm_semantic
@@ -75,6 +77,8 @@ ROLE_FOOTNOTE = "footnote"
 ROLE_IMAGE_FOOTNOTE = "image_footnote"
 ROLE_TABLE_FOOTNOTE = "table_footnote"
 ROLE_TABLE_OF_CONTENTS = "table_of_contents"
+ROLE_TOC_ENTRY = "toc_entry"
+ROLE_TOC_PAGE_LABEL = "toc_page_label"
 PRIMARY_TRANSLATABLE_STRUCTURE_ROLES = {
     ROLE_BODY,
     ROLE_ABSTRACT,
@@ -93,6 +97,8 @@ PRIMARY_TRANSLATABLE_STRUCTURE_ROLES = {
     ROLE_EXAMPLE_INTRO,
     ROLE_EXAMPLE_LINE,
     ROLE_TABLE_OF_CONTENTS,
+    ROLE_TOC_ENTRY,
+    ROLE_TOC_PAGE_LABEL,
 }
 DERIVED_STRUCTURE_ROLE_MAP = {
     "title": ROLE_TITLE,
@@ -137,6 +143,26 @@ _TRANSLATION_METADATA_BRIDGE_KEYS = {
     "provider_column_layout_mode",
     "column_index_guess",
     "provider_column_index_guess",
+    "toc_entry_number",
+    "toc_entry_page_label",
+    "toc_entry_level",
+    "toc_entry_source_font_size",
+    "toc_entry_line_count",
+    "toc_entry_page_bbox",
+    "toc_entry_title",
+    "toc_entry_title_lines",
+    "toc_entry_number_bbox",
+    "toc_entry_label",
+    "toc_entry_label_bbox",
+    "toc_entry_text_layer",
+    "toc_split_parent_block_id",
+    "toc_split_parent_bbox",
+    "toc_split_absorbed_by_parent",
+    "toc_page_label",
+    "toc_page_label_source_font_size",
+    "toc_page_label_entry_block_id",
+    "fixed_translation",
+    "fixed_translation_source",
 }
 
 
@@ -532,7 +558,7 @@ def extract_block_item(
         inside_algorithm=inside_algorithm,
         page_blocks=page_blocks,
         current_block_idx=block_idx,
-    ) and not _is_keep_origin_render_block(block):
+    ) and not _is_keep_origin_render_block(block) and _structure_role(block) != ROLE_TOC_PAGE_LABEL:
         return None
     block_type = _block_kind(block)
     structure_role = _seed_structure_role(block)
@@ -585,13 +611,45 @@ def _seed_structure_role(block: dict) -> str:
     return ""
 
 
-def extract_text_items(data: dict, page_idx: int) -> list[TextItem]:
+def _blocks_for_toc_mode(page_blocks: list[dict], toc_mode: str) -> list[dict]:
+    child_parent_ids = {
+        str((block.get("metadata") or {}).get("toc_split_parent_block_id") or "")
+        for block in page_blocks
+        if _structure_role(block) == ROLE_TOC_ENTRY
+    }
+    selected: list[dict] = []
+    for block in page_blocks:
+        role = _structure_role(block)
+        metadata = block.get("metadata") or {}
+        if metadata.get("toc_split_absorbed_by_parent") and toc_mode == TOC_MODE_REPLACE:
+            continue
+        if role in {ROLE_TOC_ENTRY, ROLE_TOC_PAGE_LABEL}:
+            if toc_mode == TOC_MODE_REPLACE:
+                selected.append(block)
+            continue
+        if (
+            toc_mode == TOC_MODE_REPLACE
+            and role == ROLE_TABLE_OF_CONTENTS
+            and str(block.get("block_id") or "") in child_parent_ids
+        ):
+            continue
+        selected.append(block)
+    return selected
+
+
+def extract_text_items(
+    data: dict,
+    page_idx: int,
+    *,
+    toc_mode: str | None = None,
+) -> list[TextItem]:
     pages = get_pages(data)
     if page_idx >= len(pages):
         raise IndexError(f"page_idx {page_idx} out of range; total pages={len(pages)}")
 
     page = pages[page_idx]
-    page_blocks = list(_iter_page_blocks(data, page))
+    mode = resolve_toc_mode(toc_mode)
+    page_blocks = _blocks_for_toc_mode(list(_iter_page_blocks(data, page)), mode)
     items: list[TextItem] = []
     def visit_block(block: dict, block_idx: int, item_suffix: str = "", inside_algorithm: bool = False) -> None:
         current_inside_algorithm = inside_algorithm or is_algorithm_semantic(block)

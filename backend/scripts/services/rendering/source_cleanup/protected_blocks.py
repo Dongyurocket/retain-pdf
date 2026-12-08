@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from foundation.config.toc_mode import TOC_MODE_REPLACE
+from foundation.config.toc_mode import resolve_toc_mode
 from services.document_schema.consumer_reader import block_bbox
 from services.document_schema.consumer_reader import block_kind
 from services.document_schema.consumer_reader import block_policy_translate
@@ -36,6 +38,11 @@ def protected_pages_from_document(data: dict) -> dict[int, list[dict]]:
 
 
 def block_should_protect_source(block: dict) -> bool:
+    if (
+        str(block.get("structure_role") or "").strip().lower() == "toc_page_label"
+        and resolve_toc_mode() != TOC_MODE_REPLACE
+    ):
+        return False
     if block_kind(block) != "text":
         return False
     if block_policy_translate(block) is not False:

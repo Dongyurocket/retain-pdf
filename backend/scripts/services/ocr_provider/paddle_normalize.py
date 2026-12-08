@@ -243,10 +243,12 @@ def post_rescale_rebuild_paddle_text_geometry(
         import fitz
 
         from services.document_schema.pdf_text_recovery import recover_corrupted_pdf_text
+        from services.document_schema.toc_pages import split_toc_blocks_with_text_layer
 
         pdf = fitz.open(source_pdf_path)
         try:
             recover_corrupted_pdf_text(document, pdf)
+            split_toc_blocks_with_text_layer(document, pdf)
         finally:
             pdf.close()
     return document

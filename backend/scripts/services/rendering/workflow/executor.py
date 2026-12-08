@@ -7,6 +7,8 @@ import time
 from foundation.config import fonts
 from foundation.config import layout
 from foundation.config import runtime
+from foundation.config.toc_mode import TOC_MODE_REPLACE
+from foundation.config.toc_mode import resolve_toc_mode
 from runtime.pipeline.render_plan import RenderPlan
 from services.rendering.workflow.context import RenderExecutionContext
 from services.rendering.workflow.cover_fallback import TypstCoverFallbackPlan
@@ -30,6 +32,8 @@ from services.rendering.source.prewarm_manifest_io import render_payload_prewarm
 from services.rendering.source.prewarm_payload import ensure_pdf_structure_profile
 from services.rendering.document.link_relocation import relocate_translated_links
 from services.rendering.layout.title_source_size import annotate_title_source_font_sizes
+from services.rendering.output.toc_replace import apply_toc_replace
+from services.rendering.output.toc_replace import plan_toc_replace
 
 
 def render_no_cache_enabled() -> bool:
@@ -57,8 +61,34 @@ def execute_render_plan(
     source_cleanup_strategy: str | None = None,
     render_prewarm_manifest_path: Path | None = None,
 ) -> int:
+    toc_mode = resolve_toc_mode()
+    selected_pages = render_plan.selected_pages
+    toc_replace_plan = None
+    toc_replace_diagnostics: dict[str, object] = {
+        "mode": toc_mode,
+        "enabled": toc_mode == TOC_MODE_REPLACE,
+    }
+    if toc_mode == TOC_MODE_REPLACE:
+        document_path = (
+            render_plan.render_inputs.translations_dir.parent
+            / "ocr"
+            / "normalized"
+            / "document.v1.json"
+        )
+        toc_replace_plan = plan_toc_replace(
+            render_plan.selected_pages,
+            source_pdf_path=render_plan.render_inputs.source_pdf_path,
+            document_path=document_path,
+            font_path=fonts.SOURCE_HAN_SERIF_SC_REGULAR_FONT_PATH,
+        )
+        selected_pages = toc_replace_plan.without_replaced_items(render_plan.selected_pages)
+        toc_replace_diagnostics = toc_replace_plan.diagnostics()
+        if toc_replace_plan.pages:
+            # The render-source fingerprint does not include TOC mode yet.
+            render_prewarm_manifest_path = None
+
     title_font_stats = annotate_title_source_font_sizes(
-        render_plan.selected_pages,
+        selected_pages,
         render_plan.render_inputs.source_pdf_path,
     )
     if any(title_font_stats.values()):
@@ -73,7 +103,7 @@ def execute_render_plan(
         try_load_prewarmed_render_source_pdf(
             manifest_path=render_prewarm_manifest_path,
             source_pdf_path=render_plan.render_inputs.source_pdf_path,
-            translated_pages=render_plan.selected_pages,
+            translated_pages=selected_pages,
             effective_render_mode=render_plan.effective_render_mode,
             start_page=start,
             end_page=stop,
@@ -87,7 +117,7 @@ def execute_render_plan(
         try_load_render_payload_prewarm(
             manifest_path=render_prewarm_manifest_path,
             source_pdf_path=render_plan.render_inputs.source_pdf_path,
-            translated_pages=render_plan.selected_pages,
+            translated_pages=selected_pages,
             effective_render_mode=render_plan.effective_render_mode,
             start_page=start,
             end_page=stop,
@@ -110,7 +140,7 @@ def execute_render_plan(
         analysis_started = time.perf_counter()
         document_analysis = build_sync_workflow_document_analysis(
             source_pdf_path=render_plan.render_inputs.source_pdf_path,
-            translated_pages=render_plan.selected_pages,
+            translated_pages=selected_pages,
             start_page=start,
             end_page=stop,
         )
@@ -131,7 +161,7 @@ def execute_render_plan(
         if pdf_structure_profile_path is None and render_prewarm_manifest_path is not None:
             pdf_structure_profile_path, _pdf_structure_profile = ensure_pdf_structure_profile(
                 source_pdf_path=render_plan.render_inputs.source_pdf_path,
-                translated_pages=render_plan.selected_pages,
+                translated_pages=selected_pages,
                 manifest_path=render_prewarm_manifest_path,
             )
         render_source_pdf = build_render_source_pdf(
@@ -142,7 +172,7 @@ def execute_render_plan(
                 else output_pdf_path
             ),
             pdf_compress_dpi=pdf_compress_dpi,
-            translated_pages=render_plan.selected_pages,
+            translated_pages=selected_pages,
             protected_pages=protected_pages,
             strip_hidden_text=render_plan.effective_render_mode != "overlay",
             start_page=start,
@@ -164,7 +194,7 @@ def execute_render_plan(
                 manifest_path=render_prewarm_manifest_path,
                 prepared=render_source_pdf,
                 source_pdf_path=render_plan.render_inputs.source_pdf_path,
-                translated_pages=render_plan.selected_pages,
+                translated_pages=selected_pages,
                 effective_render_mode=render_plan.effective_render_mode,
                 source_cleanup_strategy=cleanup_strategy,
             )
@@ -185,7 +215,7 @@ def execute_render_plan(
                 manifest_path=render_prewarm_manifest_path,
                 prepared=render_source_pdf,
                 source_pdf_path=render_plan.render_inputs.source_pdf_path,
-                translated_pages=render_plan.selected_pages,
+                translated_pages=selected_pages,
                 effective_render_mode=render_plan.effective_render_mode,
                 start_page=start,
                 end_page=stop,
@@ -206,7 +236,7 @@ def execute_render_plan(
             manifest_path=render_prewarm_manifest_path,
             prepared=render_source_pdf,
             source_pdf_path=render_plan.render_inputs.source_pdf_path,
-            translated_pages=render_plan.selected_pages,
+            translated_pages=selected_pages,
             effective_render_mode=render_plan.effective_render_mode,
             source_cleanup_strategy=cleanup_strategy,
         )
@@ -219,7 +249,7 @@ def execute_render_plan(
             manifest_path=render_prewarm_manifest_path,
             prepared=render_source_pdf,
             source_pdf_path=render_plan.render_inputs.source_pdf_path,
-            translated_pages=render_plan.selected_pages,
+            translated_pages=selected_pages,
             effective_render_mode=render_plan.effective_render_mode,
             start_page=start,
             end_page=stop,
@@ -235,7 +265,7 @@ def execute_render_plan(
 
     cover_fallback_plan = TypstCoverFallbackPlan.build(
         source_pdf_path=render_plan.render_inputs.source_pdf_path,
-        translated_pages=render_plan.selected_pages,
+        translated_pages=selected_pages,
         cleanup_strategy=cleanup_strategy,
         precleaned_page_indices=render_source_pdf.source_text_precleaned_page_indices,
         skipped_page_indices=render_source_pdf.bbox_text_strip_skipped_page_indices,
@@ -312,15 +342,37 @@ def execute_render_plan(
         pages_rendered, render_diagnostics = _dispatch_render_mode(
             mode=render_plan.effective_render_mode,
             source_pdf_path=render_source_pdf.path,
-            translated_pages=cover_fallback_plan.apply_to_translated_pages(render_plan.selected_pages),
+            translated_pages=cover_fallback_plan.apply_to_translated_pages(selected_pages),
             context=context,
             extract_selected_pages=extract_selected_pages,
         )
+        if toc_replace_plan is not None:
+            try:
+                toc_replace_diagnostics = apply_toc_replace(
+                    output_pdf_path=output_pdf_path,
+                    source_pdf_path=render_plan.render_inputs.source_pdf_path,
+                    plan=toc_replace_plan,
+                    page_indices=sorted(render_plan.selected_pages),
+                    extract_selected_pages=extract_selected_pages,
+                    page_offset=start,
+                )
+            except Exception as exc:  # noqa: BLE001 - optional enhancement; preserve the rendered PDF
+                toc_replace_diagnostics = {
+                    **toc_replace_plan.diagnostics(),
+                    "error": f"{type(exc).__name__}: {exc}"[:500],
+                }
+                render_diagnostics["toc_replace"] = toc_replace_diagnostics
+                raise RuntimeError(
+                    "TOC replacement failed after the legacy TOC items were held; "
+                    f"refusing to report an incomplete PDF as successful: {toc_replace_diagnostics['error']}"
+                ) from exc
+            render_diagnostics["toc_replace"] = toc_replace_diagnostics
+            print(f"TOC in-place replacement: {toc_replace_diagnostics}", flush=True)
         try:
             link_diagnostics = relocate_translated_links(
                 output_pdf_path,
                 render_plan.render_inputs.source_pdf_path,
-                cover_fallback_plan.apply_to_translated_pages(render_plan.selected_pages),
+                cover_fallback_plan.apply_to_translated_pages(selected_pages),
             )
         except Exception as exc:  # noqa: BLE001 - a link failure must not fail the rendered PDF
             link_diagnostics = {"error": f"{type(exc).__name__}: {exc}"}
@@ -336,6 +388,8 @@ def execute_render_plan(
             "render_source_prewarm_manifest": str(render_prewarm_manifest_path or ""),
             "render_source_sync_cache_written": render_source_sync_cache_written,
             "render_no_cache": no_cache,
+            "toc_mode": toc_mode,
+            "toc_replace": toc_replace_diagnostics,
             "source_cleanup_strategy": cleanup_strategy,
             "source_text_precleaned_pages": len(render_source_pdf.source_text_precleaned_page_indices),
             "bbox_text_stripped_pages": len(render_source_pdf.bbox_text_stripped_page_indices),
