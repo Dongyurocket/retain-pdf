@@ -45,6 +45,25 @@ from runtime.pipeline.render_preprocess import run_post_translation_render_prewa
 from runtime.pipeline.translation_stage import translate_book_pipeline
 
 
+EXTRA_BODY_EXCLUDED_OPTION_KEYS = frozenset({
+    "tables",
+    "toc",
+    "toc_context",
+    "engine",
+    "agent_structure",
+    "read_first",
+    "review",
+    "split_review",
+    "bypass_cache",
+})
+
+
+def translation_options_extra_body(options: object) -> dict | None:
+    if not isinstance(options, dict):
+        return None
+    return {key: value for key, value in options.items() if key not in EXTRA_BODY_EXCLUDED_OPTION_KEYS}
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Translate from normalized OCR document.v1.json and stop before rendering.",
@@ -152,11 +171,7 @@ def main() -> None:
             timeout=getattr(args, "timeout_seconds", None),
             max_attempts=getattr(args, "max_retries", None),
             reasoning_effort=getattr(args, "reasoning_effort", ""),
-            extra_body=(
-                {key: value for key, value in args.options.items() if key not in {"tables", "toc", "toc_context"}}
-                if isinstance(getattr(args, "options", None), dict)
-                else None
-            ),
+            extra_body=translation_options_extra_body(getattr(args, "options", None)),
         ):
             result = translate_book_pipeline(
             source_json_path=source_json_path,

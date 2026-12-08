@@ -63,27 +63,58 @@ def run_translation_execution_plan(
 
     glossary_entries = plan.glossary_entries
 
+    options = request.options if isinstance(request.options, dict) else {}
+    engine = str(options.get("engine", "classic") or "classic").strip().lower()
+    translation_agent_summary = None
     with translation_run_diagnostics_scope(plan.run_diagnostics):
-        translated_pages_map, summaries = translate_book_with_global_continuations(
-            data=plan.data,
-            output_dir=request.output_dir,
-            page_indices=plan.page_indices,
-            api_key=request.api_key,
-            batch_size=request.batch_size,
-            workers=max(1, request.workers),
-            model=request.model,
-            base_url=request.base_url,
-            mode=request.mode,
-            classify_batch_size=max(1, request.classify_batch_size),
-            skip_title_translation=request.skip_title_translation,
-            sci_cutoff_page_idx=plan.policy_config.sci_cutoff_page_idx,
-            sci_cutoff_block_idx=plan.policy_config.sci_cutoff_block_idx,
-            policy_config=plan.policy_config,
-            domain_guidance=plan.policy_config.domain_guidance,
-            translation_context=plan.translation_context,
-            run_diagnostics=plan.run_diagnostics,
-            fixed_translations=plan.fixed_translations,
-        )
+        if engine == "agent":
+            # Import the adapter only after explicit opt-in; the classic path retains its original call.
+            from services.translation.services.agents.translation_agent_stage import run_translation_agent_stage
+
+            translated_pages_map, summaries, translation_agent_summary = run_translation_agent_stage(
+                data=plan.data,
+                output_dir=request.output_dir,
+                page_indices=plan.page_indices,
+                api_key=request.api_key,
+                workers=max(1, request.workers),
+                model=request.model,
+                base_url=request.base_url,
+                mode=request.mode,
+                classify_batch_size=max(1, request.classify_batch_size),
+                skip_title_translation=request.skip_title_translation,
+                sci_cutoff_page_idx=plan.policy_config.sci_cutoff_page_idx,
+                sci_cutoff_block_idx=plan.policy_config.sci_cutoff_block_idx,
+                policy_config=plan.policy_config,
+                translation_context=plan.translation_context,
+                run_diagnostics=plan.run_diagnostics,
+                glossary_entries=plan.glossary_entries,
+                fixed_translations=plan.fixed_translations,
+                options=options,
+                force_full_reprocess=request.force_full_reprocess,
+                source_pdf_path=request.source_pdf_path,
+            )
+        else:
+            translated_pages_map, summaries = translate_book_with_global_continuations(
+                data=plan.data,
+                output_dir=request.output_dir,
+                page_indices=plan.page_indices,
+                api_key=request.api_key,
+                batch_size=request.batch_size,
+                workers=max(1, request.workers),
+                model=request.model,
+                base_url=request.base_url,
+                mode=request.mode,
+                classify_batch_size=max(1, request.classify_batch_size),
+                skip_title_translation=request.skip_title_translation,
+                sci_cutoff_page_idx=plan.policy_config.sci_cutoff_page_idx,
+                sci_cutoff_block_idx=plan.policy_config.sci_cutoff_block_idx,
+                policy_config=plan.policy_config,
+                domain_guidance=plan.policy_config.domain_guidance,
+                translation_context=plan.translation_context,
+                run_diagnostics=plan.run_diagnostics,
+                fixed_translations=plan.fixed_translations,
+            )
+
     table_agent_summary = None
     options = request.options if isinstance(request.options, dict) else {}
     if str(options.get("tables", "off") or "off").strip().lower() == "agent":
@@ -140,6 +171,7 @@ def run_translation_execution_plan(
             "review_has_errors": review_summary.get("has_errors", False),
             **({"invocation": request.invocation} if request.invocation else {}),
             **({"toc_agent": plan.agent_summary} if plan.agent_summary else {}),
+            **({"translation_agent": translation_agent_summary} if translation_agent_summary is not None else {}),
             **({"table_agent": table_agent_summary} if table_agent_summary is not None else {}),
         },
     )
@@ -165,6 +197,8 @@ def run_translation_execution_plan(
     }
     if plan.agent_summary:
         result["toc_agent"] = plan.agent_summary
+    if translation_agent_summary is not None:
+        result["translation_agent"] = translation_agent_summary
     if table_agent_summary is not None:
         result["table_agent"] = table_agent_summary
     return result
