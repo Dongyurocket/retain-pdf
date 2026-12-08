@@ -45,6 +45,14 @@ async fn serve_with_shutdown(
 ) -> Result<()> {
     let state = build_state(config.clone())?;
 
+    // Runtime assets are opt-in so default server startup remains offline-safe.
+    if crate::runtime_assets::downloads_enabled() {
+        crate::runtime_assets::spawn_runtime_assets_prefetch(
+            state.config.data_root.clone(),
+            Some(state.config.project_root.clone()),
+        );
+    }
+
     // Retention/cleanup is operational maintenance, not startup correctness
     // (unlike `reconcile_stale_running_jobs`/`cleanup_legacy_workflows`
     // inside `build_state`), so it only runs here - once when the real

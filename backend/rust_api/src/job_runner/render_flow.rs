@@ -12,6 +12,12 @@ pub(super) async fn run_render_job_from_artifacts(
     deps: ProcessRuntimeDeps,
     job: JobRuntimeState,
 ) -> Result<JobRuntimeState> {
+    crate::runtime_assets::wait_for_runtime_assets(
+        &deps.persist.data_root,
+        Some(&deps.config.project_root),
+        crate::runtime_assets::RENDER_WAIT,
+    )
+    .await;
     let (mut job, render_inputs) = prepare_render_job_from_artifacts(&deps, job)?;
     let job_paths = crate::storage_paths::build_job_paths(&deps.persist.output_root, &job.job_id)?;
 

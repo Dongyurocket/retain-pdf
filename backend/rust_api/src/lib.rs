@@ -9,6 +9,7 @@ pub mod job_runner;
 pub mod models;
 pub mod ocr_provider;
 pub mod routes;
+pub mod runtime_assets;
 pub mod services;
 pub mod storage_paths;
 pub mod worker_command;

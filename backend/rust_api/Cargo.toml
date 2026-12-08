@@ -30,6 +30,7 @@ csv = "1"
 base64 = "0.22"
 url = "2"
 sha2 = "0.11.0"
+flate2 = "1"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

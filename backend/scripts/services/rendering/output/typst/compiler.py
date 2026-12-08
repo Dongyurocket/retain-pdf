@@ -149,21 +149,7 @@ def _run_typst_compile(
 
 
 def _resolved_font_paths(font_paths: list[Path] | None = None) -> list[Path]:
-    resolved: list[Path] = []
-    if fonts.BACKEND_FONTS_DIR.exists():
-        resolved.append(fonts.BACKEND_FONTS_DIR)
-    raw = os.environ.get("RETAIN_PDF_TYPST_FONT_DIRS", "").strip()
-    if raw:
-        for item in raw.split(os.pathsep):
-            value = item.strip()
-            if value:
-                path = Path(value)
-                if path not in resolved:
-                    resolved.append(path)
-    for item in font_paths or []:
-        if item not in resolved:
-            resolved.append(item)
-    return resolved
+    return fonts.typst_font_dirs(font_paths)
 
 
 def _typst_compile_command(typ_path: Path, pdf_path: Path, font_paths: list[Path] | None = None) -> list[str]:

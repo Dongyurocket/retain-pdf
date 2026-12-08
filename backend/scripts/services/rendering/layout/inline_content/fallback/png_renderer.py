@@ -1,18 +1,19 @@
 import hashlib
 import os
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
 from PIL import Image
 
+from foundation.config import fonts
+from foundation.config.external_tools import resolve_typst_bin
 from foundation.config import paths
 from services.rendering.layout.inline_content.fallback.latex_normalizer import normalize_formula_for_latex_math
 
 
 FORMULA_CACHE_DIR = paths.OUTPUT_DIR / "formula_cache"
-TYPST_BIN = os.environ.get("TYPST_BIN", "").strip() or shutil.which("typst") or "/snap/bin/typst"
+TYPST_BIN = resolve_typst_bin()
 # A single-formula compile is small, but Typst can still stall downloading a
 # `@preview/...` package from packages.typst.org over a bad connection, so give it a
 # generous timeout rather than hanging the job forever. Override with
@@ -222,12 +223,9 @@ def compile_formula_png(formula_text: str) -> tuple[Path, tuple[int, int]]:
             encoding="utf-8",
         )
         command = [TYPST_BIN, "compile"]
-        raw_font_dirs = os.environ.get("RETAIN_PDF_TYPST_FONT_DIRS", "").strip()
-        if raw_font_dirs:
-            for font_dir in raw_font_dirs.split(os.pathsep):
-                font_dir = font_dir.strip()
-                if font_dir:
-                    command.extend(["--font-path", font_dir])
+        for font_dir in fonts.typst_font_dirs():
+            if font_dir.is_dir():
+                command.extend(["--font-path", str(font_dir)])
         command.extend([str(typ_path), str(png_path), "--format", "png", "--ppi", "300"])
         try:
             proc = subprocess.run(

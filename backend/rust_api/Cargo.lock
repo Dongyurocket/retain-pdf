@@ -1292,6 +1292,7 @@ dependencies = [
  "chrono",
  "csv",
  "fastrand",
+ "flate2",
  "libc",
  "lopdf",
  "mime_guess",

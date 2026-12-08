@@ -178,6 +178,13 @@ Notes:
 - browsers may issue `OPTIONS` preflight for CORS; these are allowed through middleware
 - if `auth.local.json` exists, it overrides key and concurrency settings from env
 
+## Runtime assets
+
+- `GET /api/v1/runtime-assets` returns font and Typst readiness, download progress, and whether downloading is enabled.
+- `POST /api/v1/runtime-assets/download` retries missing or failed assets in the background.
+- Downloads require `RETAIN_PDF_RUNTIME_ASSETS=download`; without that exact opt-in, startup, the trigger route, and render-stage waits perform no network requests.
+- Verified files are cached under `<data_root>/runtime-assets/`; the Python pipeline reads `current.json` from that directory.
+
 ## Config Precedence
 
 Current precedence contract is:

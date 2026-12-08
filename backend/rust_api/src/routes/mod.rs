@@ -11,4 +11,5 @@ pub mod library;
 pub mod library_data;
 pub mod library_extras;
 pub mod providers;
+pub mod runtime_assets;
 pub mod uploads;

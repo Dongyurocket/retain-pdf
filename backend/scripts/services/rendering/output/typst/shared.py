@@ -4,6 +4,8 @@ import os
 import shutil
 from pathlib import Path
 
+from foundation.config.external_tools import DEFAULT_TYPST_BIN
+from foundation.config.external_tools import resolve_typst_bin
 from foundation.config.output_layout import RENDERED_DIR_NAME
 from foundation.config.output_layout import TYPST_DIR_NAME
 from foundation.config import paths
@@ -11,17 +13,8 @@ from services.rendering.layout.inline_content.fallback.latex_normalizer import a
 from services.rendering.layout.payload.shared import get_render_formula_map
 
 TYPST_OVERLAY_DIR = paths.OUTPUT_DIR / "typst_overlay"
-DEFAULT_TYPST_BIN = "/snap/bin/typst"
-
-
 def _resolve_typst_bin() -> str:
-    explicit = os.environ.get("TYPST_BIN", "").strip()
-    if explicit:
-        return explicit
-    discovered = shutil.which("typst")
-    if discovered:
-        return discovered
-    return DEFAULT_TYPST_BIN
+    return resolve_typst_bin()
 
 
 TYPST_BIN = _resolve_typst_bin()

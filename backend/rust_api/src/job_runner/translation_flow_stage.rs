@@ -114,6 +114,12 @@ pub(super) async fn run_render_stage_after_translation(
     source_pdf_path: &Path,
 ) -> Result<JobRuntimeState> {
     ensure_translations_dir_ready(&job_paths.translated_dir, &job.job_id)?;
+    crate::runtime_assets::wait_for_runtime_assets(
+        &deps.persist.data_root,
+        Some(&deps.config.project_root),
+        crate::runtime_assets::RENDER_WAIT,
+    )
+    .await;
     job.command = build_worker_stage_command(
         &deps.worker_command_runtime(),
         &job.request_payload,

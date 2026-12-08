@@ -5,8 +5,8 @@ use axum::Router;
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 
-use crate::app::AppState;
 use crate::app::idempotency;
+use crate::app::AppState;
 use crate::auth;
 use crate::routes::ai_proxy;
 use crate::routes::collections;
@@ -17,6 +17,7 @@ use crate::routes::library;
 use crate::routes::library_data;
 use crate::routes::library_extras;
 use crate::routes::providers;
+use crate::routes::runtime_assets;
 use crate::routes::uploads;
 
 pub fn build_app(state: AppState) -> Router {
@@ -269,6 +270,14 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/v1/jobs/:job_id/cancel", post(jobs::cancel_job))
         .route("/api/v1/jobs/:job_id/rerun", post(jobs::rerun_job))
         .route("/api/v1/providers/ocr", get(providers::list_ocr_providers))
+        .route(
+            "/api/v1/runtime-assets",
+            get(runtime_assets::get_runtime_assets),
+        )
+        .route(
+            "/api/v1/runtime-assets/download",
+            post(runtime_assets::download_runtime_assets),
+        )
         .route(
             "/api/v1/providers/mineru/validate-token",
             post(providers::validate_mineru_token),
