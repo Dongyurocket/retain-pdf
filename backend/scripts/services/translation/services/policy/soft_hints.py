@@ -1,19 +1,16 @@
 from __future__ import annotations
 
-import re
-
 from services.translation.core.item_reader import item_block_kind
 from services.translation.core.item_reader import item_is_plain_text_block
 from services.translation.core.item_reader import item_is_bodylike
+from services.translation.core.text_rules import ARG_TOKEN_RE
+from services.translation.core.text_rules import COMMAND_HEAD_RE
+from services.translation.core.text_rules import FILE_TOKEN_RE
+from services.translation.core.text_rules import FLAG_TOKEN_RE
+from services.translation.core.text_rules import NUMBER_TOKEN_RE
 from services.translation.core.text_rules import looks_like_code_literal_text_value
 from services.translation.core.text_rules import natural_word_count
 
-
-FLAG_TOKEN_RE = re.compile(r"^-{1,2}[A-Za-z0-9][\w.-]*$")
-FILE_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,8}$")
-NUMBER_TOKEN_RE = re.compile(r"^-?\d+(?:\.\d+)?$")
-COMMAND_HEAD_RE = re.compile(r"^[A-Za-z][\w.-]{0,31}$")
-ARG_TOKEN_RE = re.compile(r"^<[^<>\n]+>$")
 
 _COMMAND_OPERATORS = {">", "<", "|", "||", "&&", "2>", "1>", ">>", "=", ":"}
 _PROSE_STOPWORDS = {

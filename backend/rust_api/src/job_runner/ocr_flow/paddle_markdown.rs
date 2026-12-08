@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use anyhow::{anyhow, Context, Result};
 use base64::engine::general_purpose::STANDARD;
@@ -6,6 +7,12 @@ use base64::Engine;
 use regex::{Captures, Regex};
 use reqwest::Client;
 use serde_json::Value;
+
+static PADDLE_IMAGE_KEY_SRC_RE: OnceLock<Regex> = OnceLock::new();
+static PADDLE_IMAGE_SRC_REWRITE_RE: OnceLock<Regex> = OnceLock::new();
+static PADDLE_CENTERED_IMG_DIV_RE: OnceLock<Regex> = OnceLock::new();
+static PADDLE_IMG_TAG_RE: OnceLock<Regex> = OnceLock::new();
+static PADDLE_IMG_ATTR_RE: OnceLock<Regex> = OnceLock::new();
 
 pub(super) async fn materialize_paddle_markdown_artifacts(
     payload: &Value,
@@ -121,7 +128,9 @@ fn paddle_markdown_target_rel_path_for_image_key(
     {
         return PathBuf::from(normalized);
     }
-    let re = Regex::new(r#"(?i)<img\b[^>]*\bsrc=["']([^"']+)["']"#).expect("valid img src regex");
+    let re = PADDLE_IMAGE_KEY_SRC_RE.get_or_init(|| {
+        Regex::new(r#"(?i)<img\b[^>]*\bsrc=["']([^"']+)["']"#).expect("valid img src regex")
+    });
     for captures in re.captures_iter(markdown_text) {
         let src = captures[1]
             .trim()
@@ -158,8 +167,9 @@ fn paddle_markdown_rel_src_path(src: &str, page_index: usize) -> String {
 }
 
 fn rewrite_paddle_markdown_image_srcs(text: &str, page_index: usize) -> String {
-    let re =
-        Regex::new(r#"(?i)(<img\b[^>]*\bsrc=["'])([^"']+)(["'])"#).expect("valid img src regex");
+    let re = PADDLE_IMAGE_SRC_REWRITE_RE.get_or_init(|| {
+        Regex::new(r#"(?i)(<img\b[^>]*\bsrc=["'])([^"']+)(["'])"#).expect("valid img src regex")
+    });
     re.replace_all(text, |captures: &Captures<'_>| {
         format!(
             "{}{}{}",
@@ -173,14 +183,17 @@ fn rewrite_paddle_markdown_image_srcs(text: &str, page_index: usize) -> String {
 
 fn normalize_paddle_markdown_images(text: &str, page_index: usize) -> String {
     let rewritten = rewrite_paddle_markdown_image_srcs(text, page_index);
-    let centered_div_re = Regex::new(
-        r#"(?i)<div\s+style=["']text-align:\s*center;?["']\s*>\s*(<img\b[^>]*>)\s*</div>"#,
-    )
-    .expect("valid centered img div regex");
+    let centered_div_re = PADDLE_CENTERED_IMG_DIV_RE.get_or_init(|| {
+        Regex::new(
+            r#"(?i)<div\s+style=["']text-align:\s*center;?["']\s*>\s*(<img\b[^>]*>)\s*</div>"#,
+        )
+        .expect("valid centered img div regex")
+    });
     let without_center_div = centered_div_re.replace_all(&rewritten, |captures: &Captures<'_>| {
         markdown_image_from_img_tag(&captures[1])
     });
-    let img_re = Regex::new(r#"(?i)<img\b([^>]*)>"#).expect("valid img tag regex");
+    let img_re = PADDLE_IMG_TAG_RE
+        .get_or_init(|| Regex::new(r#"(?i)<img\b([^>]*)>"#).expect("valid img tag regex"));
     img_re
         .replace_all(&without_center_div, |captures: &Captures<'_>| {
             markdown_image_from_attrs(&captures[1])
@@ -189,7 +202,8 @@ fn normalize_paddle_markdown_images(text: &str, page_index: usize) -> String {
 }
 
 fn markdown_image_from_img_tag(img_tag: &str) -> String {
-    let img_re = Regex::new(r#"(?i)<img\b([^>]*)>"#).expect("valid img tag regex");
+    let img_re = PADDLE_IMG_TAG_RE
+        .get_or_init(|| Regex::new(r#"(?i)<img\b([^>]*)>"#).expect("valid img tag regex"));
     let Some(captures) = img_re.captures(img_tag) else {
         return img_tag.to_string();
     };
@@ -197,8 +211,10 @@ fn markdown_image_from_img_tag(img_tag: &str) -> String {
 }
 
 fn markdown_image_from_attrs(attrs_text: &str) -> String {
-    let attr_re = Regex::new(r#"([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*["']([^"']*)["']"#)
-        .expect("valid html attr regex");
+    let attr_re = PADDLE_IMG_ATTR_RE.get_or_init(|| {
+        Regex::new(r#"([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*["']([^"']*)["']"#)
+            .expect("valid html attr regex")
+    });
     let mut src = String::new();
     let mut alt = String::from("Image");
     for captures in attr_re.captures_iter(attrs_text) {

@@ -83,16 +83,7 @@ def _looks_like_data_dense_segment(segment: str) -> bool:
 
 
 def _has_long_english_residue_span(text: str) -> bool:
-    cleaned = strip_placeholders(text)
-    if not cleaned:
-        return False
-    for match in EN_RESIDUE_SEGMENT_RE.finditer(cleaned):
-        segment = " ".join((match.group(0) or "").split())
-        if _looks_like_data_dense_segment(segment):
-            continue
-        if len(EN_WORD_RE.findall(segment)) >= 10 and looks_like_english_prose(segment):
-            return True
-    return False
+    return bool(_long_english_residue_spans(text))
 
 
 def _long_english_residue_spans(text: str) -> list[str]:

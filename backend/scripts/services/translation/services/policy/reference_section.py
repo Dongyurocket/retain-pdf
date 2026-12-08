@@ -3,6 +3,12 @@ from __future__ import annotations
 import re
 
 from services.translation.core.ocr.normalized_reader import is_normalized_document
+from services.translation.core.text_rules import AUTHOR_START_RE
+from services.translation.core.text_rules import DOI_RE
+from services.translation.core.text_rules import JOURNAL_RE
+from services.translation.core.text_rules import PAGE_RANGE_RE
+from services.translation.core.text_rules import REF_INDEX_RE
+from services.translation.core.text_rules import YEAR_RE
 from services.translation.core.text_rules import looks_like_reference_entry_text
 
 
@@ -16,20 +22,6 @@ REFERENCE_HEADING_SET = {
     "参考文献", "引用文献", "参考书目", "文献目录",
 }
 
-YEAR_RE = re.compile(r"\b(?:18|19|20)\d{2}[a-z]?\b", re.I)
-DOI_RE = re.compile(r"\bdoi\b|10\.\d{4,9}/|https?://", re.I)
-JOURNAL_RE = re.compile(
-    r"\b(?:j\.|journal|chem|phys|soc|rev\.?|lett\.?|commun\.?|proc\.?|science|nature|"
-    r"acs|springer|elsevier|wiley|vol\.?|volume|pages?|pp\.?|issue|no\.?)\b",
-    re.I,
-)
-PAGE_RANGE_RE = re.compile(r"\b\d{1,4}\s*[-–]\s*\d{1,5}\b")
-REF_INDEX_RE = re.compile(r"^(?:\(?\[?\d{1,3}\]?\)?[.)]?\s+)")
-AUTHOR_START_RE = re.compile(
-    r"^(?:\(?\[?\d{1,3}\]?\)?[.)]?\s+)?"
-    r"(?:[A-Z][A-Za-z'`.-]+,\s*(?:[A-Z]\.\s*)+"
-    r"|[A-Z][A-Za-z'`.-]+(?:\s+[A-Z][A-Za-z'`.-]+){0,2}\s*,\s*(?:[A-Z]\.\s*)+)",
-)
 LOWER_CONTINUATION_RE = re.compile(r"^[a-z(\\[\"'`]")
 
 

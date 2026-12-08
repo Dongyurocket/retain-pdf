@@ -3,6 +3,9 @@ from __future__ import annotations
 from functools import lru_cache
 import re
 
+from services.rendering.layout.inline_content.math_rules import MATHSCR_COMMAND_RE
+from services.rendering.layout.inline_content.math_rules import is_registered_mark_formula
+
 
 STRUCTURAL_LATEX_COMMANDS = {
     "begin",
@@ -29,11 +32,59 @@ TRAILING_PUNCTUATION_RE = re.compile(r"\s*([,.;:])\s*$")
 DIGIT_DECIMAL_SPACING_RE = re.compile(r"(?<=\d)\s*\.\s*(?=\d)")
 DIGIT_DECIMAL_COMPONENT_RE = re.compile(r"(?<=\d)\s+(?=\d\s*\\mathrm\s*\{\s*eV)")
 OPERATOR_SPACING_RE = re.compile(r"(?<!\\)(?<![:<>=!])([=+*/<>:,;])(?![=<>])")
+WHITESPACE_RE = re.compile(r"\s+")
+MATHRM_DOUBLE_GROUP_RE = re.compile(
+    r"\\mathrm\s*\{\s*\{\s*([A-Za-z0-9](?:\s+[A-Za-z0-9])+)\s*\}\s*\}"
+)
+MATHRM_GROUP_RE = re.compile(
+    r"\\mathrm\s*\{\s*([A-Za-z0-9](?:\s+[A-Za-z0-9])+)\s*\}"
+)
+MATHRM_SUPERSCRIPT_RE = re.compile(
+    r"\\mathrm\s*\{\s*([A-Za-z0-9]+)\s*\^\s*\{\s*([^{}]+?)\s*\}\s*\}"
+)
+LEADING_SINGLE_LETTER_GROUP_RE = re.compile(r"^\{\s*([A-Za-z])\s*\}(?=\s+\{)")
 STYLE_GROUP_PREFIX_RE = re.compile(r"\{\s*\\(textbf|textit|emph|bf|rm|it|sf|tt|pmb|em)\s+([^{}]+?)\s*\}")
 STYLE_DIRECT_GROUP_RE = re.compile(r"\\(textbf|textit|emph|bf|rm|it|sf|tt|pmb|em)\s*\{\s*([^{}]+?)\s*\}")
 STYLE_UNBRACED_EM_RE = re.compile(r"\\em\s+([A-Za-z])")
 SPACED_NESTED_STYLE_RE = re.compile(r"\\(textbf|textit|emph|em|bf|rm|it|sf|tt|pmb)\s*\{\s*\\(textbf|textit|emph|em|bf|rm|it|sf|tt|pmb)\s+([A-Za-z])\s*\}")
 NESTED_STYLE_COMMAND_RE = re.compile(r"\\(textbf|textit|emph|em|bf|rm|it|sf|tt|pmb)\s*")
+COMPACT_SUBSCRIPT_GROUP_RE = re.compile(r"_\s*\{\s*([^{}]+?)\s*\}")
+COMPACT_SUPERSCRIPT_GROUP_RE = re.compile(r"\^\s*\{\s*([^{}]+?)\s*\}")
+COMPACT_BARE_SUBSCRIPT_RE = re.compile(r"(?<=[A-Za-z0-9\}\)\]])\s*_\s*([A-Za-z0-9*+\-]+)")
+COMPACT_BARE_SUPERSCRIPT_RE = re.compile(r"(?<=[A-Za-z0-9\}\)\]])\s*\^\s*([A-Za-z0-9*+\-]+)")
+COMPACT_BARE_SUPERSCRIPT_COMMAND_RE = re.compile(r"(?<=[A-Za-z0-9\}\)\]])\s*\^\s*(\\[A-Za-z]+)")
+COMPACT_BASE_SUBSCRIPT_GROUP_RE = re.compile(
+    r"(\\[A-Za-z]+|[A-Za-z0-9\}\)\]])\s+(_\{[^{}]*\})"
+)
+COMPACT_BASE_SUPERSCRIPT_GROUP_RE = re.compile(
+    r"(\\[A-Za-z]+|[A-Za-z0-9\}\)\]])\s+(\^\{[^{}]*\})"
+)
+COMPACT_SPACED_SUPERSCRIPT_STAR_RE = re.compile(r"\^\s+\*")
+CAL_COMMAND_RE = re.compile(r"\\cal\s+([A-Za-z])")
+RRANGLE_COMMAND_RE = re.compile(r"\\rrangle\b")
+LLANGLE_COMMAND_RE = re.compile(r"\\llangle\b")
+BREVE_COMMAND_RE = re.compile(r"\\Breve\b")
+VEC_COMMAND_RE = re.compile(r"\\Vec\b")
+TEXTSUPERSCRIPT_COMMAND_RE = re.compile(r"\\textsuperscript\s*\{\s*([^{}]+?)\s*\}")
+STYLE_DECLARATION_RE = re.compile(r"\\(?:scriptstyle|scriptscriptstyle|textstyle|displaystyle)\b")
+TRAILING_DOT_COMMAND_RE = re.compile(r"(?<=\d)\s*\\dot\b(?=\s*$)")
+PUNCTUATED_DOT_COMMAND_RE = re.compile(r"(?<=\d)\s*\\dot\b(?=\s*[\)\],;])")
+TEXT_EMPHASIS_SUBSCRIPT_RE = re.compile(
+    r"_\s*\{\s*\\textbf\s*\{\s*\\em\s+([^{}]+?)\s*\}\s*\}"
+)
+MATHIT_TEXT_EMPHASIS_SUBSCRIPT_RE = re.compile(
+    r"_\s*\{\s*\\textbf\s*\{\s*\\mathit\s*\{\s*([^{}]+?)\s*\}\s*\}\s*\}"
+)
+TEXT_STYLE_COMMAND_RE = re.compile(r"\\textbf\b|\\textit\b|\\emph\b|\\em\b")
+TRAILING_LIST_PUNCTUATION_RE = re.compile(r"\s+([,;:])\s*$")
+SINGLE_OUTER_GROUP_RE = re.compile(r"^\{\s*([^{}]+?)\s*\}$")
+SPACED_CLOSING_PUNCTUATION_RE = re.compile(r"\.\s+([\)\],;])")
+SUBTRACTION_SPACING_RE = re.compile(
+    r"(?P<left>(?:\d+|[)\]}]|\\[A-Za-z]+))\s*-\s*(?P<right>(?:\d+|[(\[{]|\\[A-Za-z]+))"
+)
+SPACED_SCRIPT_OPERATOR_RE = re.compile(r"(?<=\^)\s+([*+\-])")
+TRAILING_SCRIPT_OPERATOR_RE = re.compile(r"\^([*+\-])\s+(?=[}\)])")
+OUTER_SCRIPT_GROUP_RE = re.compile(r"^([_^])\{([^{}]+)\}$")
 LETTER_HYPHEN_RE = re.compile(
     r"(?P<left>(?:\\[A-Za-z]+|[A-Za-z])[A-Za-z0-9]*)(?P<before>\s*)-(?P<after>\s*)(?P<right>(?:\\[A-Za-z]+|[A-Za-z])[A-Za-z0-9]*)"
 )
@@ -54,35 +105,23 @@ def _strip_trailing_formula_punctuation(expr: str) -> str:
 def _compact_mathrm_payload(expr: str) -> str:
     def _collapse_mathrm_letters(match: re.Match[str]) -> str:
         inner = match.group(1)
-        collapsed = re.sub(r"\s+", "", inner)
+        collapsed = WHITESPACE_RE.sub("", inner)
         return f"\\mathrm{{{collapsed}}}"
 
-    expr = re.sub(
-        r"\\mathrm\s*\{\s*\{\s*([A-Za-z0-9](?:\s+[A-Za-z0-9])+)\s*\}\s*\}",
-        _collapse_mathrm_letters,
-        expr,
-    )
-    expr = re.sub(
-        r"\\mathrm\s*\{\s*([A-Za-z0-9](?:\s+[A-Za-z0-9])+)\s*\}",
-        _collapse_mathrm_letters,
-        expr,
-    )
+    expr = MATHRM_DOUBLE_GROUP_RE.sub(_collapse_mathrm_letters, expr)
+    expr = MATHRM_GROUP_RE.sub(_collapse_mathrm_letters, expr)
     return expr
 
 
 def _repair_common_ocr_formula_noise(expr: str) -> str:
 
     def _compact_superscript_mathrm(match: re.Match[str]) -> str:
-        superscript = re.sub(r"\s+", "", match.group(2))
+        superscript = WHITESPACE_RE.sub("", match.group(2))
         return rf"\mathrm{{{match.group(1)}^{{{superscript}}}}}"
 
-    expr = re.sub(
-        r"\\mathrm\s*\{\s*([A-Za-z0-9]+)\s*\^\s*\{\s*([^{}]+?)\s*\}\s*\}",
-        _compact_superscript_mathrm,
-        expr,
-    )
-    expr = re.sub(r"(?<=\d)\s*\.\s*(?=\d)", ".", expr)
-    expr = re.sub(r"^\{\s*([A-Za-z])\s*\}(?=\s+\{)", r"\1", expr)
+    expr = MATHRM_SUPERSCRIPT_RE.sub(_compact_superscript_mathrm, expr)
+    expr = DIGIT_DECIMAL_SPACING_RE.sub(".", expr)
+    expr = LEADING_SINGLE_LETTER_GROUP_RE.sub(r"\1", expr)
     return expr
 
 
@@ -205,22 +244,20 @@ def _compact_script_groups(expr: str) -> str:
     prev = None
     while expr != prev:
         prev = expr
-        expr = re.sub(
-            r"_\s*\{\s*([^{}]+?)\s*\}",
+        expr = COMPACT_SUBSCRIPT_GROUP_RE.sub(
             lambda m: "_{" + _compact_script_groups(m.group(1).strip()) + "}",
             expr,
         )
-        expr = re.sub(
-            r"\^\s*\{\s*([^{}]+?)\s*\}",
+        expr = COMPACT_SUPERSCRIPT_GROUP_RE.sub(
             lambda m: "^{" + _compact_script_groups(m.group(1).strip()) + "}",
             expr,
         )
-        expr = re.sub(r"(?<=[A-Za-z0-9\}\)\]])\s*_\s*([A-Za-z0-9*+\-]+)", r"_\1", expr)
-        expr = re.sub(r"(?<=[A-Za-z0-9\}\)\]])\s*\^\s*([A-Za-z0-9*+\-]+)", r"^\1", expr)
-        expr = re.sub(r"(?<=[A-Za-z0-9\}\)\]])\s*\^\s*(\\[A-Za-z]+)", r"^\1", expr)
-        expr = re.sub(r"(\\[A-Za-z]+|[A-Za-z0-9\}\)\]])\s+(_\{[^{}]*\})", r"\1\2", expr)
-        expr = re.sub(r"(\\[A-Za-z]+|[A-Za-z0-9\}\)\]])\s+(\^\{[^{}]*\})", r"\1\2", expr)
-        expr = re.sub(r"\^\s+\*", r"^*", expr)
+        expr = COMPACT_BARE_SUBSCRIPT_RE.sub(r"_\1", expr)
+        expr = COMPACT_BARE_SUPERSCRIPT_RE.sub(r"^\1", expr)
+        expr = COMPACT_BARE_SUPERSCRIPT_COMMAND_RE.sub(r"^\1", expr)
+        expr = COMPACT_BASE_SUBSCRIPT_GROUP_RE.sub(r"\1\2", expr)
+        expr = COMPACT_BASE_SUPERSCRIPT_GROUP_RE.sub(r"\1\2", expr)
+        expr = COMPACT_SPACED_SUPERSCRIPT_STAR_RE.sub(r"^*", expr)
     return expr
 
 
@@ -243,54 +280,50 @@ def _normalize_formula_for_latex_math_impl(
     expr = " ".join(formula_text.strip().split())
     if not expr:
         return expr
-    if expr in {"^®", "^{®}", r"^\circled{R}", r"^\textcircled{R}"}:
+    if is_registered_mark_formula(expr):
         return r"\text{®}"
 
-    expr = re.sub(r"\\cal\s+([A-Za-z])", r"\\mathcal{\1}", expr)
-    expr = re.sub(r"\\mathscr\b", r"\\mathcal", expr)
-    expr = re.sub(r"\\rrangle\b", r"\\rangle", expr)
-    expr = re.sub(r"\\llangle\b", r"\\langle", expr)
+    expr = CAL_COMMAND_RE.sub(r"\\mathcal{\1}", expr)
+    expr = MATHSCR_COMMAND_RE.sub(r"\\mathcal", expr)
+    expr = RRANGLE_COMMAND_RE.sub(r"\\rangle", expr)
+    expr = LLANGLE_COMMAND_RE.sub(r"\\langle", expr)
     if ocr_formula_patches:
         for pattern, replacement in ocr_formula_patches.items():
-            expr = re.sub(pattern, replacement, expr)
+            expr = pattern.sub(replacement, expr)
         expr = DIGIT_DECIMAL_COMPONENT_RE.sub("", expr)
-    expr = re.sub(r"\\Breve\b", r"\\breve", expr)
-    expr = re.sub(r"\\Vec\b", r"\\vec", expr)
-    expr = re.sub(r"\\textsuperscript\s*\{\s*([^{}]+?)\s*\}", r"^{\1}", expr)
-    expr = re.sub(r"\\(?:scriptstyle|scriptscriptstyle|textstyle|displaystyle)\b", "", expr)
+    expr = BREVE_COMMAND_RE.sub(r"\\breve", expr)
+    expr = VEC_COMMAND_RE.sub(r"\\vec", expr)
+    expr = TEXTSUPERSCRIPT_COMMAND_RE.sub(r"^{\1}", expr)
+    expr = STYLE_DECLARATION_RE.sub("", expr)
 
     expr = _compact_mathrm_payload(expr)
 
-    expr = re.sub(r"(?<=\d)\s*\\dot\b(?=\s*$)", ".", expr)
-    expr = re.sub(r"(?<=\d)\s*\\dot\b(?=\s*[\)\],;])", ".", expr)
+    expr = TRAILING_DOT_COMMAND_RE.sub(".", expr)
+    expr = PUNCTUATED_DOT_COMMAND_RE.sub(".", expr)
 
     expr = _unwrap_style_wrappers(expr)
-    expr = re.sub(r"_\s*\{\s*\\textbf\s*\{\s*\\em\s+([^{}]+?)\s*\}\s*\}", r"_{{\1}}", expr)
-    expr = re.sub(r"_\s*\{\s*\\textbf\s*\{\s*\\mathit\s*\{\s*([^{}]+?)\s*\}\s*\}\s*\}", r"_{{\1}}", expr)
+    expr = TEXT_EMPHASIS_SUBSCRIPT_RE.sub(r"_{{\1}}", expr)
+    expr = MATHIT_TEXT_EMPHASIS_SUBSCRIPT_RE.sub(r"_{{\1}}", expr)
     expr = SPACED_NESTED_STYLE_RE.sub(r"\3", expr)
     expr = _unwrap_nested_style_macros(expr)
-    expr = re.sub(r"\\textbf\b|\\textit\b|\\emph\b|\\em\b", "", expr)
+    expr = TEXT_STYLE_COMMAND_RE.sub("", expr)
     expr = _unwrap_legacy_layout_wrappers(expr)
     expr = _unwrap_inline_text_wrappers(expr)
-    expr = re.sub(r"\s+([,;:])\s*$", "", expr)
-    expr = re.sub(r"^\{\s*([^{}]+?)\s*\}$", r"\1", expr)
+    expr = TRAILING_LIST_PUNCTUATION_RE.sub("", expr)
+    expr = SINGLE_OUTER_GROUP_RE.sub(r"\1", expr)
 
     expr = _repair_common_ocr_formula_noise(expr)
     expr = _compact_script_groups(expr)
     expr = _compact_letter_hyphen_runs(expr)
-    expr = re.sub(r"\.\s+([\)\],;])", r".\1", expr)
+    expr = SPACED_CLOSING_PUNCTUATION_RE.sub(r".\1", expr)
     expr = DIGIT_DECIMAL_SPACING_RE.sub(".", expr)
     expr = OPERATOR_SPACING_RE.sub(r" \1 ", expr)
-    expr = re.sub(
-        r"(?P<left>(?:\d+|[)\]}]|\\[A-Za-z]+))\s*-\s*(?P<right>(?:\d+|[(\[{]|\\[A-Za-z]+))",
-        r"\g<left> - \g<right>",
-        expr,
-    )
+    expr = SUBTRACTION_SPACING_RE.sub(r"\g<left> - \g<right>", expr)
     expr = _compact_script_groups(expr)
-    expr = re.sub(r"(?<=\^)\s+([*+\-])", r"\1", expr)
-    expr = re.sub(r"\^([*+\-])\s+(?=[}\)])", r"^\1", expr)
-    expr = re.sub(r"\s+", " ", expr).strip()
-    expr = re.sub(r"^([_^])\{([^{}]+)\}$", r"\1{{\2}}", expr)
+    expr = SPACED_SCRIPT_OPERATOR_RE.sub(r"\1", expr)
+    expr = TRAILING_SCRIPT_OPERATOR_RE.sub(r"^\1", expr)
+    expr = WHITESPACE_RE.sub(" ", expr).strip()
+    expr = OUTER_SCRIPT_GROUP_RE.sub(r"\1{{\2}}", expr)
     if expr.startswith(("_", "^")):
         expr = "{} " + expr
     return expr
@@ -336,7 +369,7 @@ def aggressively_simplify_formula_for_latex_math(formula_text: str) -> str:
 
         expr = SIMPLIFY_SINGLE_ARG_COMMAND_RE.sub(_unwrap, expr)
 
-    expr = re.sub(r"\s+", " ", expr).strip()
+    expr = WHITESPACE_RE.sub(" ", expr).strip()
     if expr.startswith(("_", "^")):
         expr = "{} " + expr
     return expr

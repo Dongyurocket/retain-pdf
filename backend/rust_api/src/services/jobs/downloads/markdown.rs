@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use crate::error::AppError;
 use crate::models::api::{to_absolute_url, MarkdownDocumentView, MarkdownImageView};
 use crate::models::domain::JobSnapshot;
@@ -16,6 +18,10 @@ const HTML_IMAGE_SRC_DQ_RE: &str =
     r#"(?i)(<img\b[^>]*?\bsrc\s*=\s*")((?:\./)?images/[^"]+)(")"#;
 const HTML_IMAGE_SRC_SQ_RE: &str =
     r#"(?i)(<img\b[^>]*?\bsrc\s*=\s*')((?:\./)?images/[^']+)(')"#;
+
+static MARKDOWN_IMAGE_LINK: OnceLock<regex::Regex> = OnceLock::new();
+static HTML_IMAGE_SRC_DQ: OnceLock<regex::Regex> = OnceLock::new();
+static HTML_IMAGE_SRC_SQ: OnceLock<regex::Regex> = OnceLock::new();
 
 pub(crate) async fn markdown_download(
     deps: &QueryJobsDeps<'_>,
@@ -128,9 +134,13 @@ pub(crate) fn rewrite_markdown_image_links_to_absolute_urls(
     job_id: &str,
     base_url: &str,
 ) -> String {
-    let md_re = regex::Regex::new(MARKDOWN_IMAGE_LINK_RE).expect("valid markdown image regex");
-    let html_dq = regex::Regex::new(HTML_IMAGE_SRC_DQ_RE).expect("valid html img dq regex");
-    let html_sq = regex::Regex::new(HTML_IMAGE_SRC_SQ_RE).expect("valid html img sq regex");
+    let md_re = MARKDOWN_IMAGE_LINK.get_or_init(|| {
+        regex::Regex::new(MARKDOWN_IMAGE_LINK_RE).expect("valid markdown image regex")
+    });
+    let html_dq = HTML_IMAGE_SRC_DQ
+        .get_or_init(|| regex::Regex::new(HTML_IMAGE_SRC_DQ_RE).expect("valid html img dq regex"));
+    let html_sq = HTML_IMAGE_SRC_SQ
+        .get_or_init(|| regex::Regex::new(HTML_IMAGE_SRC_SQ_RE).expect("valid html img sq regex"));
 
     let rewritten_md = md_re.replace_all(content, |captures: &regex::Captures<'_>| {
         let alt = &captures[1];

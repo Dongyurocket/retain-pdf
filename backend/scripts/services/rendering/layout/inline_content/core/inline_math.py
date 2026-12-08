@@ -9,6 +9,8 @@ from services.rendering.layout.text_analysis import RAW_MATH_TOKEN_KINDS
 from services.rendering.layout.text_analysis import replace_non_formula_segments
 from services.rendering.layout.text_analysis import TextToken
 from services.rendering.layout.text_analysis import TextTokenKind
+from services.rendering.layout.inline_content.math_rules import MATHSCR_COMMAND_RE
+from services.rendering.layout.inline_content.math_rules import is_registered_mark_formula
 
 
 MARKDOWN_EMPHASIS_RE = re.compile(
@@ -42,6 +44,31 @@ CIRCLED_SPECIAL_RE = re.compile(
     r"|\\textcircled\s*\{\s*\\scriptsize\s*\{\s*\\parallel\s*\}\s*\}"
 )
 CIRCLED_MATH_TOKEN_RE = re.compile(r"\$\s*\\(?:textcircled|circled)\s*\{\s*([^{}$]{1,3}?)\s*\}\s*\$")
+CJK_TAIL_RE = re.compile(r"[\u3400-\u9fff]")
+INLINE_MATH_TAIL_RE = re.compile(r"\\[A-Za-z]+|[_^=+*/<>]")
+DISPLAY_MATH_TAIL_RE = re.compile(r"[A-Za-z]|\\[A-Za-z]+|[_^=+*/<>]")
+COLLAPSE_HORIZONTAL_SPACES_RE = re.compile(r"[ \t]{2,}")
+ESCAPED_BRACES_RE = re.compile(r"\\([{}])")
+WHITESPACE_RE = re.compile(r"\s+")
+REPEATED_WHITESPACE_RE = re.compile(r"\s{2,}")
+MATH_PUNCTUATION_ONLY_RE = re.compile(r"[,;:，。！？、()\[\]{}（）]+")
+MATH_OPERATOR_RE = re.compile(r"[_^=|<>+\-*/]")
+MATH_LATIN_WORD_RE = re.compile(r"\b[A-Za-z]\b")
+MATH_GREEK_RE = re.compile(r"[Α-Ωα-ω]")
+COMMA_SPACING_RE = re.compile(r"\s*,\s*")
+RIGHT_PAREN_SPACING_RE = re.compile(r"\s*\)\s*")
+LEFT_PAREN_SPACING_RE = re.compile(r"\s*\(\s*")
+SPREADSHEET_CELL_RE = re.compile(r"\\([A-Za-z]{1,3})\\([0-9]{1,7})")
+ANGLE_COMMAND_RE = re.compile(r"\\angle(?=[A-Za-z])")
+VARPHI_COMMAND_RE = re.compile(r"\\varPhi(?=[^A-Za-z]|$)")
+HBAR_COMMAND_RE = re.compile(r"\\hbar\b")
+PARTIAL_COMMAND_RE = re.compile(r"\\partial\b")
+OTIMES_COMMAND_RE = re.compile(r"\\otimes\b")
+LEFT_SIZED_DELIMITER_PREFIX_RE = re.compile(r"\\left\s+(?=[|()\[\]])")
+RIGHT_SIZED_DELIMITER_PREFIX_RE = re.compile(r"\\right\s+(?=[|()\[\]])")
+SIZED_DOT_DELIMITER_RE = re.compile(r"\\(?:left|right)\s*\.(?![A-Za-z])")
+LANGLE_COMMAND_RE = re.compile(r"\\langle\b")
+RANGLE_COMMAND_RE = re.compile(r"\\rangle\b")
 
 
 def replace_circled_commands(text: str) -> str:
@@ -113,10 +140,10 @@ def restore_truncated_inline_math(text: str) -> str:
     if state is None or opening_index < 0:
         return source
     tail = source[opening_index + state:]
-    if not tail or len(tail) > 500 or "\n" in tail or "\r" in tail or re.search(r"[\u3400-\u9fff]", tail):
+    if not tail or len(tail) > 500 or "\n" in tail or "\r" in tail or CJK_TAIL_RE.search(tail):
         return source
-    tail_pattern = r"[A-Za-z]|\\[A-Za-z]+|[_^=+*/<>]" if state == 2 else r"\\[A-Za-z]+|[_^=+*/<>]"
-    if not re.search(tail_pattern, tail):
+    tail_re = DISPLAY_MATH_TAIL_RE if state == 2 else INLINE_MATH_TAIL_RE
+    if not tail_re.search(tail):
         return source
     return source + ("$$" if state == 2 else "$")
 
@@ -212,7 +239,7 @@ def surround_inline_math_with_spaces(markdown: str) -> str:
         if next_char and not next_char.isspace() and next_char not in right_no_space:
             suffix = " "
         chunks.append(f"{prefix}{expr}{suffix}")
-    return re.sub(r"[ \t]{2,}", " ", "".join(chunks)).strip()
+    return COLLAPSE_HORIZONTAL_SPACES_RE.sub(" ", "".join(chunks)).strip()
 
 
 def normalize_direct_typst_inline_math_whitespace(text: str) -> str:
@@ -295,35 +322,35 @@ def _scan_latex_text_blocks(expr: str) -> list[tuple[str, str]]:
 
 
 def _plain_text_from_latex_text(body: str) -> str:
-    text = re.sub(r"\\([{}])", r"\1", body or "")
-    text = re.sub(r"\s+", " ", text).strip()
+    text = ESCAPED_BRACES_RE.sub(r"\1", body or "")
+    text = WHITESPACE_RE.sub(" ", text).strip()
     return text
 
 
 def _math_chunk_needs_math(chunk: str) -> bool:
-    text = re.sub(r"\s+", " ", chunk or "").strip()
+    text = WHITESPACE_RE.sub(" ", chunk or "").strip()
     if not text:
         return False
-    if re.fullmatch(r"[,;:，。！？、()\[\]{}（）]+", text):
+    if MATH_PUNCTUATION_ONLY_RE.fullmatch(text):
         return False
     return bool(
         "\\" in text
-        or re.search(r"[_^=|<>+\-*/]", text)
-        or re.search(r"\b[A-Za-z]\b", text)
-        or re.search(r"[Α-Ωα-ω]", text)
+        or MATH_OPERATOR_RE.search(text)
+        or MATH_LATIN_WORD_RE.search(text)
+        or MATH_GREEK_RE.search(text)
     )
 
 
 def _normalize_math_punctuation_chunk(chunk: str) -> str:
-    text = re.sub(r"\s+", " ", chunk or "").strip()
-    text = re.sub(r"\s*,\s*", ", ", text)
-    text = re.sub(r"\s*\)\s*", ") ", text)
-    text = re.sub(r"\s*\(\s*", " (", text)
-    return re.sub(r"\s{2,}", " ", text).strip()
+    text = WHITESPACE_RE.sub(" ", chunk or "").strip()
+    text = COMMA_SPACING_RE.sub(", ", text)
+    text = RIGHT_PAREN_SPACING_RE.sub(") ", text)
+    text = LEFT_PAREN_SPACING_RE.sub(" (", text)
+    return REPEATED_WHITESPACE_RE.sub(" ", text).strip()
 
 
 def _append_demoted_math_chunk(chunks: list[str], chunk: str) -> None:
-    text = re.sub(r"\s+", " ", chunk or "").strip()
+    text = WHITESPACE_RE.sub(" ", chunk or "").strip()
     if not text:
         return
     leading = ""
@@ -361,11 +388,11 @@ def _demote_text_heavy_inline_math_expr(expr: str) -> str | None:
             if plain:
                 chunks.append(plain)
             continue
-        math = re.sub(r"\s+", " ", value or "").strip()
+        math = WHITESPACE_RE.sub(" ", value or "").strip()
         if not math:
             continue
         _append_demoted_math_chunk(chunks, math)
-    return re.sub(r"\s{2,}", " ", " ".join(chunks)).strip() or None
+    return REPEATED_WHITESPACE_RE.sub(" ", " ".join(chunks)).strip() or None
 
 
 def demote_text_heavy_inline_math(text: str) -> str:
@@ -417,30 +444,30 @@ def sanitize_direct_typst_inline_math(text: str) -> str:
         expr = math_token_body(token)
         if not expr:
             return token.value
-        if expr in {"^®", "^{®}", r"^\circled{R}", r"^\textcircled{R}"}:
+        if is_registered_mark_formula(expr):
             return "®"
-        spreadsheet_cell = re.fullmatch(r"\\([A-Za-z]{1,3})\\([0-9]{1,7})", expr)
+        spreadsheet_cell = SPREADSHEET_CELL_RE.fullmatch(expr)
         if spreadsheet_cell:
             return f"{spreadsheet_cell.group(1)}{spreadsheet_cell.group(2)}"
         expr = collapse_doubled_command_backslashes(expr)
         expr = replace_circled_commands(expr)
-        expr = re.sub(r"\\angle(?=[A-Za-z])", r"\\angle ", expr)
-        expr = re.sub(r"\\mathscr\b", r"\\mathcal", expr)
-        expr = re.sub(r"\\varPhi(?=[^A-Za-z]|$)", r"\\Phi", expr)
-        expr = re.sub(r"\\hbar\b", "ℏ", expr)
-        expr = re.sub(r"\\partial\b", "∂", expr)
-        expr = re.sub(r"\\otimes\b", "⊗", expr)
+        expr = ANGLE_COMMAND_RE.sub(r"\\angle ", expr)
+        expr = MATHSCR_COMMAND_RE.sub(r"\\mathcal", expr)
+        expr = VARPHI_COMMAND_RE.sub(r"\\Phi", expr)
+        expr = HBAR_COMMAND_RE.sub("ℏ", expr)
+        expr = PARTIAL_COMMAND_RE.sub("∂", expr)
+        expr = OTIMES_COMMAND_RE.sub("⊗", expr)
         expr = separate_double_scripts(expr)
         expr = balance_latex_left_right(expr)
         # Mitex accepts the balanced \\left/\\right pair. Retain it after balancing.
         # This pass removes only size decorations whose delimiters Mitex handles natively.
-        expr = re.sub(r"\\left\s+(?=[|()\[\]])", "", expr)
-        expr = re.sub(r"\\right\s+(?=[|()\[\]])", "", expr)
-        expr = re.sub(r"\\(?:left|right)\s*\.(?![A-Za-z])", "", expr)
+        expr = LEFT_SIZED_DELIMITER_PREFIX_RE.sub("", expr)
+        expr = RIGHT_SIZED_DELIMITER_PREFIX_RE.sub("", expr)
+        expr = SIZED_DOT_DELIMITER_RE.sub("", expr)
         expr = normalize_sized_delimiters_for_mitex(expr)
         expr = normalize_angle_bracket_expectation_for_mitex(expr)
-        expr = re.sub(r"\\langle\b", "⟨", expr)
-        expr = re.sub(r"\\rangle\b", "⟩", expr)
+        expr = LANGLE_COMMAND_RE.sub("⟨", expr)
+        expr = RANGLE_COMMAND_RE.sub("⟩", expr)
         # Do not rewrite prefix scripts (e.g. ⟨^{N} → ⟨{}^{N}).
         # That regex treated LaTeX "\ " (backslash-space) as a delimiter and
         # corrupted temperatures like -78\ ^{\circ}\mathrm{C} into -78\{}^{\circ}...

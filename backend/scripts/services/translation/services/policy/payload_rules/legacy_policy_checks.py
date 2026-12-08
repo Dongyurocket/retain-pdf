@@ -4,12 +4,12 @@ import re
 
 from services.translation.core.item_reader import item_block_kind
 from services.translation.core.item_reader import item_is_bodylike
+from services.translation.core.text_rules import EN_WORD_RE as _EN_WORD_RE
 from services.translation.core.text_rules import PROSE_CUE_RE as _PROSE_CUE_RE
 from services.translation.services.policy.soft_hints import natural_word_count
 
 from services.translation.core.text_rules import CJK_CHAR_RE as _CJK_CHAR_RE
 _LATIN_CHAR_RE = re.compile(r"[A-Za-z]")
-_EN_WORD_RE = re.compile(r"[A-Za-z]+(?:[-'][A-Za-z]+)?")
 NUMBERED_SUMMARY_RE = re.compile(r"^\s*\d+\.\s+[A-Z]")
 REFERENCE_ENTRY_RE = re.compile(r"^\s*(?:\[\d+]|[A-Z][A-Za-z'`.-]+,\s+(?:[A-Z]\.\s*){1,3})")
 NUMBERED_REFERENCE_ENTRY_RE = re.compile(

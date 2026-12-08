@@ -110,7 +110,7 @@ def looks_like_short_copyright_tail(text: str) -> bool:
     lowered = normalized.lower()
     if len(normalized) > 220:
         return False
-    if len(re.findall(r"[A-Za-z]+(?:[-'][A-Za-z]+)?", normalized)) > 32:
+    if len(EN_WORD_RE.findall(normalized)) > 32:
         return False
     if not COPYRIGHT_TAIL_RE.search(normalized):
         return False

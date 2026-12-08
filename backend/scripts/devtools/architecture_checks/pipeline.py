@@ -11,6 +11,7 @@ from devtools.architecture_checks.providers import check_pipeline_provider_leaks
 from devtools.architecture_checks.providers import check_service_provider_raw_leaks
 from devtools.architecture_checks.rendering import check_render_pipeline_facade_boundary
 from devtools.architecture_checks.rendering import check_rendering_internal_boundaries
+from devtools.architecture_checks.rule_governance import check_rule_governance
 from devtools.architecture_checks.translation import check_devtools_translation_internal_usage
 from devtools.architecture_checks.translation import check_translation_internal_boundaries
 from devtools.architecture_checks.translation import check_translation_pipeline_facade_boundary
@@ -37,6 +38,7 @@ def main() -> int:
         check_translation_rendering_separation(errors)
         check_translation_internal_boundaries(errors)
         check_translation_payload_field_writers(errors)
+        check_rule_governance(errors)
     except ArchitectureCheckSyntaxError as exc:
         errors.append(str(exc))
     if errors:
