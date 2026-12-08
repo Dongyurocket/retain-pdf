@@ -11,6 +11,7 @@ from services.translation.public import PROTECTED_TOKEN_RE
 APPROX_TEXT_CHAR_WIDTH_PT = 5.2
 MIN_PSEUDO_LINE_PITCH_PT = 11.0
 TARGET_PSEUDO_LINE_PITCH_PT = 12.0
+TWO_LINE_MIN_HEIGHT_PITCHES = 1.8
 PSEUDO_TEXT_HEIGHT_SLACK_RATIO = 1.08
 BODYLIKE_SUBTYPES = {"body", "heading"}
 
@@ -120,12 +121,15 @@ def _pseudo_line_count(*, bbox: list[float], text: str) -> int:
     text_len = _compact_text_len(text)
     if width_pt <= 0 or height_pt <= 0 or text_len < 72:
         return 0
-    if height_pt < MIN_PSEUDO_LINE_PITCH_PT * 2.2:
+    if height_pt < MIN_PSEUDO_LINE_PITCH_PT * TWO_LINE_MIN_HEIGHT_PITCHES:
         return 0
 
     chars_per_line = _estimated_chars_per_line(width_pt)
+    fits_on_one_line = text_len <= chars_per_line
+    if height_pt < MIN_PSEUDO_LINE_PITCH_PT * 2.2 and fits_on_one_line:
+        return 0
     predicted_by_width = max(2, math.ceil(text_len / max(1, chars_per_line)))
-    max_lines_by_height = max(1, int(height_pt / MIN_PSEUDO_LINE_PITCH_PT))
+    max_lines_by_height = max(2, int(height_pt / MIN_PSEUDO_LINE_PITCH_PT))
     desired_by_height = max(2, round(height_pt / TARGET_PSEUDO_LINE_PITCH_PT))
     return min(max_lines_by_height, max(predicted_by_width, desired_by_height))
 
@@ -178,6 +182,7 @@ def _build_pseudo_lines(*, bbox: list[float], text: str, raw_label: str) -> list
         lines.append(
             {
                 "bbox": [x0, round(line_y0, 3), x1, round(line_y1, 3)],
+                "bbox_precision": "synthetic_wrap",
                 "spans": build_segments(chunk, raw_label),
             }
         )

@@ -43,6 +43,18 @@ def pick_primary_background_image(
     page_area = max(rect_area(page.rect), 1.0)
     best: tuple[float, int, fitz.Rect] | None = None
 
+    large = [
+        rect
+        for rect in (_info_rect(info) for info in _page_image_infos(page))
+        if rect is not None and rect_area(rect & page.rect) / page_area >= coverage_ratio_threshold
+    ]
+    if not large:
+        return None
+    single_xref = _single_image_xref(page)
+    if single_xref > 0:
+        rect = max(large, key=lambda item: rect_area(item & page.rect))
+        return single_xref, rect
+
     for info in _page_image_infos(page, xrefs=True):
         try:
             xref = int(info.get("xref") or 0)
@@ -65,6 +77,30 @@ def pick_primary_background_image(
     if best is None:
         return None
     return best[1], best[2]
+
+
+def _info_rect(info: dict) -> fitz.Rect | None:
+    try:
+        rect = fitz.Rect(info.get("bbox"))
+    except Exception:
+        return None
+    return None if rect.is_empty else rect
+
+
+def _single_image_xref(page: fitz.Page) -> int:
+    try:
+        entries = list(page.get_images(full=True))
+    except Exception:
+        return 0
+    xrefs: set[int] = set()
+    for entry in entries:
+        try:
+            xref = int(entry[0] or 0)
+        except (IndexError, TypeError, ValueError):
+            continue
+        if xref > 0:
+            xrefs.add(xref)
+    return next(iter(xrefs)) if len(xrefs) == 1 else 0
 
 
 def _pick_primary_background_image_from_xref_rects(

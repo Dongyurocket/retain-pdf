@@ -78,6 +78,7 @@ def _block_segments(block: dict) -> list[dict]:
                     "raw_type": span_type,
                     "text": _normalize_text(str(content), str(next_content)),
                     "bbox": span.get("bbox", []),
+                    "bbox_precision": "provider_layout",
                     "score": span.get("score"),
                 }
             )
@@ -101,6 +102,7 @@ def _block_lines(block: dict) -> list[dict]:
                     "raw_type": span_type,
                     "text": _normalize_text(str(content), str(next_content)),
                     "bbox": span.get("bbox", []),
+                    "bbox_precision": "provider_layout",
                     "score": span.get("score"),
                 }
             )
@@ -108,6 +110,7 @@ def _block_lines(block: dict) -> list[dict]:
             lines_out.append(
                 {
                     "bbox": line.get("bbox", []),
+                    "bbox_precision": "provider_layout",
                     "spans": spans_out,
                 }
             )

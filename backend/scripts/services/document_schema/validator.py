@@ -187,7 +187,7 @@ def _validate_line(path: str, line: dict) -> None:
         _validate_segment(f"{path}.spans[{index}]", span)
 
 
-def _validate_block(path: str, block: dict, *, page_index: int) -> None:
+def _validate_block(path: str, block: dict, *, page_index: int, page_width: float, page_height: float) -> None:
     _expect_type(path, block, dict)
     required = (
         "block_id",
@@ -213,6 +213,14 @@ def _validate_block(path: str, block: dict, *, page_index: int) -> None:
         _fail(f"{path}.page_index", f"expected {page_index}, got {block['page_index']}")
     _expect_type(f"{path}.order", block["order"], int)
     _validate_geometry(f"{path}.geometry", block["geometry"])
+    geometry_bbox = block["geometry"]["bbox"]
+    tolerance = 1e-3
+    x0, y0, x1, y1 = (float(value) for value in geometry_bbox)
+    if x0 < -tolerance or y0 < -tolerance or x1 > page_width + tolerance or y1 > page_height + tolerance:
+        _fail(
+            f"{path}.geometry.bbox",
+            f"must stay within page bounds [0, 0, {page_width}, {page_height}]",
+        )
     _validate_content(f"{path}.content", block["content"])
     layout_role = _validate_role_string(f"{path}.layout_role", block["layout_role"])
     if layout_role not in {"title", "heading", "paragraph", "list_item", "caption", "header", "footer", "footnote", "page_number", "toc", "unknown"}:
@@ -242,6 +250,8 @@ def _validate_block(path: str, block: dict, *, page_index: int) -> None:
         _expect_type(f"{path}.sub_type", block["sub_type"], str)
     if "bbox" in block:
         _validate_bbox(f"{path}.bbox", block["bbox"])
+        if any(abs(float(left) - float(right)) > 1e-6 for left, right in zip(block["bbox"], geometry_bbox)):
+            _fail(f"{path}.geometry.bbox", "must match block.bbox in the canonical PDF-point coordinate space")
     if "text" in block:
         _expect_type(f"{path}.text", block["text"], str)
     if "lines" in block:
@@ -283,7 +293,13 @@ def _validate_page(path: str, page: dict, *, page_index: int) -> None:
         _fail(f"{path}.unit", f"expected 'pt', got '{page['unit']}'")
     _expect_type(f"{path}.blocks", page["blocks"], list)
     for index, block in enumerate(page["blocks"]):
-        _validate_block(f"{path}.blocks[{index}]", block, page_index=page_index)
+        _validate_block(
+            f"{path}.blocks[{index}]",
+            block,
+            page_index=page_index,
+            page_width=float(page["width"]),
+            page_height=float(page["height"]),
+        )
 
 
 def validate_document_payload(data: dict) -> None:

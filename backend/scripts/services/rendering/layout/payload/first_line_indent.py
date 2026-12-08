@@ -24,6 +24,9 @@ ROW_INK_RATIO = 0.012
 COL_INK_RATIO = 0.035
 MIN_LINE_HEIGHT_PX = 3
 MAX_INDENT_EM = 2.2
+TEXT_LINE_SAME_ROW_PT = 2.0
+TEXT_LINE_BBOX_TOLERANCE_PT = 2.0
+TEXT_LINE_FLAGS = fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES
 
 
 def _is_body_paragraph(item: dict, *, page_text_width_med: float) -> bool:
@@ -135,6 +138,7 @@ def detect_first_line_indent_pt_with_displaylist(
     page_idx: int,
     font_size_pt: float,
     page_text_width_med: float,
+    text_line_boxes: list[tuple[float, float, float, float]] | None = None,
 ) -> float:
     if source_doc is None or page_idx < 0 or page_idx >= len(source_doc):
         return 0.0
@@ -143,6 +147,16 @@ def detect_first_line_indent_pt_with_displaylist(
     bbox = item.get("bbox", [])
 
     page = source_doc[page_idx]
+    if text_line_boxes is None:
+        text_line_boxes = page_text_line_boxes(page)
+    text_indent = detect_first_line_indent_pt_from_text_lines(
+        item,
+        text_line_boxes,
+        font_size_pt=font_size_pt,
+        page_text_width_med=page_text_width_med,
+    )
+    if text_indent is not None:
+        return text_indent
     clip = fitz.Rect(bbox) & page.rect
     if clip.is_empty or clip.width <= 0 or clip.height <= 0:
         return 0.0
@@ -178,6 +192,59 @@ def detect_first_line_indent_pt_with_displaylist(
     indent_px = first_left - rest_median
     indent_pt = indent_px / INDENT_RENDER_SCALE
     threshold = max(4.0, min(8.0, font_size_pt * 0.75))
+    if indent_pt < threshold:
+        return 0.0
+    max_indent = max(8.0, font_size_pt * MAX_INDENT_EM)
+    return round(max(0.0, min(indent_pt, max_indent)), 2)
+
+
+def page_text_line_boxes(page: fitz.Page) -> list[tuple[float, float, float, float]]:
+    """Read text line boxes without asking PyMuPDF to decode embedded raster images."""
+    boxes: list[tuple[float, float, float, float]] = []
+    for block in page.get_text("dict", flags=TEXT_LINE_FLAGS).get("blocks", []):
+        if block.get("type") != 0:
+            continue
+        for line in block.get("lines", []):
+            if not "".join(str(span.get("text", "")) for span in line.get("spans", [])).strip():
+                continue
+            x0, y0, x1, y1 = (float(value) for value in line["bbox"])
+            if x1 > x0 and y1 > y0:
+                boxes.append((x0, y0, x1, y1))
+    return boxes
+
+
+def detect_first_line_indent_pt_from_text_lines(
+    item: dict,
+    text_lines: list[tuple[float, float, float, float]],
+    *,
+    font_size_pt: float,
+    page_text_width_med: float,
+) -> float | None:
+    """Return a measured indent, or None when the text layer cannot cover this block."""
+    del page_text_width_med
+    if not text_lines:
+        return None
+    x0, y0, x1, y1 = (float(value) for value in item["bbox"])
+    tol = TEXT_LINE_BBOX_TOLERANCE_PT
+    inside = sorted(
+        (
+            line
+            for line in text_lines
+            if x0 - tol <= (line[0] + line[2]) / 2 <= x1 + tol
+            and y0 - tol <= (line[1] + line[3]) / 2 <= y1 + tol
+        ),
+        key=lambda line: (line[1], line[0]),
+    )
+    rows: list[list[float]] = []
+    for line in inside:
+        if rows and abs(rows[-1][1] - line[1]) < TEXT_LINE_SAME_ROW_PT:
+            rows[-1][0] = min(rows[-1][0], line[0])
+        else:
+            rows.append([line[0], line[1]])
+    if len(rows) < MIN_DETECTED_LINES:
+        return None
+    indent_pt = rows[0][0] - median(row[0] for row in rows[1:])
+    threshold = max(3.0, font_size_pt * 0.5)
     if indent_pt < threshold:
         return 0.0
     max_indent = max(8.0, font_size_pt * MAX_INDENT_EM)

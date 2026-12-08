@@ -20,6 +20,7 @@ from services.rendering.layout.payload.body_pipeline import apply_body_payload_p
 from services.rendering.layout.payload.collision import mark_adjacent_collision_risk
 from services.rendering.layout.payload.emit import payload_to_render_block
 from services.rendering.layout.payload.first_line_indent import detect_first_line_indent_pt
+from services.rendering.layout.payload.first_line_indent import page_text_line_boxes
 from services.rendering.layout.payload.line_structure import maybe_preserve_structured_line_breaks
 from services.rendering.layout.model.models import RenderLayoutBlock
 from services.rendering.layout.model.models import RenderPageSpec
@@ -106,6 +107,99 @@ def test_first_line_indent_detector_uses_block_ink_projection() -> None:
             source_doc.close()
 
     assert indent >= 10.0
+
+
+def test_first_line_indent_uses_text_layer_without_decoding_page_images(tmp_path, monkeypatch) -> None:
+    pdf_path = tmp_path / "text-with-image.pdf"
+    doc = fitz.open()
+    page = doc.new_page(width=240, height=180)
+    page.insert_text((44, 42), "Indented first line", fontsize=10)
+    page.insert_text((24, 58), "second line of paragraph", fontsize=10)
+    page.insert_text((24, 74), "third line of paragraph", fontsize=10)
+    image = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 30, 30), False)
+    image.clear_with(160)
+    page.insert_image(fitz.Rect(130, 100, 200, 160), pixmap=image)
+    doc.save(pdf_path)
+    doc.close()
+
+    source_doc = fitz.open(pdf_path)
+    flags_seen: list[int | None] = []
+    original_get_text = fitz.Page.get_text
+
+    def record_get_text(self, option="text", *args, **kwargs):
+        flags_seen.append(kwargs.get("flags"))
+        return original_get_text(self, option, *args, **kwargs)
+
+    def reject_pixmap(*_args, **_kwargs):
+        raise AssertionError("text-layer indent detection must not raster-decode the page")
+
+    monkeypatch.setattr(fitz.Page, "get_text", record_get_text)
+    monkeypatch.setattr(fitz.Page, "get_pixmap", reject_pixmap)
+    try:
+        item = {
+            "block_type": "text",
+            "block_kind": "text",
+            "layout_role": "paragraph",
+            "semantic_role": "body",
+            "structure_role": "body",
+            "bbox": [18.0, 30.0, 210.0, 88.0],
+        }
+        lines = page_text_line_boxes(source_doc[0])
+        assert len(lines) == 3
+        indent = detect_first_line_indent_pt(
+            source_doc,
+            item,
+            page_idx=0,
+            font_size_pt=10.0,
+            page_text_width_med=160.0,
+        )
+    finally:
+        source_doc.close()
+
+    assert indent >= 10.0
+    assert flags_seen
+    assert all(flags is not None and not flags & fitz.TEXT_PRESERVE_IMAGES for flags in flags_seen)
+
+
+def test_scanned_page_without_text_layer_keeps_the_pixmap_fallback(tmp_path, monkeypatch) -> None:
+    pdf_path = tmp_path / "scanned-page.pdf"
+    image = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 80, 80), False)
+    image.clear_with(255)
+    doc = fitz.open()
+    page = doc.new_page(width=240, height=180)
+    page.insert_image(fitz.Rect(0, 0, 240, 180), pixmap=image)
+    doc.save(pdf_path)
+    doc.close()
+
+    calls: list[object] = []
+    original_get_pixmap = fitz.Page.get_pixmap
+
+    def record_get_pixmap(self, *args, **kwargs):
+        calls.append(kwargs.get("clip"))
+        return original_get_pixmap(self, *args, **kwargs)
+
+    monkeypatch.setattr(fitz.Page, "get_pixmap", record_get_pixmap)
+    source_doc = fitz.open(pdf_path)
+    try:
+        indent = detect_first_line_indent_pt(
+            source_doc,
+            {
+                "block_type": "text",
+                "block_kind": "text",
+                "layout_role": "paragraph",
+                "semantic_role": "body",
+                "structure_role": "body",
+                "bbox": [18.0, 30.0, 210.0, 88.0],
+            },
+            page_idx=0,
+            font_size_pt=10.0,
+            page_text_width_med=160.0,
+        )
+    finally:
+        source_doc.close()
+
+    assert indent == 0.0
+    assert calls
 
 
 def test_typst_compiler_defaults_include_backend_fonts_dir() -> None:

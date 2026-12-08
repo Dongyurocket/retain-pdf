@@ -51,6 +51,7 @@ def save_normalized_document_for_paddle(
         normalized_document,
         build_lines=build_lines,
         tighten_text_bbox=tighten_text_bbox,
+        source_pdf_path=source_pdf_path,
     )
     # Validate the final (rescaled/rebuilt) document in memory — no disk
     # read-back — and keep the persisted report in sync with what is saved.
@@ -111,6 +112,9 @@ def rescale_document_geometry_to_pdf(document: dict, source_pdf_path: Path) -> d
             page["height"] = pdf_h
             for block in page.get("blocks", []) or []:
                 block["bbox"] = scale_bbox(block.get("bbox", []), scale_x, scale_y)
+                geometry = block.get("geometry")
+                if isinstance(geometry, dict) and "bbox" in geometry:
+                    geometry["bbox"] = scale_bbox(geometry["bbox"], scale_x, scale_y)
                 for line in block.get("lines", []) or []:
                     line["bbox"] = scale_bbox(line.get("bbox", []), scale_x, scale_y)
                     for span in line.get("spans", []) or []:
@@ -162,6 +166,7 @@ def post_rescale_rebuild_paddle_text_geometry(
     *,
     build_lines: BuildLinesFn = build_paddle_lines,
     tighten_text_bbox: TightenBBoxFn = tighten_paddle_text_bbox,
+    source_pdf_path: Path | None = None,
 ) -> dict:
     for page in document.get("pages", []) or []:
         for block in page.get("blocks", []) or []:
@@ -170,14 +175,32 @@ def post_rescale_rebuild_paddle_text_geometry(
             text = str(block.get("text", "") or "")
             raw_label = str((block.get("source") or {}).get("raw_type", "") or "")
             original_bbox = list(block.get("bbox", []) or [])
-            tightened_bbox = tighten_text_bbox(
-                bbox=original_bbox,
-                text=text,
-                block_type=block_type,
-                sub_type=sub_type,
+            has_provider_segment_bbox = any(
+                isinstance(segment, dict)
+                and len(segment.get("bbox", []) or []) == 4
+                and str(segment.get("bbox_precision", "") or "") == "provider_layout"
+                for segment in block.get("segments", []) or []
+            )
+            has_provider_lines = any(
+                isinstance(line, dict)
+                and str(line.get("bbox_precision", "") or "") == "provider_layout"
+                for line in block.get("lines", []) or []
+            )
+            tightened_bbox = (
+                original_bbox
+                if has_provider_segment_bbox or has_provider_lines
+                else tighten_text_bbox(
+                    bbox=original_bbox,
+                    text=text,
+                    block_type=block_type,
+                    sub_type=sub_type,
+                )
             )
             if tightened_bbox != original_bbox:
                 block["bbox"] = tightened_bbox
+                geometry = block.get("geometry")
+                if isinstance(geometry, dict) and "bbox" in geometry:
+                    geometry["bbox"] = list(tightened_bbox)
                 source_payload = block.get("source") or {}
                 if source_payload:
                     source_payload["raw_bbox"] = tightened_bbox
@@ -185,16 +208,20 @@ def post_rescale_rebuild_paddle_text_geometry(
                 metadata["provider_bbox_tightened"] = True
                 metadata["provider_bbox_original"] = original_bbox
                 block["metadata"] = metadata
-            rebuilt_lines = build_lines(
-                bbox=block.get("bbox", []),
-                segments=block.get("segments", []) or [],
-                text=text,
-                raw_label=raw_label,
-                block_type=block_type,
-                sub_type=sub_type,
-            )
+            if has_provider_lines:
+                rebuilt_lines = [line for line in block.get("lines", []) or [] if isinstance(line, dict)]
+            else:
+                rebuilt_lines = build_lines(
+                    bbox=block.get("bbox", []),
+                    segments=block.get("segments", []) or [],
+                    text=text,
+                    raw_label=raw_label,
+                    block_type=block_type,
+                    sub_type=sub_type,
+                )
             if rebuilt_lines:
-                block["lines"] = rebuilt_lines
+                if not has_provider_lines:
+                    block["lines"] = rebuilt_lines
                 content = block.get("content") or {}
                 if str(block.get("structure_role", "") or "").strip().lower() == "table_of_contents":
                     line_texts = content.get("line_texts") or []
@@ -207,4 +234,14 @@ def post_rescale_rebuild_paddle_text_geometry(
                             content["toc_entries"] = toc_entries
                             content["text_flow"] = "preserve_lines"
                             block["content"] = content
+    if source_pdf_path is not None:
+        import fitz
+
+        from services.document_schema.pdf_text_recovery import recover_corrupted_pdf_text
+
+        pdf = fitz.open(source_pdf_path)
+        try:
+            recover_corrupted_pdf_text(document, pdf)
+        finally:
+            pdf.close()
     return document

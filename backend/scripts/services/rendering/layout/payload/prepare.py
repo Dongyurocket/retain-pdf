@@ -14,7 +14,9 @@ from services.rendering.layout.payload.metrics import box_capacity_units
 from services.rendering.layout.payload.metrics import text_demand_units
 from services.rendering.layout.inline_content.mode_router import is_direct_typst_math_mode
 from services.rendering.layout.payload.first_line_indent import detect_first_line_indent_pt_with_displaylist
+from services.rendering.layout.payload.first_line_indent import detect_first_line_indent_pt_from_text_lines
 from services.rendering.layout.payload.first_line_indent import is_first_line_indent_candidate
+from services.rendering.layout.payload.first_line_indent import page_text_line_boxes
 from services.rendering.layout.payload.render_item import clear_render_fields
 from services.rendering.layout.payload.render_item import group_render_unit_items
 from services.rendering.layout.payload.render_item import group_unit_formula_map
@@ -78,6 +80,7 @@ def _attach_first_line_indents(
 ) -> None:
     if source_doc is None and not first_line_indent_lookup:
         return
+    text_lines_by_page: dict[int, list[tuple[float, float, float, float]]] = {}
     for page_idx, items in prepared.items():
         if page_idx not in page_metrics:
             continue
@@ -102,6 +105,19 @@ def _attach_first_line_indents(
             )
             if not is_first_line_indent_candidate(item, page_text_width_med=page_text_width_med):
                 continue
+            if page_idx not in text_lines_by_page:
+                text_lines_by_page[page_idx] = page_text_line_boxes(source_doc[page_idx])
+            text_lines = text_lines_by_page[page_idx]
+            text_indent_pt = detect_first_line_indent_pt_from_text_lines(
+                item,
+                text_lines,
+                font_size_pt=font_size_pt,
+                page_text_width_med=page_text_width_med,
+            )
+            if text_indent_pt is not None:
+                if text_indent_pt > 0:
+                    item["_render_first_line_indent_pt"] = text_indent_pt
+                continue
             if displaylist is None:
                 displaylist = source_doc[page_idx].get_displaylist()
             indent_pt = detect_first_line_indent_pt_with_displaylist(
@@ -111,6 +127,7 @@ def _attach_first_line_indents(
                 page_idx=page_idx,
                 font_size_pt=font_size_pt,
                 page_text_width_med=page_text_width_med,
+                text_line_boxes=text_lines,
             )
             if indent_pt > 0:
                 item["_render_first_line_indent_pt"] = indent_pt

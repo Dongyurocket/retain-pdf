@@ -1,6 +1,8 @@
 import sys
 from pathlib import Path
 
+import pytest
+
 
 REPO_SCRIPTS_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_SCRIPTS_ROOT))
@@ -210,3 +212,78 @@ def test_fast_agent_repair_only_runs_with_blocking_items() -> None:
     # 任务干净时不再按篇幅跑警告级候选
     assert _fast_agent_repair_limit(payload_size=5000, blocking_untranslated_count=0) == 0
     assert _fast_agent_repair_limit(payload_size=5000, blocking_untranslated_count=3) == 3
+
+
+@pytest.mark.parametrize(
+    "translated",
+    [
+        "这是译文。Wait— actually translate it as a heading.",
+        "等等，按要求我应该翻译为“有效载荷”。",
+        "系统提示要求我只输出译文：有效载荷。",
+    ],
+)
+def test_quality_rejects_self_correction_and_prompt_role_leaks(translated: str) -> None:
+    item = _body_item("p021-b004", "The component carries the payload.")
+
+    report = review_translation_item(item, {"decision": "translate", "translated_text": translated})
+
+    assert "self_correction_leak" in {issue.kind for issue in report.issues}
+
+
+@pytest.mark.parametrize(
+    "translated",
+    [
+        "包括旋翼、机翼等等。",
+        "等待结构达到稳定状态后再测量。",
+    ],
+)
+def test_quality_does_not_mistake_normal_chinese_for_self_correction(translated: str) -> None:
+    item = _body_item("p021-b005", "The rotor and wing are examples.")
+
+    report = review_translation_item(item, {"decision": "translate", "translated_text": translated})
+
+    assert "self_correction_leak" not in {issue.kind for issue in report.issues}
+
+
+@pytest.mark.parametrize(
+    ("source", "translated", "script_name"),
+    [
+        ("The result is stable.", "结果稳定，лишний текст。", "Cyrillic"),
+        ("The result is stable.", "结果稳定，번역 결과。", "Hangul"),
+        ("The result is stable.", "结果稳定，これは翻訳です。", "Kana"),
+    ],
+)
+def test_quality_rejects_foreign_scripts_absent_from_source(source, translated, script_name) -> None:
+    item = _body_item("p022-b001", source)
+
+    report = review_translation_item(item, {"decision": "translate", "translated_text": translated})
+
+    issue = next(issue for issue in report.issues if issue.kind == "foreign_script_hallucination")
+    assert issue.details["scripts"][0]["name"] == script_name
+
+
+@pytest.mark.parametrize(
+    ("source", "translated"),
+    [
+        ("Иван Петров described the result.", "作者 Иван Петров 描述了结果。"),
+        ("서울대학교 published the result.", "서울대학교发布了结果。"),
+        ("山田たろう described the result.", "作者山田たろう介绍了结果。"),
+    ],
+)
+def test_quality_allows_foreign_scripts_present_in_source(source, translated) -> None:
+    item = _body_item("p022-b002", source)
+
+    report = review_translation_item(item, {"decision": "translate", "translated_text": translated})
+
+    assert "foreign_script_hallucination" not in {issue.kind for issue in report.issues}
+
+
+def test_quality_leak_errors_are_enforced_by_batch_validation() -> None:
+    from services.translation.llm.result_validator import validate_batch_result
+    from services.translation.llm.validation.errors import TranslationProtocolError
+
+    item = _body_item("p023-b001", "The result is stable.")
+    result = {"p023-b001": {"decision": "translate", "translated_text": "结果稳定，лишний текст。"}}
+
+    with pytest.raises(TranslationProtocolError):
+        validate_batch_result([item], result)

@@ -16,10 +16,12 @@ from services.translation.llm.validation.english_residue import looks_like_predo
 from services.translation.llm.validation.english_residue import looks_like_untranslated_english_output
 from services.translation.llm.validation.english_residue import should_force_translate_body_text
 from services.translation.llm.validation.english_residue import unit_source_text
+from services.translation.llm.validation.foreign_script import find_unexpected_foreign_scripts
 from services.translation.llm.validation.math_safety import has_balanced_inline_math_delimiters
 from services.translation.llm.validation.placeholder_tokens import placeholder_sequence
 from services.translation.llm.validation.placeholder_tokens import placeholders
 from services.translation.llm.validation.protocol_shell import looks_like_protocol_shell_output
+from services.translation.llm.validation.self_correction import self_correction_leak
 from services.translation.core.terms import GlossaryEntry
 from services.translation.core.terms import matched_glossary_entries
 from services.translation.core.terms import normalize_glossary_entries
@@ -197,6 +199,28 @@ def _review_translated_text(
                 kind="protocol_shell_output",
                 severity="error",
                 message="Translated output still contains JSON/protocol shell",
+            )
+        )
+    leaked_self_correction = self_correction_leak(source_text, translated_text)
+    if leaked_self_correction:
+        issues.append(
+            TranslationQualityIssue(
+                item_id=item_id,
+                kind="self_correction_leak",
+                severity="error",
+                message="Translated output contains the model's own self-correction",
+                details={"leaked": leaked_self_correction},
+            )
+        )
+    unexpected_scripts = find_unexpected_foreign_scripts(source_text, translated_text)
+    if unexpected_scripts:
+        issues.append(
+            TranslationQualityIssue(
+                item_id=item_id,
+                kind="foreign_script_hallucination",
+                severity="error",
+                message="Translated output contains a foreign script absent from the source",
+                details={"scripts": unexpected_scripts},
             )
         )
     truncation = _truncated_translation_issue(item_id, source_text, translated_text)

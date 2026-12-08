@@ -92,7 +92,10 @@ def main() -> None:
         provider_version=str(args.provider_version or ""),
     )
     normalized_document = rescale_document_geometry_to_pdf(normalized_document, source_pdf_path)
-    normalized_document = post_rescale_rebuild_paddle_text_geometry(normalized_document)
+    normalized_document = post_rescale_rebuild_paddle_text_geometry(
+        normalized_document,
+        source_pdf_path=source_pdf_path,
+    )
     normalization_report = _refresh_report_for_final_document(normalization_report, normalized_document)
     save_json(normalized_json_path, normalized_document, compact=True)
     save_json(normalized_report_json_path, normalization_report)
