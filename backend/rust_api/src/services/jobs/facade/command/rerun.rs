@@ -15,7 +15,7 @@ pub(super) fn lock_in_place_rerun() -> Result<MutexGuard<'static, ()>, AppError>
         .map_err(|_| AppError::internal("in-place rerun lock is unavailable"))
 }
 
-use super::super::super::creation::create_translation_job;
+use super::super::super::creation::create_derived_translation_job;
 use super::super::super::query::load_job_or_404;
 use super::super::JobsFacade;
 use crate::services::job_launcher::start_job_execution;
@@ -46,7 +46,7 @@ impl<'a> JobsFacade<'a> {
         }
         let request = build_rerun_request(&source_job)?;
         let workflow = request.workflow.clone();
-        let job = create_translation_job(&self.command.submit, &request)?;
+        let job = create_derived_translation_job(&self.command.submit, &request, source_job_id)?;
         // 重跑即链文档（同 retry）：新任务无 upload_id，走源任务反查文档。
         match self.command.db.get_document_by_job_id(source_job_id) {
             Ok(Some(doc)) => {

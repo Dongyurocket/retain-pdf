@@ -23,6 +23,7 @@ import { createSecondaryResourceSchedulerPort } from "./secondary-resources.js";
 import { returnJobRuntimeToHome } from "./runtime-reset.js";
 import { createJobRuntimeShellViewPort } from "./shell-view-port.js";
 import { createJobRuntimeResetStatePort } from "./reset-state-port.js";
+import { activeDerivedJobId } from "../../api/http.js";
 
 export function mountJobRuntimeFeature({
   state,
@@ -390,6 +391,23 @@ export function mountJobRuntimeFeature({
         await fetchJob(jobId);
       }
     } catch (err) {
+      const activeJobId = activeDerivedJobId(err);
+      if (activeJobId) {
+        setText("error-box", `已有阶段重试任务 ${activeJobId} 正在运行，已切换到该任务。`);
+        startPolling(activeJobId, {
+          silent: true,
+          showWorkflow: false,
+          publishLibrary: false,
+          seedPayload: {
+            job_id: activeJobId,
+            source_job_id: jobId,
+            status: "running",
+            library_only: false,
+            active_job_id: activeJobId,
+          },
+        });
+        return;
+      }
       setText("error-box", err.message || String(err));
     }
   }

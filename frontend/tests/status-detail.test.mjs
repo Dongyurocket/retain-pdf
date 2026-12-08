@@ -698,6 +698,42 @@ test("status detail resume actions route UI side effects through view port", asy
   assert.deepEqual(pollingCalls, ["job-resumed-action"]);
 });
 
+test("status detail resume switches to the active derived job on a structured 409", async () => {
+  const textCalls = [];
+  const pollingCalls = [];
+  const closes = [];
+  const rerunContext = {
+    job: {
+      job_id: "job-resume-source",
+      actions: { rerun: { enabled: true, url: "/api/v1/jobs/job-resume-source/rerun" } },
+    },
+    resumePlan: { can_resume: true, from_stage: "translation" },
+  };
+  const viewPort = {
+    closeDialog: () => closes.push(true),
+    setRerunAction() {},
+    setRerunDisabled() {},
+  };
+  await rerunCurrentJob({
+    rerunContext,
+    rerunJob: async () => {
+      throw Object.assign(new Error("already running"), {
+        status: 409,
+        code: "derived_job_active",
+        details: { reason: "derived_job_active", active_job_id: "job-derived-active" },
+      });
+    },
+    setText: (...args) => textCalls.push(args),
+    startPolling: (...args) => pollingCalls.push(args),
+    viewPort,
+    resolveActions: (job) => ({ rerun: job.actions.rerun.url, rerunEnabled: true }),
+  });
+  assert.deepEqual(closes, [true]);
+  assert.equal(textCalls[0][1], "已有恢复任务 job-derived-active 正在运行，已切换到该任务。");
+  assert.equal(pollingCalls[0][0], "job-derived-active");
+  assert.equal(pollingCalls[0][1].seedPayload.source_job_id, "job-resume-source");
+});
+
 test("status detail overview coordinator renders cached snapshot before fresh payload", async () => {
   const state = createInitialState();
   const runtimePort = createStatusDetailRuntimePort(state);

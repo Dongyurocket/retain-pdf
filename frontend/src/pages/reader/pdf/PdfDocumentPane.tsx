@@ -23,6 +23,7 @@ import type { PageRowHeights } from "./usePageRowSync.js";
 import { READER_PAGE_SLOT_CLASS, type ReaderPaneId } from "./reader-dom-contract.js";
 
 const OVERSCAN = 5;
+const TEXT_ROOT_MARGIN = "25% 0px";
 
 /**
  * 页宽按「shell 全宽 × zoom%」计算，与当前栏宽无关。
@@ -130,6 +131,8 @@ const PdfDocumentPaneInner = forwardRef<HTMLElement, PdfDocumentPaneProps>(
     const [visiblePages, setVisiblePages] = useState<Set<number>>(() => new Set());
     const sentinelRefs = useRef<Map<number, HTMLDivElement>>(new Map());
     const windowingObserverRef = useRef<IntersectionObserver | null>(null);
+    const textObserverRef = useRef<IntersectionObserver | null>(null);
+    const [textPages, setTextPages] = useState<Set<number>>(() => new Set());
 
     const handleAspectChange = useCallback((pn: number, aspect: number) => {
       setAspectCache((prev) => {
@@ -143,11 +146,13 @@ const PdfDocumentPaneInner = forwardRef<HTMLElement, PdfDocumentPaneProps>(
     const registerSentinel = useCallback((pn: number, el: HTMLDivElement | null) => {
       const map = sentinelRefs.current;
       const prev = map.get(pn);
-      if (prev && windowingObserverRef.current) {
-        try {
-          windowingObserverRef.current.unobserve(prev);
-        } catch {
-          // ignore
+      if (prev) {
+        for (const observer of [windowingObserverRef.current, textObserverRef.current]) {
+          try {
+            observer?.unobserve(prev);
+          } catch {
+            // ignore
+          }
         }
       }
       if (el) {
@@ -155,6 +160,13 @@ const PdfDocumentPaneInner = forwardRef<HTMLElement, PdfDocumentPaneProps>(
         if (windowingObserverRef.current) {
           try {
             windowingObserverRef.current.observe(el);
+          } catch {
+            // ignore
+          }
+        }
+        if (textObserverRef.current) {
+          try {
+            textObserverRef.current.observe(el);
           } catch {
             // ignore
           }
@@ -208,9 +220,40 @@ const PdfDocumentPaneInner = forwardRef<HTMLElement, PdfDocumentPaneProps>(
       };
     }, [scrollRoot]);
 
-    // reset visiblePages / cache when document url changes
+    useEffect(() => {
+      if (!scrollRoot || typeof IntersectionObserver === "undefined") return;
+      const observer = new IntersectionObserver(
+        (entries) => {
+          setTextPages((previous) => {
+            let next: Set<number> | null = null;
+            for (const entry of entries) {
+              const pageNumber = Number(
+                (entry.target as HTMLElement).getAttribute("data-reader-page"),
+              );
+              if (!Number.isFinite(pageNumber) || entry.isIntersecting === previous.has(pageNumber)) {
+                continue;
+              }
+              next ||= new Set(previous);
+              if (entry.isIntersecting) next.add(pageNumber);
+              else next.delete(pageNumber);
+            }
+            return next || previous;
+          });
+        },
+        { root: scrollRoot, rootMargin: TEXT_ROOT_MARGIN, threshold: 0 },
+      );
+      textObserverRef.current = observer;
+      for (const element of sentinelRefs.current.values()) observer.observe(element);
+      return () => {
+        observer.disconnect();
+        if (textObserverRef.current === observer) textObserverRef.current = null;
+      };
+    }, [scrollRoot]);
+
+    // reset observed sets / cache when document url changes
     useEffect(() => {
       setVisiblePages(new Set());
+      setTextPages(new Set());
       setAspectCache(new Map());
       sentinelRefs.current.clear();
     }, [url]);
@@ -305,6 +348,11 @@ const PdfDocumentPaneInner = forwardRef<HTMLElement, PdfDocumentPaneProps>(
                       width={pageWidth}
                       devicePixelRatio={dpr}
                       scrollRoot={scrollRoot}
+                      textLayer={
+                        !scrollRoot
+                        || typeof IntersectionObserver === "undefined"
+                        || textPages.has(pageNumber)
+                      }
                       syncedMinHeight={rowHeights?.get(pageNumber) || 0}
                       onMetrics={onMetrics}
                       cachedAspect={aspectCache.get(pageNumber)}
@@ -325,7 +373,7 @@ const PdfDocumentPaneInner = forwardRef<HTMLElement, PdfDocumentPaneProps>(
                     data-reader-page={pageNumber}
                     data-reader-pane={pane}
                     data-natural-height={naturalHeight}
-                    className={READER_PAGE_SLOT_CLASS}
+                    className={`${READER_PAGE_SLOT_CLASS} is-placeholder`}
                     style={{
                       width: pageWidth,
                       height: boxHeight,

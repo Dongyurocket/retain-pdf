@@ -16,6 +16,8 @@ export type PdfPageSlotProps = {
   width: number;
   devicePixelRatio: number;
   scrollRoot: HTMLElement | null;
+  /** Mount the PDF text layer only for pages near the visible viewport. */
+  textLayer?: boolean;
   pane?: ReaderPaneId;
   /** 对照左右同页 max 高度 */
   syncedMinHeight?: number;
@@ -32,6 +34,7 @@ function PdfPageSlotInner({
   width,
   devicePixelRatio,
   scrollRoot,
+  textLayer = true,
   pane,
   syncedMinHeight = 0,
   onMetrics,
@@ -99,7 +102,7 @@ function PdfPageSlotInner({
       data-reader-page={pageNumber}
       data-reader-pane={pane}
       data-natural-height={naturalHeight}
-      className={READER_PAGE_SLOT_CLASS}
+      className={`${READER_PAGE_SLOT_CLASS}${active ? "" : " is-placeholder"}`}
       style={{
         width,
         height: boxHeight,
@@ -111,7 +114,7 @@ function PdfPageSlotInner({
           pageNumber={pageNumber}
           width={width}
           devicePixelRatio={devicePixelRatio}
-          renderTextLayer
+          renderTextLayer={textLayer}
           renderAnnotationLayer={false}
           className="reader-react-pdf-page"
           loading={

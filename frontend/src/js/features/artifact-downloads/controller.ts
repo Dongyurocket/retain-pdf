@@ -17,6 +17,11 @@ import {
   resolveDownloadActionTarget,
 } from "./download-actions.js";
 import { createArtifactDownloadsRuntimePort } from "./runtime-port.js";
+import { fetchReaderRegions } from "../../api/reader.js";
+import { API_PREFIX } from "../../config/api-constants.js";
+import { resolveResourceUrl } from "../../job/artifacts.js";
+import { buildMarkdownZip } from "../../reader/markdown-export.js";
+import { DOWNLOAD_ACTION_IDS } from "../../contracts/download-action-contract.js";
 
 export function mountArtifactDownloadsFeature({
   state,
@@ -70,7 +75,46 @@ export function mountArtifactDownloadsFeature({
     try {
       viewPort.setLinkBusy(link, true, "下载中...");
       showDownloadPreparing(preferredName);
-      const resp = await fetchProtected(url);
+      let resp: Response;
+      let generatedFilename = "";
+      const isMarkdownZip = [
+        DOWNLOAD_ACTION_IDS.MARKDOWN_BUNDLE,
+        DOWNLOAD_ACTION_IDS.STATUS_MARKDOWN_BUNDLE,
+      ].includes(link.id);
+      if (isMarkdownZip && jobId !== "result") {
+        const snapshot = runtimePort.currentJobSnapshot?.(state) || {};
+        const title = snapshot.title
+          || snapshot.display_name
+          || snapshot.request_payload?.filename
+          || snapshot.request_payload?.source?.filename
+          || "";
+        try {
+          const regions = await fetchReaderRegions(jobId, API_PREFIX);
+          const imagesBaseUrl = resolveResourceUrl(
+            `/api/v1/jobs/${encodeURIComponent(jobId)}/markdown/images/`,
+          );
+          const browserBundle = await buildMarkdownZip({
+            regions,
+            title,
+            fallbackName: jobId,
+            imagesBaseUrl,
+            fetchProtected,
+          });
+          if (browserBundle) {
+            generatedFilename = browserBundle.filename;
+            resp = new Response(browserBundle.blob, {
+              headers: { "Content-Length": `${browserBundle.blob.size}` },
+            });
+          } else {
+            resp = await fetchProtected(url);
+          }
+        } catch {
+          // Reader data can be absent on older jobs; preserve the server artifact fallback.
+          resp = await fetchProtected(url);
+        }
+      } else {
+        resp = await fetchProtected(url);
+      }
       if (!resp.ok) {
         const text = await resp.text();
         const error: any = new Error(`下载失败: ${resp.status} ${text || "unknown error"}`);
@@ -80,9 +124,9 @@ export function mountArtifactDownloadsFeature({
       }
 
       const disposition = resp.headers.get("content-disposition") || "";
-      const filename = preferSuggestedName
+      const filename = generatedFilename || (preferSuggestedName
         ? preferredName
-        : fileNameFromDisposition(disposition, fallbackName);
+        : fileNameFromDisposition(disposition, fallbackName));
       await saveResponseDownload(resp, {
         target: downloadTarget,
         filename,

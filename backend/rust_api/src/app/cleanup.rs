@@ -99,6 +99,12 @@ pub fn log_startup_settings(settings: &RetentionSettings) {
 /// repeatedly - each call re-evaluates retention windows against the
 /// current time, and the underlying deletes are idempotent.
 pub fn run_cleanup_once(settings: &RetentionSettings, db: &Db, data_root: &Path) -> Result<()> {
+    let expired_idempotency_keys =
+        db.delete_expired_idempotency_keys(chrono::Utc::now())?;
+    if expired_idempotency_keys > 0 {
+        info!("retention cleanup: deleted {expired_idempotency_keys} expired idempotency key(s)");
+    }
+
     if settings.events_retention_days > 0 {
         let deleted = db.cleanup_expired_events(settings.events_retention_days)?;
         if deleted > 0 {

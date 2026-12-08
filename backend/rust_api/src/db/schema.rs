@@ -110,6 +110,34 @@ const VERSIONED_MIGRATIONS: &[&str] = &[
     CREATE INDEX IF NOT EXISTS idx_ai_messages_parent
         ON ai_messages(conversation_id, parent_id);
     "#,
+    // v4: 请求幂等记录与新建派生任务的来源关系。
+    r#"
+    CREATE TABLE IF NOT EXISTS idempotency_keys (
+        owner_user_id          TEXT NOT NULL,
+        route                  TEXT NOT NULL,
+        idempotency_key        TEXT NOT NULL,
+        request_method         TEXT NOT NULL,
+        request_scope_sha256   TEXT NOT NULL,
+        request_payload_sha256 TEXT NOT NULL,
+        status                 TEXT NOT NULL CHECK (status IN ('processing', 'completed')),
+        response_status        INTEGER,
+        response_content_type  TEXT,
+        response_body          BLOB,
+        created_at             TEXT NOT NULL,
+        completed_at           TEXT,
+        expires_at             TEXT NOT NULL,
+        PRIMARY KEY (owner_user_id, route, idempotency_key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_idempotency_keys_expires_at
+        ON idempotency_keys(expires_at);
+    CREATE TABLE IF NOT EXISTS job_derivations (
+        job_id         TEXT PRIMARY KEY REFERENCES jobs(job_id) ON DELETE CASCADE,
+        source_job_id  TEXT NOT NULL REFERENCES jobs(job_id) ON DELETE CASCADE,
+        created_at     TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_job_derivations_source_created
+        ON job_derivations(source_job_id, created_at DESC);
+    "#,
 ];
 
 pub(super) fn run_versioned_migrations(conn: &Connection) -> Result<()> {

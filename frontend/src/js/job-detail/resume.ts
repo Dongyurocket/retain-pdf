@@ -1,5 +1,6 @@
 import { $ } from "../dom/query.js";
 import { firstJobIdFromPayload, firstNonEmptyText, buildDetailPageUrl } from "./routing.js";
+import { activeDerivedJobId } from "../api/http.js";
 
 export function summarizeResumePlan(plan) {
   if (!plan) {
@@ -47,6 +48,12 @@ export function bindRerunButton({
       setText("detail-rerun-status", `已创建恢复任务 ${nextJobId}，正在跳转...`);
       window.location.href = buildDetailPageUrl(nextJobId);
     } catch (error) {
+      const activeJobId = activeDerivedJobId(error);
+      if (activeJobId) {
+        setText("detail-rerun-status", `已有恢复任务 ${activeJobId} 正在运行，正在切换...`);
+        window.location.href = buildDetailPageUrl(activeJobId);
+        return;
+      }
       setText("detail-rerun-status", error.message || String(error));
       button.disabled = false;
     }

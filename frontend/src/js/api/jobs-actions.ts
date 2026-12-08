@@ -66,14 +66,22 @@ export async function fetchResumePlan(jobId, apiPrefix) {
   return unwrapEnvelope(await resp.json());
 }
 
-export async function resumeJob(jobId, apiPrefix) {
+export async function resumeJob(
+  jobId,
+  apiPrefix,
+  options: { headers?: HeadersInit; idempotencyScope?: string } = {},
+) {
   if (isMockMode()) {
     return {
       job_id: `mock-resume-${Date.now()}`,
       status: "queued",
     };
   }
-  return submitJson(`${buildJobDetailEndpoint(jobId, apiPrefix)}/resume`, {});
+  const url = `${buildJobDetailEndpoint(jobId, apiPrefix)}/resume`;
+  return submitJson(url, {}, {
+    ...options,
+    idempotencyScope: options.idempotencyScope || `resume:${url}`,
+  });
 }
 
 export async function fetchJobStageActions(jobId, apiPrefix) {
@@ -99,7 +107,13 @@ export async function fetchJobStageActions(jobId, apiPrefix) {
   return unwrapEnvelope(await resp.json());
 }
 
-export async function retryJobStage(jobId: string, apiPrefix?: string, stage?: string, payload: Record<string, any> = {}) {
+export async function retryJobStage(
+  jobId: string,
+  apiPrefix?: string,
+  stage?: string,
+  payload: Record<string, any> = {},
+  options: { headers?: HeadersInit; idempotencyScope?: string } = {},
+) {
   const normalizedStage = `${stage || ""}`.trim();
   if (!normalizedStage) {
     throw new Error("阶段重试失败: 缺少 stage");
@@ -143,9 +157,14 @@ export async function retryJobStage(jobId: string, apiPrefix?: string, stage?: s
       rerun_from_stage: normalizedStage,
     };
   }
-  const result = (await submitJson(`${buildJobDetailEndpoint(jobId, apiPrefix)}/retry-stage`, {
+  const url = `${buildJobDetailEndpoint(jobId, apiPrefix)}/retry-stage`;
+  const request = {
     stage: normalizedStage,
     ...payload,
+  };
+  const result = (await submitJson(url, request, {
+    ...options,
+    idempotencyScope: options.idempotencyScope || `retry-stage:${url}`,
   })) as Record<string, any>;
   // 真实后端不回书目字段：补上 source/document/标题，避免书架插 job_id 空壳卡
   const bookMeta = (payload && typeof payload === "object" ? payload : {}) as Record<string, any>;
@@ -165,7 +184,10 @@ export async function retryJobStage(jobId: string, apiPrefix?: string, stage?: s
   };
 }
 
-export async function rerunJob(actionUrl) {
+export async function rerunJob(
+  actionUrl,
+  options: { headers?: HeadersInit; idempotencyScope?: string } = {},
+) {
   if (isMockMode()) {
     void actionUrl;
     return {
@@ -173,5 +195,8 @@ export async function rerunJob(actionUrl) {
       status: "queued",
     };
   }
-  return submitJson(actionUrl, {});
+  return submitJson(actionUrl, {}, {
+    ...options,
+    idempotencyScope: options.idempotencyScope || `rerun:${actionUrl}`,
+  });
 }

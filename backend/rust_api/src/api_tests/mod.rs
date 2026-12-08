@@ -1,5 +1,6 @@
 mod glossaries;
 mod http_contract;
+mod idempotency;
 mod jobs_common;
 mod library_data;
 mod jobs_create;

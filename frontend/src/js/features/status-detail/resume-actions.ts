@@ -1,6 +1,7 @@
 import {
   firstNonEmptyText,
 } from "./formatters.js";
+import { activeDerivedJobId } from "../../api/http.js";
 
 function firstJobIdFromPayload(payload) {
   return firstNonEmptyText(
@@ -101,6 +102,21 @@ export async function rerunCurrentJob({
       },
     });
   } catch (error) {
+    const activeJobId = activeDerivedJobId(error);
+    if (activeJobId) {
+      viewPort.closeDialog();
+      setText?.("error-box", `已有恢复任务 ${activeJobId} 正在运行，已切换到该任务。`);
+      startPolling?.(activeJobId, {
+        seedPayload: {
+          job_id: activeJobId,
+          source_job_id: rerunContext?.job?.job_id || "",
+          status: "running",
+          library_only: false,
+          active_job_id: activeJobId,
+        },
+      });
+      return;
+    }
     syncRerunAction({
       ...rerunContext,
       statusText: error.message || String(error),

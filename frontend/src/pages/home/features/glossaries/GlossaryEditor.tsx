@@ -8,7 +8,7 @@
 import { EmptyState } from "../../../../shared/icons/EmptyState.jsx";
 import { GLOSSARY_DOM_IDS, ENTRY_LEVEL_OPTIONS, MATCH_MODE_OPTIONS } from "./glossaries-dom-ids.js";
 import { useState } from "react";
-import { filterGlossaryEntries } from "../../../../js/features/glossaries/import.js";
+import { filterGlossaryEntries } from "../../composition/external.js";
 
 export function GlossaryEditor({ entries, onFieldChange, onRemoveRow }) {
   const [search, setSearch] = useState("");

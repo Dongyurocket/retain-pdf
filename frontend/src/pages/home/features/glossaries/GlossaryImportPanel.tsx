@@ -1,7 +1,7 @@
 // 术语表快速导入面板（支持 CSV/TXT 文件直接导入、拖放、在线模板下载与样例预览）。
 
 import { GLOSSARY_DOM_IDS } from "./glossaries-dom-ids.js";
-import { readGlossaryFile } from "../../../../js/features/glossaries/import.js";
+import { readGlossaryFile } from "../../composition/external.js";
 
 const CSV_TEMPLATE = `source,target,note,level,match_mode,context\nab initio,从头算,固定译法,canonical,exact,量子化学\nHartree-Fock,,保留英文,preserve,case_insensitive,\nKohn-Sham,Kohn-Sham,保留英文,preserve,exact,量子化学\n`;
 

@@ -1,8 +1,8 @@
 use std::path::Path;
 
-use crate::db::Db;
+use crate::db::{Db, DerivedRunWrite};
 use crate::error::AppError;
-use crate::job_events::persist_job_with_resources;
+use crate::job_events::{persist_derived_job_with_resources, persist_job_with_resources};
 use crate::models::domain::JobSnapshot;
 
 use super::runtime_gateway::JobRuntimeLauncher;
@@ -57,6 +57,31 @@ pub fn start_job_execution(
                     job.job_id
                 );
             }
+        }
+    }
+    deps.runtime.launch(job.job_id.clone());
+    Ok(job)
+}
+
+pub fn start_derived_job_execution(
+    deps: &JobLaunchDeps<'_>,
+    job: JobSnapshot,
+    source_job_id: &str,
+) -> Result<JobSnapshot, AppError> {
+    match persist_derived_job_with_resources(
+        deps.db,
+        deps.data_root,
+        deps.output_root,
+        &job,
+        source_job_id,
+    )? {
+        DerivedRunWrite::Started => {}
+        DerivedRunWrite::SourceBusy { active_job_id } => {
+            return Err(AppError::conflict_because_with(
+                "derived_job_active",
+                "this source job already has an active derived job",
+                serde_json::json!({ "active_job_id": active_job_id }),
+            ));
         }
     }
     deps.runtime.launch(job.job_id.clone());

@@ -1835,6 +1835,23 @@ Example:
 }
 ```
 
+## Idempotent Job Actions
+
+`POST /api/v1/jobs`, `POST /api/v1/jobs/:job_id/rerun`,
+`POST /api/v1/jobs/:job_id/resume`, and `POST /api/v1/jobs/:job_id/retry-stage`
+accept an optional `Idempotency-Key` header (1–255 visible ASCII characters).
+For the same key and canonical JSON payload, the API replays the original
+successful status and response body. Reusing a key for a different request, or
+retrying while its first request is still running, returns `409` with
+`error.details.reason` set to `idempotency_key_reused` or
+`idempotency_key_in_flight`.
+
+Resume, rerun, and new-job stage retries record their source job. If that source
+already has a queued or running derived job, the API returns `409` with
+`error.details.reason: "derived_job_active"` and the active identifier in
+`error.details.active_job_id`. A new derived run is allowed after the previous
+one reaches a terminal state.
+
 Suggested code ranges:
 
 - `400xx` request errors

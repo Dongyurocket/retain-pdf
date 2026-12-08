@@ -116,6 +116,10 @@
   background: transparent;
 }
 
+.reader-react-pdf-page-slot.is-placeholder {
+  position: static;
+}
+
 .reader-react-pdf-page-slot .reader-react-pdf-page,
 .reader-react-pdf-page-slot .react-pdf__Page {
   display: block;

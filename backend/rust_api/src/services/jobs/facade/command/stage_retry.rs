@@ -5,7 +5,7 @@ use crate::models::api::{
 use crate::services::job_launcher::start_job_execution;
 use crate::services::jobs::stage_plan::stage_plan;
 
-use super::super::super::creation::create_translation_job;
+use super::super::super::creation::create_derived_translation_job;
 use super::super::super::query::load_job_or_404;
 use super::super::JobsFacade;
 use super::rerun::{
@@ -116,7 +116,8 @@ impl<'a> JobsFacade<'a> {
                 .insert("bypass_cache".to_string(), serde_json::Value::Bool(true));
         }
         let workflow = request_input.workflow.clone();
-        let job = create_translation_job(&self.command.submit, &request_input)?;
+        let job =
+            create_derived_translation_job(&self.command.submit, &request_input, source_job_id)?;
         self.link_retry_to_source_document(source_job_id, &job.job_id);
         Ok(build_retry_stage_submission_view(
             base_url,

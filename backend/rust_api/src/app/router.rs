@@ -6,6 +6,7 @@ use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 
 use crate::app::AppState;
+use crate::app::idempotency;
 use crate::auth;
 use crate::routes::ai_proxy;
 use crate::routes::collections;
@@ -284,6 +285,10 @@ pub fn build_app(state: AppState) -> Router {
             "/api/v1/providers/deepseek/balance",
             post(providers::query_deepseek_balance),
         )
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            idempotency::guard,
+        ))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_api_key,

@@ -7,11 +7,25 @@ import {
 } from "../config/runtime.js";
 import { unwrapEnvelope } from "../job/core.js";
 import { fetchMockProtected, submitMockJob, submitMockUpload } from "../mock/index.js";
+import { clearIdempotencyKey, withIdempotencyKey } from "./idempotency.js";
 
 /** HTTP 请求失败时挂载 status/url 的宽松错误类型 */
 export interface HttpError extends Error {
   status?: number;
   url?: string;
+}
+
+export function activeDerivedJobId(error: any): string {
+  if (error?.code !== "derived_job_active"
+    && error?.payload?.error?.code !== "derived_job_active"
+    && error?.details?.reason !== "derived_job_active"
+    && error?.payload?.error?.details?.reason !== "derived_job_active") {
+    return "";
+  }
+  return `${error?.details?.active_job_id
+    || error?.payload?.error?.details?.active_job_id
+    || error?.payload?.active_job_id
+    || ""}`.trim();
 }
 
 function isObject(value) {
@@ -54,7 +68,10 @@ export function buildJobDetailEndpoint(jobId, apiPrefix) {
   return buildJobsEndpoint(apiPrefix, "jobs") + `/${jobId}`;
 }
 
-export async function submitJson(url, payload) {
+export async function submitJson(url, payload, options: {
+  headers?: HeadersInit;
+  idempotencyScope?: string;
+} = {}) {
   if (isMockMode()) {
     void payload;
     if (/\/jobs(?:$|\?)/.test(url)) {
@@ -64,11 +81,13 @@ export async function submitJson(url, payload) {
       return { ok: true };
     }
   }
+  const headers = options.idempotencyScope
+    ? await withIdempotencyKey(options.headers, options.idempotencyScope, payload)
+    : new Headers(options.headers);
+  headers.set("Content-Type", headers.get("Content-Type") || "application/json");
   const resp = await fetch(url, {
     method: "POST",
-    headers: buildApiHeaders({
-      "Content-Type": "application/json",
-    }),
+    headers: buildApiHeaders(Object.fromEntries(headers.entries())),
     body: JSON.stringify(payload),
   });
   if (!resp.ok) {
@@ -78,11 +97,21 @@ export async function submitJson(url, payload) {
     const contentType = resp.headers.get("content-type") || "";
     if (contentType.includes("application/json")) {
       const errorPayload = await resp.json();
-      throw new Error(`提交失败: ${resp.status} ${errorPayload.message || JSON.stringify(errorPayload)}${requestContext}`);
+      const error = new Error(`提交失败: ${resp.status} ${errorPayload.message || JSON.stringify(errorPayload)}${requestContext}`) as HttpError;
+      error.status = resp.status;
+      error.url = url;
+      (error as any).payload = errorPayload;
+      (error as any).code = errorPayload?.error?.code || errorPayload?.error?.details?.reason;
+      (error as any).details = errorPayload?.error?.details || {};
+      throw error;
     }
     const text = await resp.text();
-    throw new Error(`提交失败: ${resp.status} ${text}${requestContext}`);
+    const error = new Error(`提交失败: ${resp.status} ${text}${requestContext}`) as HttpError;
+    error.status = resp.status;
+    error.url = url;
+    throw error;
   }
+  if (options.idempotencyScope) clearIdempotencyKey(options.idempotencyScope);
   if (resp.status === 204) {
     return { ok: true };
   }

@@ -1,11 +1,17 @@
 // Markdown 悬浮预览：任务识别/译文 Markdown 产物
 
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { FileCode2 } from "lucide-react";
+import { Download, FileCode2 } from "lucide-react";
 import {
+  API_PREFIX,
+  buildMarkdownZip,
   defaultReaderDataPort,
+  downloadBlob,
+  fetchJobPayload,
+  fetchReaderRegions,
   fetchProtected,
   parseMarkdownWithMath,
+  resolveResourceUrl,
   resolveMarkdownAssetUrl,
   resolveMarkedVendorUrl,
 } from "../../external.js";
@@ -57,6 +63,7 @@ export function ReaderMarkdownPanel({
 }: ReaderMarkdownPanelProps) {
   const contentRef = useRef<HTMLElement | null>(null);
   const [status, setStatus] = useState("尚未加载");
+  const [downloading, setDownloading] = useState(false);
   const objectUrlsRef = useRef<string[]>([]);
 
   useEffect(() => {
@@ -146,6 +153,41 @@ export function ReaderMarkdownPanel({
     };
   }, [open, jobId, sourceOnly]);
 
+  async function downloadMarkdownZip() {
+    if (!jobId || sourceOnly || downloading) return;
+    setDownloading(true);
+    setStatus("正在整理 Markdown ZIP…");
+    try {
+      const [regions, job] = await Promise.all([
+        fetchReaderRegions(jobId, API_PREFIX),
+        fetchJobPayload(jobId, API_PREFIX).catch(() => null) as Promise<Record<string, any> | null>,
+      ]);
+      const imagesBaseUrl = resolveResourceUrl(
+        `/api/v1/jobs/${encodeURIComponent(jobId)}/markdown/images/`,
+      );
+      const bundle = await buildMarkdownZip({
+        regions,
+        title: job?.title
+          || job?.display_name
+          || job?.raw_response?.title
+          || job?.request_payload?.filename,
+        fallbackName: jobId,
+        imagesBaseUrl,
+        fetchProtected,
+      });
+      if (!bundle) {
+        setStatus("该旧任务没有可用的阅读区域，无法生成浏览器 Markdown ZIP");
+        return;
+      }
+      downloadBlob(bundle.blob, bundle.filename);
+      setStatus(`已开始保存 ${bundle.filename}`);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Markdown ZIP 下载失败");
+    } finally {
+      setDownloading(false);
+    }
+  }
+
   return (
     <ReaderFloatShell
       id="reader-markdown-panel"
@@ -158,7 +200,18 @@ export function ReaderMarkdownPanel({
       width={420}
       onClose={onClose}
       toolbar={(
-        <span className="reader-notes-count">{status || "已加载"}</span>
+        <>
+          <span className="reader-notes-count">{status || "已加载"}</span>
+          <button
+            type="button"
+            className="reader-notes-export"
+            disabled={sourceOnly || !jobId || downloading}
+            onClick={() => void downloadMarkdownZip()}
+          >
+            <Download size={13} aria-hidden />
+            {downloading ? "打包中…" : "下载 ZIP"}
+          </button>
+        </>
       )}
     >
       {status && !contentRef.current?.childNodes?.length ? (

@@ -391,3 +391,7 @@ export {
   renderStreamingPreviewHtml,
 } from "../../../js/reader/ai/render-answer-html.js";
 export { sanitizeAssistantAnswer } from "../../../js/reader/ai/sanitize-answer.js";
+export {
+  filterGlossaryEntries,
+  readGlossaryFile,
+} from "../../../js/features/glossaries/import.js";

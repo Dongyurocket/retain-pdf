@@ -40,7 +40,15 @@ function assertGroupedJobPayload(payload) {
   }
 }
 
-export async function submitJobRequest(apiPrefix, payload) {
+export async function submitJobRequest(
+  apiPrefix,
+  payload,
+  options: { headers?: HeadersInit; idempotencyScope?: string } = {},
+) {
   assertGroupedJobPayload(payload);
-  return submitJson(buildJobsEndpoint(apiPrefix, "jobs"), payload);
+  const url = buildJobsEndpoint(apiPrefix, "jobs");
+  return submitJson(url, payload, {
+    ...options,
+    idempotencyScope: options.idempotencyScope || `job-submit:${url}`,
+  });
 }

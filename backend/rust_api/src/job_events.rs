@@ -5,6 +5,7 @@ use serde_json::Value;
 use tracing::warn;
 
 use crate::db::Db;
+use crate::db::DerivedRunWrite;
 use crate::models::api::JobEventRecord;
 use crate::models::domain::JobStatusKind;
 use crate::models::domain::{JobRuntimeState, JobSnapshot};
@@ -32,6 +33,22 @@ pub fn persist_job_with_resources(
     db.save_job(&current)?;
     emit_job_events_best_effort(db, data_root, output_root, previous.as_ref(), &current);
     Ok(())
+}
+
+pub fn persist_derived_job_with_resources(
+    db: &Db,
+    data_root: &Path,
+    output_root: &Path,
+    job: &JobSnapshot,
+    source_job_id: &str,
+) -> Result<DerivedRunWrite> {
+    let mut current = job.clone();
+    current.sync_runtime_state();
+    let result = db.save_derived_job(&current, source_job_id)?;
+    if result == DerivedRunWrite::Started {
+        emit_job_events_best_effort(db, data_root, output_root, None, &current);
+    }
+    Ok(result)
 }
 
 fn restore_previous_output_on_failure(job: &mut JobSnapshot, data_root: &Path) {

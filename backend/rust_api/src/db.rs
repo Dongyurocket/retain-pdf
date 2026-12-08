@@ -19,6 +19,10 @@ pub mod documents;
 mod events;
 #[path = "db/glossaries.rs"]
 mod glossaries;
+#[path = "db/idempotency_keys.rs"]
+mod idempotency_keys;
+#[path = "db/job_derivations.rs"]
+mod job_derivations;
 #[path = "db/job_writes.rs"]
 mod job_writes;
 #[path = "db/jobs.rs"]
@@ -32,6 +36,10 @@ mod schema;
 #[path = "db/uploads.rs"]
 mod uploads;
 
+pub use idempotency_keys::{
+    IdempotencyClaim, IdempotencyScope, StoredIdempotentResponse,
+};
+pub use job_derivations::DerivedRunWrite;
 use schema::{
     ensure_events_column, ensure_glossaries_column, ensure_jobs_column,
     ensure_no_legacy_artifacts_json, ensure_uploads_column, run_versioned_migrations,
