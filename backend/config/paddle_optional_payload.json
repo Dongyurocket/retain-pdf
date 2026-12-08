@@ -1,0 +1,22 @@
+{
+  "max_num_input_imgs": 999,
+  "mergeLayoutBlocks": false,
+  "markdownIgnoreLabels": ["header", "header_image", "footer", "footer_image", "number", "footnote", "aside_text"],
+  "useDocOrientationClassify": false,
+  "useDocUnwarping": false,
+  "useLayoutDetection": true,
+  "useChartRecognition": false,
+  "useSealRecognition": false,
+  "useOcrForImageBlock": false,
+  "mergeTables": true,
+  "relevelTitles": true,
+  "layoutShapeMode": "auto",
+  "repetitionPenalty": 1,
+  "temperature": 0,
+  "topP": 1,
+  "minPixels": 147384,
+  "maxPixels": 2822400,
+  "layoutNms": true,
+  "restructurePages": true,
+  "visualize": false
+}

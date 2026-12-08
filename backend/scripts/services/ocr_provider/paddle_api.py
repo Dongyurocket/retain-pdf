@@ -113,7 +113,7 @@ def _request_with_retry(method: str, url: str, *, timeout: int, **kwargs: Any) -
         raise PaddleNetworkError(str(err)) from err
 
 
-def build_optional_payload(model: str) -> dict[str, Any]:
+def build_optional_payload(model: str, options: dict[str, Any] | None = None) -> dict[str, Any]:
     normalized = normalize_model_name(model).lower()
     if "pp-structurev3" in normalized:
         return {
@@ -159,37 +159,26 @@ def build_optional_payload(model: str) -> dict[str, Any]:
             "parseLanguage": "default",
             "visualize": False,
         }
-    return {
-        "max_num_input_imgs": PADDLE_MAX_INPUT_IMAGES,
-        "mergeLayoutBlocks": False,
-        "markdownIgnoreLabels": [
-            "header",
-            "header_image",
-            "footer",
-            "footer_image",
-            "number",
-            "footnote",
-            "aside_text",
-        ],
-        "useDocOrientationClassify": False,
-        "useDocUnwarping": False,
-        "useLayoutDetection": True,
-        "useChartRecognition": False,
-        "useSealRecognition": True,
-        "useOcrForImageBlock": False,
-        "mergeTables": True,
-        "relevelTitles": True,
-        "layoutShapeMode": "auto",
-        "promptLabel": "ocr",
-        "repetitionPenalty": 1,
-        "temperature": 0,
-        "topP": 1,
-        "minPixels": 147384,
-        "maxPixels": 2822400,
-        "layoutNms": True,
-        "restructurePages": True,
-        "visualize": False,
-    }
+    config_path = Path(__file__).resolve().parents[3] / "config" / "paddle_optional_payload.json"
+    payload = json.loads(config_path.read_text(encoding="utf-8"))
+    payload["max_num_input_imgs"] = PADDLE_MAX_INPUT_IMAGES
+    model_options = dict(options or {})
+    is_vl18 = is_paddle_vl_18_model(normalized)
+    if is_vl18:
+        payload.update({"restructurePages": False, "mergeTables": False, "relevelTitles": False})
+    for key, option in (("restructurePages", "restructure_pages"), ("mergeTables", "merge_tables"), ("relevelTitles", "relevel_titles"), ("useSealRecognition", "use_seal_recognition")):
+        if option in model_options:
+            payload[key] = model_options[option]
+    if is_vl18:
+        payload["useLayoutDeform"] = bool(model_options.get("use_layout_deform", False))
+        for key, option in (("layoutDeformConfThresh", "layout_deform_conf_thresh"), ("layoutDeformMinRoll", "layout_deform_min_roll"), ("layoutDeformMinShear", "layout_deform_min_shear"), ("layoutDeformMinKeystone", "layout_deform_min_keystone"), ("layoutSplitFormula", "layout_split_formula")):
+            if option in model_options:
+                payload[key] = model_options[option]
+    return payload
+
+
+def is_paddle_vl_18_model(model: str) -> bool:
+    return normalize_model_name(model).strip().lower() == "paddleocr-vl-1.8"
 
 
 def _check_envelope(payload: dict[str, Any], *, stage: str) -> dict[str, Any]:

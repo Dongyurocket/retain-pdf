@@ -48,6 +48,8 @@
             "paddle-ocr-vl": "PaddleOCR-VL-1.6",
             "paddleocr-vl-1.6": "PaddleOCR-VL-1.6",
             "paddle-ocr-vl-1.6": "PaddleOCR-VL-1.6",
+            "paddleocr-vl-1.8": "PaddleOCR-VL-1.8",
+            "paddle-ocr-vl-1.8": "PaddleOCR-VL-1.8",
             "paddleocr-vl-1.5": "PaddleOCR-VL-1.5",
             "paddle-ocr-vl-1.5": "PaddleOCR-VL-1.5"
           }
@@ -79,6 +81,8 @@
       "paddle-ocr-vl": "PaddleOCR-VL-1.6",
       "paddleocr-vl-1.6": "PaddleOCR-VL-1.6",
       "paddle-ocr-vl-1.6": "PaddleOCR-VL-1.6",
+      "paddleocr-vl-1.8": "PaddleOCR-VL-1.8",
+      "paddle-ocr-vl-1.8": "PaddleOCR-VL-1.8",
       "paddleocr-vl-1.5": "PaddleOCR-VL-1.5",
       "paddle-ocr-vl-1.5": "PaddleOCR-VL-1.5"
     }

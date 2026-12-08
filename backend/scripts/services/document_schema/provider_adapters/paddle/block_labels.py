@@ -15,6 +15,14 @@ def map_block_kind(raw_label: str, *, text: str = "") -> tuple[str, str, list[st
         return "text", "table_of_contents", ["table_of_contents", "toc"], {}
     if label == "reference_content":
         return "text", "reference_entry", ["reference_entry", "reference_zone", "skip_translation"], {}
+    if label == "inline_formula":
+        return "formula", "inline_formula", ["formula", "inline_formula"], {}
+    if label == "reference":
+        return "text", "reference_section", ["reference_zone", "skip_translation"], {}
+    if label == "seal":
+        return "image", "seal", ["image", "seal", "skip_translation"], {}
+    if label == "vertical_text":
+        return "text", "vertical_text", ["vertical_text", "skip_translation"], {}
     if label == "formula_number":
         return "text", "formula_number", ["formula_number", "skip_translation"], {}
     if label == "header":

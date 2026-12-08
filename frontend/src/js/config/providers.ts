@@ -49,6 +49,7 @@ export const OCR_PROVIDER_DEFINITIONS = [
         type: "select",
         choices: [
           { value: "PaddleOCR-VL-1.6", label: "PaddleOCR-VL-1.6（默认）" },
+          { value: "PaddleOCR-VL-1.8", label: "PaddleOCR-VL-1.8（新版）" },
           { value: "PaddleOCR-VL-1.5", label: "PaddleOCR-VL-1.5" },
           { value: "PP-StructureV3", label: "PP-StructureV3" },
         ],

@@ -7,7 +7,7 @@ from services.translation.core.item_reader import item_is_bodylike
 from services.translation.core.text_rules import PROSE_CUE_RE as _PROSE_CUE_RE
 from services.translation.services.policy.soft_hints import natural_word_count
 
-_CJK_CHAR_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
+from services.translation.core.text_rules import CJK_CHAR_RE as _CJK_CHAR_RE
 _LATIN_CHAR_RE = re.compile(r"[A-Za-z]")
 _EN_WORD_RE = re.compile(r"[A-Za-z]+(?:[-'][A-Za-z]+)?")
 NUMBERED_SUMMARY_RE = re.compile(r"^\s*\d+\.\s+[A-Z]")

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import re
 
+CJK_CHAR_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U000323af]")
+
 from services.translation.core.item_reader import item_is_textual
 
 

@@ -40,7 +40,7 @@ def _normalize_spaces(text: str) -> str:
 def normalize_reference_heading(text: str) -> str:
     lowered = _normalize_spaces(text).lower().replace("&", " and ")
     lowered = re.sub(r"^\s*[\[(（【]?\s*\d+\s*[.)、:：）】]?\s*", "", lowered)
-    return " ".join(re.sub(r"[^a-z\u3400-\u9fff ]+", " ", lowered).split())
+    return " ".join(re.sub(r"[^a-z\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U000323af ]+", " ", lowered).split())
 
 
 def looks_like_reference_heading(text: str) -> bool:

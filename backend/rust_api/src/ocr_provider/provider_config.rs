@@ -41,6 +41,10 @@ pub fn normalize_paddle_model_name(model: &str) -> String {
         .unwrap_or_else(|| trimmed.to_string())
 }
 
+pub fn is_paddle_vl_18_model(model: &str) -> bool {
+    normalize_paddle_model_name(model).eq_ignore_ascii_case("PaddleOCR-VL-1.8")
+}
+
 pub fn ocr_provider_definitions() -> serde_json::Map<String, Value> {
     ocr_provider_config()
         .get("providers")

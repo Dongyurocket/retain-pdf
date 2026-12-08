@@ -54,12 +54,13 @@ def build_derived(raw_label: str, *, sub_type: str = "") -> dict:
 
 
 def build_metadata(block: dict, kind_metadata: dict) -> dict:
+    polygon = block.get("block_polygon_points") or block.get("polygon_points") or block.get("quad")
     return {
         "raw_group_id": block.get("group_id"),
         "raw_global_block_id": block.get("global_block_id"),
         "raw_global_group_id": block.get("global_group_id"),
         "raw_block_order": block.get("block_order"),
-        "raw_polygon": normalize_polygon(block.get("block_polygon_points")),
+        "raw_polygon": normalize_polygon(polygon),
         **kind_metadata,
     }
 

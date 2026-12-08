@@ -2,6 +2,7 @@ mod catalog;
 pub mod mineru;
 pub mod paddle;
 mod provider_config;
+pub use provider_config::is_paddle_vl_18_model;
 pub mod types;
 
 use anyhow::{bail, Result};

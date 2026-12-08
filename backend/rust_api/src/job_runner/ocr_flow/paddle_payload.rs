@@ -1,6 +1,10 @@
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use crate::ocr_provider::is_paddle_vl_18_model;
 
-pub(super) fn build_paddle_optional_payload(model: &str, max_input_images: u16) -> Value {
+const VL_OPTIONAL_PAYLOAD: &str = include_str!("../../../../config/paddle_optional_payload.json");
+
+pub(super) fn build_paddle_optional_payload(model: &str, max_input_images: u16, options: &BTreeMap<String, Value>) -> Value {
     let normalized = model.trim().to_ascii_lowercase();
     if normalized.contains("pp-structurev3") {
         return json!({
@@ -48,37 +52,23 @@ pub(super) fn build_paddle_optional_payload(model: &str, max_input_images: u16) 
         });
     }
 
-    json!({
-        "max_num_input_imgs": max_input_images,
-        "mergeLayoutBlocks": false,
-        "markdownIgnoreLabels": [
-            "header",
-            "header_image",
-            "footer",
-            "footer_image",
-            "number",
-            "footnote",
-            "aside_text"
-        ],
-        "useDocOrientationClassify": false,
-        "useDocUnwarping": false,
-        "useLayoutDetection": true,
-        "useChartRecognition": false,
-        "useSealRecognition": true,
-        "useOcrForImageBlock": false,
-        "mergeTables": true,
-        "relevelTitles": true,
-        "layoutShapeMode": "auto",
-        "promptLabel": "ocr",
-        "repetitionPenalty": 1,
-        "temperature": 0,
-        "topP": 1,
-        "minPixels": 147384,
-        "maxPixels": 2822400,
-        "layoutNms": true,
-        "restructurePages": true,
-        "visualize": false
-    })
+    let mut payload: Value = serde_json::from_str(VL_OPTIONAL_PAYLOAD).expect("shared Paddle payload JSON is valid");
+    payload["max_num_input_imgs"] = json!(max_input_images);
+    if is_paddle_vl_18_model(model) {
+        payload["restructurePages"] = json!(false);
+        payload["mergeTables"] = json!(false);
+        payload["relevelTitles"] = json!(false);
+    }
+    for (option, key) in [("restructure_pages", "restructurePages"), ("merge_tables", "mergeTables"), ("relevel_titles", "relevelTitles"), ("use_seal_recognition", "useSealRecognition")] {
+        if let Some(value) = options.get(option) { payload[key] = value.clone(); }
+    }
+    if is_paddle_vl_18_model(model) {
+        payload["useLayoutDeform"] = options.get("use_layout_deform").cloned().unwrap_or(json!(false));
+        for (option, key) in [("layout_deform_conf_thresh", "layoutDeformConfThresh"), ("layout_deform_min_roll", "layoutDeformMinRoll"), ("layout_deform_min_shear", "layoutDeformMinShear"), ("layout_deform_min_keystone", "layoutDeformMinKeystone"), ("layout_split_formula", "layoutSplitFormula")] {
+            if let Some(value) = options.get(option) { payload[key] = value.clone(); }
+        }
+    }
+    payload
 }
 
 #[cfg(test)]
@@ -87,10 +77,30 @@ mod tests {
 
     #[test]
     fn paddle_optional_payload_sets_page_limit() {
-        let payload = build_paddle_optional_payload("PaddleOCR-VL-1.5", 888);
+        let payload = build_paddle_optional_payload("PaddleOCR-VL-1.5", 888, &BTreeMap::new());
         assert_eq!(payload["max_num_input_imgs"], 888);
 
-        let structure_payload = build_paddle_optional_payload("PP-StructureV3", 777);
+        let structure_payload = build_paddle_optional_payload("PP-StructureV3", 777, &BTreeMap::new());
         assert_eq!(structure_payload["max_num_input_imgs"], 777);
+    }
+
+    #[test]
+    fn paddle_v4_options_are_vl18_only() {
+        let mut options = BTreeMap::new();
+        options.insert("use_layout_deform".to_string(), json!(true));
+        options.insert("layout_split_formula".to_string(), json!(true));
+        let old = build_paddle_optional_payload("PaddleOCR-VL-1.6", 999, &options);
+        assert!(old.get("useLayoutDeform").is_none());
+        assert!(old.get("layoutSplitFormula").is_none());
+        let vl18 = build_paddle_optional_payload("PaddleOCR-VL-1.8", 999, &BTreeMap::new());
+        assert_eq!(vl18["restructurePages"], false);
+        assert_eq!(vl18["useLayoutDeform"], false);
+        let legacy_defaults = build_paddle_optional_payload("PaddleOCR-VL-1.6", 999, &BTreeMap::new());
+        assert_eq!(legacy_defaults["restructurePages"], true);
+        assert_eq!(legacy_defaults["mergeTables"], true);
+        assert!(vl18.get("layoutSplitFormula").is_none());
+        let overridden = build_paddle_optional_payload("PaddleOCR-VL-1.8", 999, &options);
+        assert_eq!(overridden["useLayoutDeform"], true);
+        assert_eq!(overridden["layoutSplitFormula"], true);
     }
 }

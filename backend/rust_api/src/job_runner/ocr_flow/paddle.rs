@@ -41,7 +41,7 @@ pub(super) async fn run_local_ocr_transport_paddle(
         .submit_local_file(
             &submit_path,
             &model_name,
-            &build_paddle_optional_payload(&model_name, deps.paddle_runtime().max_input_images),
+            &build_paddle_optional_payload(&model_name, deps.paddle_runtime().max_input_images, &job.request_payload.ocr.options),
         )
         .await
         .map_err(|err| attach_paddle_runtime_error(job, err, "submit"));
@@ -75,7 +75,7 @@ pub(super) async fn run_remote_ocr_transport_paddle(
     let model_name = normalize_model_name(&job.request_payload.ocr.paddle_model);
     job.request_payload.ocr.paddle_model = model_name.clone();
     let optional_payload =
-        build_paddle_optional_payload(&model_name, deps.paddle_runtime().max_input_images);
+        build_paddle_optional_payload(&model_name, deps.paddle_runtime().max_input_images, &job.request_payload.ocr.options);
     let created = if job.request_payload.ocr.no_cache {
         let source_pdf = download_source_pdf(&job.request_payload.source.source_url, source_dir)
             .await

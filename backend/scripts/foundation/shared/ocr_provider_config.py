@@ -26,6 +26,10 @@ def normalize_paddle_model_name(model: str) -> str:
     return aliases.get(trimmed.lower(), trimmed)
 
 
+def is_paddle_vl_18_model(model: str) -> bool:
+    return normalize_paddle_model_name(model).strip().lower() == "paddleocr-vl-1.8"
+
+
 def ocr_provider_config() -> dict[str, Any]:
     return dict(_ocr_provider_config())
 
@@ -208,6 +212,7 @@ __all__ = [
     "configured_local_command_providers",
     "configured_remote_command_providers",
     "normalize_paddle_model_name",
+    "is_paddle_vl_18_model",
     "ocr_provider_config",
     "ocr_provider_credential_spec",
     "ocr_provider_definition",
