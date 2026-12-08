@@ -21,7 +21,8 @@ PROTECTED_TOKEN_RE = re.compile(
     r"|\[\[FORMULA_\d+]]"
     r"|@@F\d+@@"
 )
-INLINE_MATH_RE = re.compile(r"\$(?P<body>[^$\n]+)\$")
+INLINE_MATH_RE = re.compile(r"(?<!\\)\$(?P<body>[^$\n]+)\$")
+_CURRENCY_RE = re.compile(r"(?:\bUSD\s*)?\$\s*\d+(?:,\d{3})*(?:\.\d{1,2})?(?:\s*(?:million|billion|thousand))?\b", re.I)
 PROSE_BOUNDARY_RE = re.compile(r"([}\]])([A-Za-z][a-z]{2,})")
 LATEX_FORMULA_RE = re.compile(
     r"""
@@ -44,7 +45,7 @@ LATEX_FORMULA_RE = re.compile(
                 | [A-Za-z0-9]
                 | \\[A-Za-z]+
             )
-        )+
+        ){1,256}
     )
     """,
     re.VERBOSE,
@@ -52,7 +53,7 @@ LATEX_FORMULA_RE = re.compile(
 GREEK_RUN_RE = re.compile(
     r"""
     (
-        (?:\\[A-Za-z]+|[α-ωΑ-Ωωγβμφαζη∂])
+        (?:\\[A-Za-z]+|[\u0370-\u03ff∂∇∑∏∫√∞±×÷≤≥≠≈])
         (?:
             \s*
             (?:
@@ -69,18 +70,18 @@ GREEK_RUN_RE = re.compile(
 GREEK_COMMA_PAIR_RE = re.compile(
     r"""
     ^
-    (?:\\alpha|α)
+    (?:\\(?:alpha|beta|gamma|delta|epsilon|theta|lambda|mu|nu|xi|pi|rho|sigma|tau|phi|chi|psi|omega)|[α-ωΑ-Ω])
     \s*
     (?:\{\s*,\s*\}|,)
     \s*
-    (?:\\beta|β)
+    (?:\\(?:alpha|beta|gamma|delta|epsilon|theta|lambda|mu|nu|xi|pi|rho|sigma|tau|phi|chi|psi|omega)|[α-ωΑ-Ω])
     (?:\s*-\s*[A-Za-z]+)?
     $
     """,
     re.VERBOSE,
 )
 SIMPLE_DISPLAY_COMMAND_RE = re.compile(r"\\(?:mathrm|mathit|mathbf|mathcal|text)\s*\{\s*([^{}]+?)\s*\}")
-STANDALONE_GREEK_RE = re.compile(r"^(?:\\[A-Za-z]+|[α-ωΑ-Ωωγβμφαζη∂])$")
+STANDALONE_GREEK_RE = re.compile(r"^(?:\\[A-Za-z]+|[\u0370-\u03ff∂∇∑∏∫√∞±×÷≤≥≠≈])$")
 SHORT_BOND_LIKE_RE = re.compile(r"^[A-Za-z]{1,3}-[A-Za-z]{1,3}$")
 CITATIONISH_PSEUDO_FORMULA_RE = re.compile(r"^(?:\d+\s*[A-Za-z]|[A-Za-z])(?:\s*,\s*(?:\d+\s*[A-Za-z]|[A-Za-z])){2,}$")
 PROSE_HEAVY_WORD_RE = re.compile(r"[A-Za-z]{3,}")
@@ -144,6 +145,7 @@ def _token_tag(token_type: str, index: int, checksum: str) -> str:
 
 
 def _iter_formula_matches(text: str) -> Iterable[tuple[int, int, str]]:
+    yield from _iter_inline_math_matches(text)
     for pattern in (LATEX_FORMULA_RE, GREEK_RUN_RE):
         for match in pattern.finditer(text):
             value = match.group(0).strip()
@@ -151,8 +153,54 @@ def _iter_formula_matches(text: str) -> Iterable[tuple[int, int, str]]:
                 continue
             if _should_skip_formula_candidate(value):
                 continue
-            if any(marker in value for marker in ("\\", "_", "^", "{", "}", "α", "β", "γ", "μ", "φ", "ζ", "η", "∂")):
+            if len(PROSE_HEAVY_WORD_RE.findall(value)) > 6 and not re.search(r"\\|[=+*/^{}]", value):
+                continue
+            if _has_formula_signal(value):
                 yield match.start(), match.end(), value
+
+
+def _has_formula_signal(value: str) -> bool:
+    return any(marker in value for marker in ("\\", "_", "^", "{", "}")) or bool(
+        re.search(r"[\u0370-\u03ff∂∇∑∏∫√∞±×÷≤≥≠≈]", value)
+    )
+
+
+def _has_inline_math_signal(value: str) -> bool:
+    return _has_formula_signal(value) or any(marker in value for marker in ("=", "+", "-", "*", "/", "<", ">"))
+
+
+def _iter_inline_math_matches(text: str) -> Iterable[tuple[int, int, str]]:
+    dollar_positions: list[int] = []
+    for index, char in enumerate(text):
+        if char != "$" or _is_escaped(text, index):
+            continue
+        currency = _CURRENCY_RE.match(text, index)
+        if currency is not None:
+            following = text[currency.end() :]
+            next_nonspace = following.lstrip()[:1]
+            next_is_operator = next_nonspace in {"+", "-", "/", "*", "=", "<", ">", "^", "_", "\\"}
+            if next_nonspace and not next_is_operator:
+                continue
+        dollar_positions.append(index)
+
+    pending_start: int | None = None
+    for position in dollar_positions:
+        if pending_start is None:
+            pending_start = position
+            continue
+        body = text[pending_start + 1 : position]
+        if body.strip() and "\n" not in body and _has_inline_math_signal(body):
+            yield pending_start, position + 1, text[pending_start : position + 1]
+        pending_start = None
+
+
+def _is_escaped(text: str, index: int) -> bool:
+    slash_count = 0
+    cursor = index - 1
+    while cursor >= 0 and text[cursor] == "\\":
+        slash_count += 1
+        cursor -= 1
+    return slash_count % 2 == 1
 
 
 def _unwrap_display_commands(value: str) -> str:
@@ -202,10 +250,10 @@ def _looks_like_prose_heavy_formula_candidate(value: str) -> bool:
     command_stripped = re.sub(r"\\[A-Za-z]+", " ", str(value or ""))
     normalized = _normalize_formula_candidate(command_stripped)
     words = PROSE_HEAVY_WORD_RE.findall(normalized)
-    if len(words) < 4:
+    if len(words) < 3:
         return False
     lowercase_words = sum(1 for word in words if any(ch.islower() for ch in word))
-    return lowercase_words >= 3
+    return lowercase_words >= 2
 
 
 def _should_skip_formula_candidate(value: str) -> bool:

@@ -4,17 +4,14 @@ import re
 
 from services.translation.core.item_reader import item_block_kind
 from services.translation.core.item_reader import item_is_bodylike
+from services.translation.core.text_rules import PROSE_CUE_RE as _PROSE_CUE_RE
 from services.translation.services.policy.soft_hints import natural_word_count
 
 _CJK_CHAR_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
 _LATIN_CHAR_RE = re.compile(r"[A-Za-z]")
 _EN_WORD_RE = re.compile(r"[A-Za-z]+(?:[-'][A-Za-z]+)?")
-_PROSE_CUE_RE = re.compile(
-    r"\b(if|when|then|thus|are|is|was|were|seen|rules?|vertices?|order|bump|more|governed)\b",
-    re.I,
-)
 NUMBERED_SUMMARY_RE = re.compile(r"^\s*\d+\.\s+[A-Z]")
-REFERENCE_ENTRY_RE = re.compile(r"^\s*(?:\[\d+]|[A-Z][^,]{0,40},\s+[A-Z])")
+REFERENCE_ENTRY_RE = re.compile(r"^\s*(?:\[\d+]|[A-Z][A-Za-z'`.-]+,\s+(?:[A-Z]\.\s*){1,3})")
 NUMBERED_REFERENCE_ENTRY_RE = re.compile(
     r"^\s*\d+\.\s+(?:[A-Z][A-Za-z'`-]+,\s+[A-Z]|[A-Z][A-Za-z'`-]+(?:\s+[A-Z]\.){1,3}(?:\s+[A-Z][A-Za-z'`-]+)?)"
 )

@@ -4,19 +4,6 @@ import json
 import re
 
 
-_JSON_QUOTE_TRANSLATION = str.maketrans(
-    {
-        "“": '"',
-        "”": '"',
-        "„": '"',
-        "‟": '"',
-        "‘": '"',
-        "’": '"',
-        "‚": '"',
-        "‛": '"',
-        "：": ":",
-    }
-)
 _JSON_KEY_PREFIX_RE = re.compile(r'^\s*"translations"\s*:', re.DOTALL)
 _TAGGED_ITEM_BLOCK_RE = re.compile(
     r"<<<ITEM\s+item_id=(?P<item_id>[^\s>]+)(?:\s+decision=(?P<decision>[A-Za-z_-]+))?\s*>>>\s*"
@@ -39,12 +26,39 @@ def extract_json_text(content: str) -> str:
         if lines and lines[-1].startswith("```"):
             lines = lines[:-1]
         text = "\n".join(lines).strip()
-    text = _normalize_loose_json_text(text)
+    if not text.startswith("{") and re.match(r'^\s*["“]translations["”]\s*[:：]', text):
+        repaired = _normalize_loose_json_text(text)
+        json.loads(repaired)
+        return repaired
     start = text.find("{")
     end = text.rfind("}")
     if start == -1 or end == -1 or end < start:
+        repaired = _normalize_loose_json_text(text)
+        if repaired.startswith("{") and repaired.endswith("}"):
+            json.loads(repaired)
+            return repaired
         raise ValueError("Model response does not contain a JSON object.")
-    return text[start : end + 1]
+    candidate = text[start : end + 1]
+    try:
+        json.loads(candidate)
+        return candidate
+    except json.JSONDecodeError:
+        escaped = _escape_latex_backslashes(candidate)
+        try:
+            json.loads(escaped)
+            return escaped
+        except json.JSONDecodeError:
+            repaired = _normalize_loose_json_text(candidate)
+            try:
+                json.loads(repaired)
+                return repaired
+            except json.JSONDecodeError:
+                escaped_repaired = _escape_latex_backslashes(repaired)
+                try:
+                    json.loads(escaped_repaired)
+                    return escaped_repaired
+                except json.JSONDecodeError:
+                    return repaired
 
 
 def extract_single_item_translation_text(content: str, item_id: str) -> str:
@@ -121,7 +135,52 @@ def unwrap_translation_shell(text: str, item_id: str = "") -> str:
 
 
 def _normalize_loose_json_text(text: str) -> str:
-    normalized = (text or "").strip().translate(_JSON_QUOTE_TRANSLATION).strip()
+    normalized_chars: list[str] = []
+    in_string = False
+    smart_string = False
+    smart_key = False
+    escaped = False
+    source = (text or "").strip()
+    for index, char in enumerate(source):
+        if in_string:
+            normalized_chars.append(char)
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+                smart_string = False
+            elif smart_string and char in {"”", "’"}:
+                following = source[index + 1 :].lstrip()
+                key_close = smart_key and following.startswith((":", "："))
+                value_close = following.startswith((",", "}", "]"))
+                if key_close or value_close:
+                    normalized_chars[-1] = '"'
+                    in_string = False
+                    smart_string = False
+                    smart_key = False
+            continue
+        if char == '"':
+            normalized_chars.append(char)
+            in_string = True
+            smart_string = False
+            smart_key = False
+        elif char in "“”„‟‘’‚‛":
+            normalized_chars.append('"')
+            in_string = True
+            smart_string = char in "“„‟‘‚‛"
+            previous = source[:index].rstrip()[-1:] or ""
+            smart_key = previous in {"{", ","}
+        elif char == "：":
+            normalized_chars.append(":")
+        else:
+            normalized_chars.append(char)
+    normalized = "".join(normalized_chars).strip()
     if _JSON_KEY_PREFIX_RE.match(normalized):
         normalized = "{" + normalized + "}"
     return normalized
+
+
+def _escape_latex_backslashes(text: str) -> str:
+    return re.sub(r'\\(?!["\\/bfnrtu])', r"\\\\", text or "")

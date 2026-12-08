@@ -13,6 +13,7 @@ REFERENCE_HEADING_SET = {
     "bibliography",
     "works cited",
     "literature cited",
+    "参考文献", "引用文献", "参考书目", "文献目录",
 }
 
 YEAR_RE = re.compile(r"\b(?:18|19|20)\d{2}[a-z]?\b", re.I)
@@ -38,17 +39,15 @@ def _normalize_spaces(text: str) -> str:
 
 def normalize_reference_heading(text: str) -> str:
     lowered = _normalize_spaces(text).lower().replace("&", " and ")
-    lowered = re.sub(r"[^a-z ]+", " ", lowered)
-    return " ".join(lowered.split())
+    lowered = re.sub(r"^\s*[\[(（【]?\s*\d+\s*[.)、:：）】]?\s*", "", lowered)
+    return " ".join(re.sub(r"[^a-z\u3400-\u9fff ]+", " ", lowered).split())
 
 
 def looks_like_reference_heading(text: str) -> bool:
     normalized = normalize_reference_heading(text)
     if not normalized:
         return False
-    if normalized in REFERENCE_HEADING_SET:
-        return True
-    return normalized.startswith("references ") and normalized in REFERENCE_HEADING_SET
+    return normalized in REFERENCE_HEADING_SET
 
 
 def _block_text(block: dict) -> str:
@@ -80,7 +79,7 @@ def resolve_reference_cutoff(data: dict) -> tuple[int | None, int | None]:
                 current = stack.pop(0)
                 current_type = str(current.get("type", "") or "")
                 current_sub_type = str(current.get("sub_type", "") or "")
-                if (current_type == "title") or (current_type == "text" and current_sub_type == "title"):
+                if current_type == "title" or (current_type == "text" and current_sub_type in {"title", "heading"}):
                     if looks_like_reference_heading(_block_text(current)):
                         return page_idx, block_idx
                 stack[0:0] = list(current.get("blocks", []) or [])

@@ -16,6 +16,11 @@ COMMAND_HEAD_RE = re.compile(r"^[A-Za-z][\w.-]{0,31}$")
 ARG_TOKEN_RE = re.compile(r"^<[^<>\n]+>$")
 
 _COMMAND_OPERATORS = {">", "<", "|", "||", "&&", "2>", "1>", ">>", "=", ":"}
+_PROSE_STOPWORDS = {
+    "a", "an", "and", "are", "as", "because", "for", "from", "however", "if", "in", "into",
+    "is", "of", "or", "over", "the", "then", "this", "that", "to", "under", "was", "were",
+    "when", "where", "while", "with",
+}
 
 
 def normalized_source_text(item: dict) -> str:
@@ -130,6 +135,8 @@ def _looks_like_command_line(text: str) -> bool:
         return True
     tokens = normalized.split()
     if not tokens:
+        return False
+    if tokens[0].lower().strip(",.;:") in _PROSE_STOPWORDS:
         return False
     if not _looks_like_command_head(tokens[0]):
         return False

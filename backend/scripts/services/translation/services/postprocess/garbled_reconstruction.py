@@ -28,10 +28,11 @@ DEFAULT_MAX_CANDIDATES = 64
 
 GARBLED_LEGACY_STYLE_RE = re.compile(r"\\(?:bf|rm|it|sf|tt|pmb)\b")
 COMMON_CLEAN_FORMULA_CMD_RE = re.compile(r"\\(?:mathrm|mathbf|mathit|mathsf|mathtt|text|textit|textbf)\b")
-GARBLED_GREEK_RE = re.compile(r"(?:\\alpha|α)")
+GARBLED_GREEK_RE = re.compile(r"(?:\\(?:alpha|beta|gamma|delta|epsilon|theta|lambda|mu|nu|pi|rho|sigma|tau|phi|psi|omega|Delta|Sigma|Omega)\b|[α-ωΑ-Ω])")
 DOUBLE_BRACE_ALPHA_RE = re.compile(r"\{\s*\{\s*(?:\\alpha|α)\s*\}\s*\}")
 ALL_CAP_DUP_RE = re.compile(r"\b([A-Z]{2,})(?=\s+\1\b)")
-LEADING_GLUE_RE = re.compile(r"\b([A-Z])([A-Z][a-z]{3,})\b")
+LEADING_GLUE_RE = re.compile(r"\b([A-Z])\1[bcdfghjklmnpqrstvwxyz][a-z]{1,}\b")
+REPLACEMENT_CHAR_RE = re.compile(r"\ufffd|��")
 
 
 @dataclass(frozen=True)
@@ -79,9 +80,7 @@ def _translated_text(item: dict) -> str:
 def _looks_like_duplicate_glued_text(text: str) -> bool:
     if not text:
         return False
-    if "ASMALL" in text or "ABIG" in text:
-        return True
-    if LEADING_GLUE_RE.search(text):
+    if REPLACEMENT_CHAR_RE.search(text) or LEADING_GLUE_RE.search(text):
         return True
     return bool(ALL_CAP_DUP_RE.search(text))
 
@@ -95,8 +94,6 @@ def _formula_is_garbled(formula_text: str) -> bool:
     greek_count = len(GARBLED_GREEK_RE.findall(text))
     double_alpha_count = len(DOUBLE_BRACE_ALPHA_RE.findall(text))
     if greek_count >= 8:
-        return True
-    if legacy_style_count >= 2:
         return True
     if double_alpha_count >= 2:
         return True

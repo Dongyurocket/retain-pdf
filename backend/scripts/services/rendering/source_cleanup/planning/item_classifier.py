@@ -22,6 +22,7 @@ TEXT_STRIP_ROLE_ALLOWLIST = frozenset(
         "figure_caption",
         "image_caption",
         "table_caption",
+        "code_caption",
         "footnote",
         "table_footnote",
         "image_footnote",

@@ -69,9 +69,9 @@ _TEXT_ROLE_BY_SUBTYPE = {
         translate_reason="provider_caption_whitelist:figure_caption",
     ),
     "caption": PaddleTextRoleRule(layout_role="caption", structure_role="caption"),
-    "image_caption": PaddleTextRoleRule(layout_role="caption", structure_role="caption"),
-    "table_caption": PaddleTextRoleRule(layout_role="caption", structure_role="caption"),
-    "code_caption": PaddleTextRoleRule(structure_role="caption"),
+    "image_caption": PaddleTextRoleRule(layout_role="caption", structure_role="image_caption", translate=True, translate_reason="provider_caption_whitelist:image_caption"),
+    "table_caption": PaddleTextRoleRule(layout_role="caption", structure_role="table_caption", translate=True, translate_reason="provider_caption_whitelist:table_caption"),
+    "code_caption": PaddleTextRoleRule(structure_role="code_caption", translate=True, translate_reason="provider_caption_whitelist:code_caption"),
     "footnote": PaddleTextRoleRule(layout_role="footnote", structure_role="footnote"),
     "image_footnote": PaddleTextRoleRule(
         layout_role="footnote",

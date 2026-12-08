@@ -19,6 +19,8 @@ from services.document_schema.provider_adapters.paddle.page_reader import build_
 from services.document_schema.provider_adapters.paddle.adapter import build_paddle_document
 from services.document_schema.provider_adapters.paddle.relations import classify_page_blocks
 from services.translation.core.ocr.json_extractor import extract_text_items
+from services.rendering.source_cleanup.planning.item_classifier import TEXT_STRIP_ROLE_ALLOWLIST
+from services.rendering.source_cleanup.planning.item_classifier import item_allows_forced_text_strip
 from foundation.shared.job_dirs import ensure_job_dirs
 from foundation.shared.job_dirs import resolve_job_dirs
 
@@ -131,7 +133,7 @@ def test_paddle_does_not_treat_body_bullets_as_metadata() -> None:
 
     assert classified[0][:2] == ("text", "body")
     assert classified[1][:2] == ("text", "body")
-    assert classified[2][:2] == ("text", "metadata")
+    assert classified[2][:2] == ("text", "body")
 
 
 def test_paddle_limits_metadata_bullet_by_word_count() -> None:
@@ -184,20 +186,85 @@ def test_paddle_metadata_cues_must_appear_at_start() -> None:
 
     assert classified[0][:2] == ("text", "body")
     assert classified[1][:2] == ("text", "body")
-    assert classified[2][:2] == ("text", "metadata")
-    assert classified[3][:2] == ("text", "metadata")
+    assert classified[2][:2] == ("text", "body")
+    assert classified[3][:2] == ("text", "body")
 
 
 def test_paddle_figure_title_maps_to_figure_caption() -> None:
     classified = classify_page_blocks(
         [
             {"block_label": "figure_title", "block_content": "Figure 3: Overall pipeline."},
-            {"block_label": "figure_title", "block_content": "Table note: Results improve after reranking."},
+            {"block_label": "figure_title", "block_content": "Table 2: Results improve after reranking."},
         ]
     )
 
     assert classified[0] == ("text", "figure_caption", ["caption", "figure_caption"], {"caption_target": "figure"})
-    assert classified[1] == ("text", "figure_caption", ["caption", "figure_caption"], {"caption_target": "figure"})
+    assert classified[1] == ("text", "table_caption", ["caption", "table_caption"], {"caption_target": "table"})
+
+
+def test_paddle_metadata_word_limits_and_trailing_front_matter_boundary() -> None:
+    long_methods = "This methods paragraph describes the screening procedure and was funded by a research grant. " + "The method was validated repeatedly. " * 20
+    classified = classify_page_blocks([
+        {"block_label": "doc_title", "block_content": "Title"},
+        {"block_label": "text", "block_content": "Christoph Bannwarth and Sebastian Ehlert"},
+        {"block_label": "abstract", "block_content": "Abstract text describing the work."},
+        {"block_label": "text", "block_content": long_methods},
+        {"block_label": "doc_title", "block_content": "A later title-like block"},
+    ])
+    assert classified[1][:2] == ("text", "metadata")
+    assert classified[3][:2] == ("text", "body")
+    assert classified[4][:2] == ("text", "title")
+    too_long_leading_cue = "Open Access " + "research disclosure wording " * 30
+    assert classify_page_blocks([{"block_label": "text", "block_content": too_long_leading_cue}])[0][:2] == ("text", "body")
+    short_opening = classify_page_blocks([
+        {"block_label": "doc_title", "block_content": "Title"},
+        {"block_label": "text", "block_content": "Jane Smith, Department of Mechanical Engineering"},
+        {"block_label": "abstract", "block_content": "Abstract contents here."},
+        {"block_label": "text", "block_content": "This ten word opening paragraph now begins the body of the paper."},
+        {"block_label": "doc_title", "block_content": "A second title-like block"},
+    ])
+    assert short_opening[1][1] == "metadata"
+    assert short_opening[3][1] == "body"
+    assert short_opening[4][1] == "title"
+
+
+def test_vision_footnote_uses_anchor_and_whole_word_table() -> None:
+    classified = classify_page_blocks([
+        {"block_label": "image", "block_content": "image"},
+        {"block_label": "vision_footnote", "block_content": "A stable and suitable result."},
+    ])
+    assert classified[1][1] == "image_footnote"
+    assert classify_page_blocks([
+        {"block_label": "table", "block_content": "table"},
+        {"block_label": "vision_footnote", "block_content": "A stable table result."},
+    ])[1][1] == "table_footnote"
+    assert classify_page_blocks([
+        {"block_label": "vision_footnote", "block_content": "<b>Fig.</b> 2 shows the result."},
+    ])[0][1] == "image_footnote"
+    assert classify_page_blocks([
+        {"block_label": "vision_footnote", "block_content": "<b>Table</b> 2 lists the result."},
+    ])[0][1] == "table_footnote"
+    assert classify_page_blocks([
+        {"block_label": "figure_title", "block_content": "Figure 3: Comparison"},
+        {"block_label": "table", "block_content": "table"},
+        {"block_label": "figure_title", "block_content": "Figure 4: Comparison"},
+    ])[2][1] == "figure_caption"
+
+
+def test_paddle_table_caption_enters_translation_and_render_cleanup() -> None:
+    payload = {
+        "layoutParsingResults": [{"prunedResult": {"parsing_res_list": [
+            {"block_label": "table", "block_content": "<table><tr><td>x</td></tr></table>"},
+            {"block_label": "figure_title", "block_content": "Table 2: Measured values"},
+        ]}, "markdown": {"text": "", "images": {}}}],
+        "dataInfo": {"pages": [{"width": 1200, "height": 1600}], "type": "paddle"},
+    }
+    document = build_paddle_document(payload, document_id="caption-flow", source_json_path=PADDLE_FIXTURE_JSON, provider_version="PaddleOCR-VL")
+    caption = document["pages"][0]["blocks"][1]
+    assert caption["sub_type"] == "table_caption" and caption["policy"]["translate"] is True
+    assert [item.text for item in extract_text_items(document, 0)] == ["Table 2: Measured values"]
+    assert "table_caption" in TEXT_STRIP_ROLE_ALLOWLIST
+    assert item_allows_forced_text_strip({"item_id": "p1-b2", "block_kind": "text", "block_type": "text", "layout_role": "table_caption"})
 
 
 def test_paddle_figure_title_is_translatable() -> None:
@@ -282,8 +349,8 @@ def test_paddle_classifies_ancillary_tail_headings_as_metadata() -> None:
         ]
     )
 
-    assert classified[0][:2] == ("text", "metadata")
-    assert classified[1][:2] == ("text", "metadata")
+    assert classified[0][:2] == ("text", "heading")
+    assert classified[1][:2] == ("text", "heading")
     assert classified[2][:2] == ("text", "metadata")
     assert classified[3][:2] == ("text", "heading")
 

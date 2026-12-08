@@ -20,6 +20,8 @@ from services.translation.core.text_rules import looks_like_code_literal_text_va
 from services.translation.core.text_rules import looks_like_reference_entry_text
 from services.translation.core.text_rules import looks_like_url_fragment
 
+URL_OR_EMAIL_RE = re.compile(r"(?:https?://\S+|ftp://\S+|www\.\S+|[\w.+-]+@[\w.-]+\.[A-Za-z]{2,})", re.I)
+
 
 def normalize_inline_whitespace(text: str) -> str:
     return re.sub(r"\s+", " ", text or "").strip()
@@ -49,7 +51,8 @@ def looks_like_english_prose(text: str) -> bool:
         return False
     if looks_like_code_literal_text_value(cleaned):
         return False
-    if "@" in cleaned or "http://" in cleaned or "https://" in cleaned or looks_like_url_fragment(cleaned):
+    cleaned = URL_OR_EMAIL_RE.sub(" ", cleaned)
+    if looks_like_url_fragment(cleaned):
         return False
     words = EN_WORD_RE.findall(cleaned)
     if len(words) < 8:

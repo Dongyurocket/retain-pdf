@@ -33,13 +33,13 @@ FORTRAN_FLOAT_RE = re.compile(r"\b\d+(?:\.\d+)?D[+-]?\d+\b", re.I)
 INDEXED_SYMBOL_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\([A-Za-z0-9_,]+\)")
 ALL_CAPS_CODE_TOKEN_RE = re.compile(r"^[A-Z][A-Z0-9_.-]{3,}$")
 MIXED_ALNUM_TOKEN_RE = re.compile(r"(?=.*[A-Za-z])(?=.*\d)")
-CODE_OPERATOR_CHARS = set("(){}[]=*<>+/,;:")
+CODE_OPERATOR_CHARS = set("(){}[]=*<>+/")
 
 YEAR_RE = re.compile(r"\b(?:18|19|20)\d{2}[a-z]?\b", re.I)
 DOI_RE = re.compile(r"\bdoi\b|10\.\d{4,9}/|https?://", re.I)
 JOURNAL_RE = re.compile(
     r"\b(?:j\.|journal|chem|phys|soc|rev\.?|lett\.?|commun\.?|proc\.?|science|nature|"
-    r"acs|springer|elsevier|wiley|vol\.?|volume|pages?|pp\.?|issue|no\.?)\b",
+    r"acs|springer|elsevier|wiley|vol\.?|volume|pages?|pp\.?|issue|no\.\s*\d+)\b",
     re.I,
 )
 PAGE_RANGE_RE = re.compile(r"\b\d{1,4}\s*[-–]\s*\d{1,5}\b")
@@ -196,7 +196,7 @@ def looks_like_code_literal_text_value(text: str) -> bool:
             return True
         if uppercase_ratio >= 0.55 and not prose_cues:
             return True
-        if operator_char_count >= max(6, len(normalized) // 18):
+        if operator_char_count >= max(6, len(normalized) // 18) and not prose_cues:
             return True
     return False
 
@@ -220,7 +220,7 @@ def looks_like_reference_entry_text(text: str) -> bool:
         return True
     if year and journal and comma_count >= 1:
         return True
-    if year and page_range and comma_count >= 1:
+    if year and page_range and comma_count >= 1 and (journal or doi or indexed or author_start):
         return True
     return False
 

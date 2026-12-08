@@ -1,30 +1,41 @@
 from __future__ import annotations
 
 import re
+import html
 
 from services.document_schema.provider_adapters.common import classify_with_previous_anchor
 from services.document_schema.provider_adapters.paddle.block_labels import map_block_kind
 
 
 _PADDLE_METADATA_TEXT_RE = re.compile(
-    r"(?:^keywords?\s*:|^doi:|^cite this article as:|submit your manuscript here|open access|copyright|"
+    r"(?:^doi:|^cite this article as:|submit your manuscript here|open access|copyright|"
     r"authors declare|competing interests?|competing financial interest|funded by|received:|accepted:|published:|"
     r"supporting information is available free of charge|e-mail:|orcid)",
     re.I,
 )
 _PADDLE_METADATA_BULLET_RE = re.compile(
-    r"^[•▪◦]\s*(?:keywords?\s*:|doi:|cite this article as:|submit your manuscript here|open access|copyright|"
+    r"^[•▪◦]\s*(?:doi:|cite this article as:|submit your manuscript here|open access|copyright|"
     r"authors declare|competing interests?|competing financial interest|funded by|received:|accepted:|published:|"
     r"supporting information is available free of charge|e-mail:|orcid)",
     re.I,
 )
 _ASCII_WORD_RE = re.compile(r"[A-Za-z0-9]+(?:[-'][A-Za-z0-9]+)?")
 _ANCILLARY_TAIL_HEADINGS = {
-    "competing interests",
-    "authors' contributions",
-    "acknowledgments",
-    "references",
+    "references", "reference", "bibliography", "works cited", "literature cited",
 }
+_REFERENCE_CAPTION_PREFIX_RE = re.compile(r"^(?:table\s+(?:\d+|[ivxlcdm]+)\b|таблица\s*\d+\b|表\s*\d+)", re.I)
+_TABLE_WORD_RE = re.compile(r"\btables?\b", re.I)
+_TABLE_PREFIX_RE = re.compile(r"^(?:table|tab\.)(?![a-z])", re.I)
+_FIGURE_PREFIX_RE = re.compile(r"^(?:figure|fig\.)(?![a-z])", re.I)
+_FIGURE_CAPTION_PREFIX_RE = re.compile(r"^(?:fig(?:ure)?\.?\s*(?:\d+|[ivxlcdm]+)\b|图\s*\d+|рис\.?\s*\d+)", re.I)
+_TAG_RE = re.compile(r"<[^>]*>")
+_FIGURE_WORD_RE = re.compile(r"\b(?:figures?|fig\.)(?![a-z])", re.I)
+_LEADING_METADATA_RE = re.compile(
+    r"^(?:doi:|cite this article as:|submit your manuscript here|open access|copyright|"
+    r"authors declare|competing interests?|competing financial interest|funded by|received:|accepted:|published:|"
+    r"supporting information is available free of charge|e-mail:|orcid)",
+    re.I,
+)
 
 
 def classify_page_blocks(parsing_res_list: list[dict]) -> list[tuple[str, str, list[str], dict]]:
@@ -81,7 +92,12 @@ def resolve_figure_title(
     text: str,
     previous_anchor: tuple[str, int] | None,
 ) -> tuple[str, str, list[str], dict]:
-    del text, previous_anchor
+    if _REFERENCE_CAPTION_PREFIX_RE.match(text.strip()):
+        return "text", "table_caption", ["caption", "table_caption"], {"caption_target": "table"}
+    if _FIGURE_CAPTION_PREFIX_RE.match(text.strip()):
+        return "text", "figure_caption", ["caption", "figure_caption"], {"caption_target": "figure"}
+    if previous_anchor and previous_anchor[0] in {"table", "table_html"}:
+        return "text", "table_caption", ["caption", "table_caption"], {"caption_target": "table"}
     return "text", "figure_caption", ["caption", "figure_caption"], {"caption_target": "figure"}
 
 
@@ -90,10 +106,11 @@ def resolve_vision_footnote(
     text: str,
     previous_anchor: tuple[str, int] | None,
 ) -> tuple[str, str, list[str], dict]:
-    lowered = text.lower()
-    if lowered.startswith("表注") or "table" in lowered:
+    cleaned = html.unescape(_TAG_RE.sub("", text)).strip()
+    lowered = cleaned.lower()
+    if lowered.startswith("表注") or _TABLE_PREFIX_RE.match(lowered):
         return "text", "table_footnote", ["footnote", "table_footnote"], {"footnote_target": "table"}
-    if lowered.startswith("图注") or "figure" in lowered:
+    if lowered.startswith("图注") or _FIGURE_PREFIX_RE.match(lowered):
         return "text", "image_footnote", ["footnote", "image_footnote"], {"footnote_target": "image"}
     if previous_anchor:
         target = previous_anchor[0]
@@ -101,34 +118,38 @@ def resolve_vision_footnote(
             return "text", "table_footnote", ["footnote", "table_footnote"], {"footnote_target": "table"}
         if target in {"image_body", "image"}:
             return "text", "image_footnote", ["footnote", "image_footnote"], {"footnote_target": "image"}
+    if previous_anchor is None:
+        if _TABLE_WORD_RE.search(lowered):
+            return "text", "table_footnote", ["footnote", "table_footnote"], {"footnote_target": "table"}
+        if _FIGURE_WORD_RE.search(lowered):
+            return "text", "image_footnote", ["footnote", "image_footnote"], {"footnote_target": "image"}
     return "text", "footnote", ["footnote"], {"footnote_target": "unknown"}
 
 
 def _body_flow_start_order(parsing_res_list: list[dict]) -> int:
     has_front_matter = False
-    front_matter_end_order = -1
+    seen_abstract = False
     for order, block in enumerate(parsing_res_list or []):
         label = str((block.get("block_label", "") or "")).strip().lower()
         text = " ".join(str(block.get("block_content", "") or "").split()).strip().lower()
-        if label in {"doc_title", "abstract"}:
+        if label in {"doc_title", "abstract"} or (label == "paragraph_title" and text == "abstract"):
             has_front_matter = True
-            front_matter_end_order = order
+            seen_abstract = seen_abstract or label == "abstract" or text == "abstract"
             continue
-        if label == "paragraph_title" and text == "abstract":
-            has_front_matter = True
-            front_matter_end_order = order
+        if not has_front_matter:
             continue
-    if not has_front_matter:
-        return -1
-
-    for order, block in enumerate(parsing_res_list or []):
-        if order <= front_matter_end_order:
+        if label in {"", "header", "footer", "number"} or not text:
             continue
-        label = str((block.get("block_label", "") or "")).strip().lower()
-        text = " ".join(str(block.get("block_content", "") or "").split()).strip().lower()
+        if _looks_like_metadata_text(text):
+            continue
         if label == "paragraph_title" and text and text != "abstract" and not _looks_like_ancillary_tail_heading(text):
             return order
-        if label in {"text", "abstract"} and text and not _looks_like_metadata_text(text):
+        if label == "text" and text:
+            if not seen_abstract and _ascii_word_count(text) <= 40:
+                continue
+            return order
+        # Once body content begins, later title-like labels cannot extend front matter.
+        if label not in {"doc_title", "abstract", "paragraph_title"}:
             return order
     return -1
 
@@ -139,7 +160,10 @@ def _looks_like_metadata_text(text: str) -> bool:
         return False
     if _is_short_metadata_bullet(compact):
         return True
-    return bool(_PADDLE_METADATA_TEXT_RE.search(compact))
+    count = _ascii_word_count(compact)
+    if _LEADING_METADATA_RE.match(compact):
+        return count <= 80
+    return count <= 40 and bool(_PADDLE_METADATA_TEXT_RE.search(compact))
 
 
 def _looks_like_ancillary_tail_heading(text: str) -> bool:
