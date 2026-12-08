@@ -3,12 +3,14 @@ use std::io;
 #[cfg(windows)]
 use std::process::Command as StdCommand;
 use std::process::Stdio;
+#[cfg(unix)]
 use std::time::Instant;
 
 #[cfg(windows)]
 use anyhow::anyhow;
 use anyhow::{Context, Result};
 use tokio::process::{Child, Command};
+#[cfg(unix)]
 use tokio::time::{sleep, Duration};
 
 use crate::config::WorkerProcessRuntimeConfig;
@@ -131,9 +133,103 @@ pub(crate) fn worker_process_exists(pid: u32) -> bool {
     io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub(crate) fn worker_process_exists(pid: u32) -> bool {
+    windows_process::process_status(pid)
+        .map(|(alive, _)| alive)
+        .unwrap_or(false)
+}
+
+#[cfg(not(any(unix, windows)))]
 pub(crate) fn worker_process_exists(_pid: u32) -> bool {
     false
+}
+
+#[cfg(windows)]
+mod windows_process {
+    use std::ffi::c_void;
+
+    type Handle = *mut c_void;
+    #[repr(C)]
+    #[derive(Default)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
+        fn GetExitCodeProcess(process: Handle, exit_code: *mut u32) -> i32;
+        fn GetProcessTimes(
+            process: Handle,
+            creation: *mut FileTime,
+            exit: *mut FileTime,
+            kernel: *mut FileTime,
+            user: *mut FileTime,
+        ) -> i32;
+        fn CloseHandle(object: Handle) -> i32;
+        fn GetLastError() -> u32;
+    }
+
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const STILL_ACTIVE: u32 = 259;
+    const ERROR_ACCESS_DENIED: u32 = 5;
+
+    pub(super) fn process_status(pid: u32) -> Option<(bool, Option<u64>)> {
+        if pid == 0 {
+            return Some((false, None));
+        }
+        // SAFETY: OpenProcess receives a PID and a documented access mask.
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle.is_null() {
+            // SAFETY: GetLastError reads the error from the immediately preceding failed call.
+            return (unsafe { GetLastError() } == ERROR_ACCESS_DENIED).then_some((true, None));
+        }
+        let mut code = 0;
+        let mut creation = FileTime::default();
+        let mut exit = FileTime::default();
+        let mut kernel = FileTime::default();
+        let mut user = FileTime::default();
+        // SAFETY: the opened handle is valid and all output pointers refer to initialized storage.
+        let code_ok = unsafe { GetExitCodeProcess(handle, &mut code) } != 0;
+        // SAFETY: same valid handle and writable FILETIME outputs.
+        let times_ok =
+            unsafe { GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user) }
+                != 0;
+        // SAFETY: handle was returned by OpenProcess and is closed exactly once.
+        unsafe {
+            CloseHandle(handle);
+        }
+        let start = times_ok.then_some((u64::from(creation.high) << 32) | u64::from(creation.low));
+        Some((
+            !code_ok || code == STILL_ACTIVE,
+            start.filter(|ticks| *ticks != 0),
+        ))
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::worker_process_exists;
+
+    #[test]
+    fn current_process_is_alive_and_has_start_time() {
+        let (alive, started) = super::windows_process::process_status(std::process::id()).unwrap();
+        assert!(alive);
+        assert!(started.is_some());
+    }
+
+    #[test]
+    fn exited_child_process_is_dead() {
+        let mut child = std::process::Command::new("cmd")
+            .args(["/C", "exit 0"])
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        assert!(!worker_process_exists(pid));
+    }
 }
 
 pub async fn terminate_job_process_tree(
@@ -143,6 +239,7 @@ pub async fn terminate_job_process_tree(
 ) -> Result<()> {
     #[cfg(windows)]
     {
+        let _ = (grace_secs, poll_interval_ms);
         terminate_job_process_tree_windows(pid)
     }
 
@@ -174,6 +271,7 @@ pub(crate) fn terminate_job_process_tree_blocking(
 ) -> Result<()> {
     #[cfg(windows)]
     {
+        let _ = (grace_secs, poll_interval_ms);
         terminate_job_process_tree_windows(pid)
     }
 

@@ -8,6 +8,7 @@ It does not parse or normalize `layout.json` itself.
 
 import os
 import shutil
+import stat
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -103,6 +104,13 @@ def ensure_zip_within_limits(zf: zipfile.ZipFile, *, zip_path: Path) -> None:
     max_entries = _bundle_max_entries()
     max_uncompressed_bytes = _bundle_max_uncompressed_bytes()
     infos = zf.infolist()
+    for info in infos:
+        name = info.filename.replace("\\", "/")
+        drive_path = len(name) >= 2 and name[1] == ":"
+        if name.startswith("/") or drive_path or any(part == ".." for part in name.split("/")):
+            raise RuntimeError(f"MinerU bundle rejected unsafe path {info.filename!r} (zip={zip_path})")
+        if stat.S_ISLNK(info.external_attr >> 16):
+            raise RuntimeError(f"MinerU bundle rejected symlink entry {info.filename!r} (zip={zip_path})")
     if len(infos) > max_entries:
         raise RuntimeError(
             f"MinerU bundle rejected: {len(infos)} entries exceeds limit of {max_entries} "

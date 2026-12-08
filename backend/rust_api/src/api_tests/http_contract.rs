@@ -92,3 +92,29 @@ async fn invalid_job_payload_uses_json_bad_request_envelope() {
         .contains("invalid job payload"));
     assert!(body.get("data").is_none());
 }
+
+#[tokio::test]
+async fn client_server_only_ocr_options_return_http_400() {
+    for key in ["command", "raw_provider"] {
+        let response = build_app(test_state(&format!("http-ocr-server-option-{key}")))
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/jobs")
+                    .header("X-API-Key", "test-key")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"workflow":"book","ocr":{"options":{key:"untrusted"}}}).to_string(),
+                    ))
+                    .expect("create job request"),
+            )
+            .await
+            .expect("create job response");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = read_json(response).await;
+        assert!(body["message"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("ocr.options.{key}")));
+    }
+}

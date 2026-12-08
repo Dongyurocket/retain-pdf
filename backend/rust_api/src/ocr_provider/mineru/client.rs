@@ -241,7 +241,15 @@ impl MineruClient {
             ZipArchive::new(file).with_context(|| format!("invalid zip {}", zip_path.display()))?;
         for idx in 0..archive.len() {
             let mut entry = archive.by_index(idx)?;
-            let out_path = dest_dir.join(entry.name());
+            let name = entry.name();
+            validate_bundle_entry_name(name)?;
+            if entry
+                .unix_mode()
+                .is_some_and(|mode| mode & 0o170000 == 0o120000)
+            {
+                bail!("MinerU bundle symlink entries are not allowed: {name}");
+            }
+            let out_path = dest_dir.join(name);
             if entry.is_dir() {
                 fs::create_dir_all(&out_path)?;
                 continue;
@@ -325,6 +333,57 @@ impl MineruClient {
 
     fn auth_header(&self) -> String {
         format!("Bearer {}", self.token.trim())
+    }
+}
+
+fn validate_bundle_entry_name(name: &str) -> Result<()> {
+    let normalized = name.replace('\\', "/");
+    if normalized.starts_with('/')
+        || normalized.starts_with("//")
+        || normalized.as_bytes().get(1) == Some(&b':')
+        || normalized.split('/').any(|part| part == "..")
+    {
+        bail!("MinerU bundle path escapes extraction directory: {name}");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod bundle_path_tests {
+    use super::{validate_bundle_entry_name, MineruClient};
+    use std::fs;
+    use zip::write::FileOptions;
+
+    #[test]
+    fn rejects_unsafe_bundle_paths_and_accepts_relative_paths() {
+        for name in [
+            "../escape",
+            "a/../../escape",
+            "/etc/passwd",
+            "C:\\escape",
+            "\\\\server\\share\\x",
+        ] {
+            assert!(validate_bundle_entry_name(name).is_err(), "{name}");
+        }
+        assert!(validate_bundle_entry_name("pages/1/layout.json").is_ok());
+    }
+
+    #[test]
+    fn unpack_zip_rejects_symlink_entries() {
+        let root =
+            std::env::temp_dir().join(format!("retainpdf-mineru-symlink-{}", fastrand::u64(..)));
+        fs::create_dir_all(&root).unwrap();
+        let archive_path = root.join("bundle.zip");
+        let mut archive = zip::ZipWriter::new(fs::File::create(&archive_path).unwrap());
+        archive
+            .add_symlink("link", "../../outside", FileOptions::default())
+            .unwrap();
+        archive.finish().unwrap();
+        let client = MineruClient::new("", "");
+        assert!(client
+            .unpack_zip(&archive_path, &root.join("unpacked"))
+            .is_err());
+        let _ = fs::remove_dir_all(root);
     }
 }
 

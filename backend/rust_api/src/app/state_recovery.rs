@@ -32,8 +32,7 @@ enum StaleReason {
 
 pub(super) fn reconcile_stale_running_jobs(config: &AppConfig, db: &Db) -> Result<usize> {
     let running_jobs = db.list_job_process_records_with_status(&JobStatusKind::Running)?;
-    let mut reconciled = 0usize;
-    for job_record in running_jobs {
+    let (reconciled, failed) = reconcile_each(running_jobs, |job_record| {
         let reason = match job_record.pid {
             Some(pid) if worker_process_exists(pid) => StaleReason::Orphaned(pid),
             Some(pid) => StaleReason::Dead(pid),
@@ -121,14 +120,56 @@ pub(super) fn reconcile_stale_running_jobs(config: &AppConfig, db: &Db) -> Resul
                 db.recover_stale_running_job(&job_record.job_id, &detail, &timestamp)?;
             }
         }
-        reconciled += 1;
         warn!(
             "recovered stale running job during startup: {}",
             job_record.job_id
         );
-    }
+        Ok(())
+    });
     if reconciled > 0 {
         warn!("startup reconciliation recovered {reconciled} stale running job(s)");
     }
+    if failed > 0 {
+        warn!("startup reconciliation failed for {failed} stale running job(s)");
+    }
     Ok(reconciled)
+}
+
+fn reconcile_each<T>(
+    records: impl IntoIterator<Item = T>,
+    mut reconcile: impl FnMut(&T) -> Result<()>,
+) -> (usize, usize)
+where
+    T: std::fmt::Debug,
+{
+    let (mut succeeded, mut failed) = (0, 0);
+    for record in records {
+        match reconcile(&record) {
+            Ok(()) => succeeded += 1,
+            Err(error) => {
+                failed += 1;
+                warn!(record = ?record, error = %error, "startup failed to reconcile stale job, continuing with remaining jobs");
+            }
+        }
+    }
+    (succeeded, failed)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn per_job_reconciliation_errors_do_not_stop_later_jobs() {
+        let jobs = ["broken", "healthy"];
+        let mut attempted = Vec::new();
+        let (recovered, failed) = super::reconcile_each(jobs, |job| {
+            attempted.push(*job);
+            if *job == "broken" {
+                Err(anyhow::anyhow!("bad record"))
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(attempted, ["broken", "healthy"]);
+        assert_eq!((recovered, failed), (1, 1));
+    }
 }

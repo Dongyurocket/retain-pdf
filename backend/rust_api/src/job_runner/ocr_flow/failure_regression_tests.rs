@@ -346,3 +346,25 @@ async fn setup_failure_preserves_requested_cancellation() {
     assert!(saved.finished_at.is_some());
     assert_deletable(&deps);
 }
+
+#[tokio::test]
+async fn canceled_parent_prevents_ocr_child_from_starting_and_records_canceled() {
+    let deps = test_deps("parent-canceled-before-submit");
+    let mut child = child_and_parent(&deps);
+    child.request_payload.ocr.provider = "mineru".into();
+    child.request_payload.source.source_url = "https://example.invalid/input.pdf".into();
+    let mut parent = deps.db.get_job("book").unwrap();
+    parent.status = JobStatusKind::Canceled;
+    deps.db.save_job(&parent).unwrap();
+
+    let finished = execute_ocr_job(deps.clone(), child, None, Some("book".into()))
+        .await
+        .unwrap();
+
+    assert_eq!(finished.status, JobStatusKind::Canceled);
+    assert_eq!(
+        deps.db.get_job("book-ocr").unwrap().status,
+        JobStatusKind::Canceled
+    );
+    assert!(finished.error.is_none());
+}

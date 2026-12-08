@@ -75,6 +75,25 @@ pub fn is_configured_command_provider(provider: &str) -> bool {
         .unwrap_or(false)
 }
 
+pub fn server_owned_ocr_option_keys(provider: &str) -> Vec<String> {
+    let mut keys = vec!["command".to_string(), "raw_provider".to_string()];
+    if let Some(options) = ocr_provider_definitions()
+        .get(&provider.trim().to_ascii_lowercase())
+        .and_then(|definition| definition.get("options"))
+        .and_then(Value::as_object)
+    {
+        keys.extend(options.iter().filter_map(|(key, spec)| {
+            spec.get("env")
+                .and_then(Value::as_str)
+                .filter(|env| !env.trim().is_empty())
+                .map(|_| key.clone())
+        }));
+    }
+    keys.sort();
+    keys.dedup();
+    keys
+}
+
 pub fn configured_provider_credential_env(provider: &str) -> Option<String> {
     ocr_provider_definition(provider).and_then(|definition| {
         definition

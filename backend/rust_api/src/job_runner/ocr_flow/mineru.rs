@@ -7,6 +7,7 @@ use crate::ocr_provider::mineru::{parse_extra_formats, MineruClient};
 
 use super::mineru_polling::{poll_remote_task_until_ready, poll_uploaded_batch_until_ready};
 use super::mineru_retry::acquire_upload_target_with_retry;
+use super::polling::should_stop_polling;
 use super::save_ocr_job;
 use super::status::record_provider_trace;
 
@@ -81,6 +82,9 @@ pub(super) async fn run_remote_ocr_transport_mineru(
     provider_result_json_path: &Path,
     parent_job_id: Option<&str>,
 ) -> Result<()> {
+    if should_stop_polling(deps, &job.job_id, parent_job_id).await {
+        return Err(anyhow!("OCR child canceled before MinerU task submission"));
+    }
     let created = client
         .create_extract_task(
             &job.request_payload.source.source_url,

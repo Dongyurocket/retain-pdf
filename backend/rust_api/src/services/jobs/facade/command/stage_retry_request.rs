@@ -25,6 +25,11 @@ pub(super) fn build_retry_request(
         render: source_job.request_payload.render.clone(),
         runtime: source_job.request_payload.runtime.clone(),
     };
+    let server_owned = crate::ocr_provider::server_owned_ocr_option_keys(&request.ocr.provider);
+    request
+        .ocr
+        .options
+        .retain(|key, _| !server_owned.contains(key));
     match stage {
         RetryStageKind::Ocr => {
             request.source.upload_id = source_job.request_payload.source.upload_id.clone();

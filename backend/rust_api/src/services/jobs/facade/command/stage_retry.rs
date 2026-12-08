@@ -8,7 +8,9 @@ use crate::services::jobs::stage_plan::stage_plan;
 use super::super::super::creation::create_translation_job;
 use super::super::super::query::load_job_or_404;
 use super::super::JobsFacade;
-use super::rerun::prepare_in_place_render_job;
+use super::rerun::{
+    lock_in_place_rerun, prepare_in_place_render_job, rollback_previous_output_pdf,
+};
 use super::stage_retry_overrides::{apply_retry_overrides, apply_retry_overrides_to_resolved_spec};
 use super::stage_retry_request::build_retry_request;
 use super::stage_retry_view::{build_retry_stage_submission_view, build_stage_actions_view};
@@ -29,10 +31,10 @@ impl<'a> JobsFacade<'a> {
     fn link_retry_to_source_document(&self, source_job_id: &str, new_job_id: &str) {
         match self.command.db.get_document_by_job_id(source_job_id) {
             Ok(Some(doc)) => {
-                if let Err(error) = self
-                    .command
-                    .db
-                    .set_document_active_job(&doc.document_id, new_job_id, None)
+                if let Err(error) =
+                    self.command
+                        .db
+                        .set_document_active_job(&doc.document_id, new_job_id, None)
                 {
                     tracing::warn!(
                         "library: set active job for {} at retry failed: {error}",
@@ -55,6 +57,7 @@ impl<'a> JobsFacade<'a> {
         source_job_id: &str,
         request: RetryStageRequest,
     ) -> Result<RetryStageSubmissionView, AppError> {
+        let _rerun_guard = lock_in_place_rerun()?;
         if !request.mode.trim().is_empty() && request.mode.trim() != "from_stage" {
             return Err(AppError::bad_request(format!(
                 "unsupported retry mode: {}",
@@ -71,11 +74,22 @@ impl<'a> JobsFacade<'a> {
         let request_input = if request.create_new_job {
             build_retry_request(&source_job, &request.stage, request.force_full_reprocess)?
         } else if matches!(request.stage, RetryStageKind::Render) {
-            let mut job = prepare_in_place_render_job(source_job)?;
-            apply_retry_overrides_to_resolved_spec(&mut job.request_payload, &request.overrides)?;
+            let mut job = prepare_in_place_render_job(source_job, self.command.control.data_root)?;
+            if let Err(error) =
+                apply_retry_overrides_to_resolved_spec(&mut job.request_payload, &request.overrides)
+            {
+                rollback_previous_output_pdf(&job, self.command.control.data_root);
+                return Err(error);
+            }
             job.request_payload.runtime.job_id = job.job_id.clone();
             job.sync_runtime_state();
-            let job = start_job_execution(&self.command.submit.launcher, job)?;
+            let job = match start_job_execution(&self.command.submit.launcher, job.clone()) {
+                Ok(job) => job,
+                Err(error) => {
+                    rollback_previous_output_pdf(&job, self.command.control.data_root);
+                    return Err(error);
+                }
+            };
             self.link_retry_to_source_document(source_job_id, &job.job_id);
             return Ok(build_retry_stage_submission_view(
                 base_url,
@@ -96,10 +110,10 @@ impl<'a> JobsFacade<'a> {
         apply_retry_overrides(&mut request_input, &request.overrides)?;
         if request.force_full_reprocess {
             request_input.ocr.no_cache = true;
-            request_input.translation.options.insert(
-                "bypass_cache".to_string(),
-                serde_json::Value::Bool(true),
-            );
+            request_input
+                .translation
+                .options
+                .insert("bypass_cache".to_string(), serde_json::Value::Bool(true));
         }
         let workflow = request_input.workflow.clone();
         let job = create_translation_job(&self.command.submit, &request_input)?;

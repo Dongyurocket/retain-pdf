@@ -34,6 +34,9 @@ pub(super) async fn run_local_ocr_transport_paddle(
     job.request_payload.ocr.paddle_model = model_name.clone();
     let (submit_path, cache_bust_guard) = prepare_paddle_submit_path(job, upload_path)
         .map_err(|err| attach_paddle_runtime_error(job, err, "prepare"))?;
+    if should_stop_polling(deps, &job.job_id, parent_job_id).await {
+        return Ok(());
+    }
     let created = client
         .submit_local_file(
             &submit_path,
@@ -79,6 +82,9 @@ pub(super) async fn run_remote_ocr_transport_paddle(
             .map_err(|err| attach_paddle_runtime_error(job, err, "download"))?;
         let (submit_path, cache_bust_guard) = prepare_paddle_submit_path(job, &source_pdf)
             .map_err(|err| attach_paddle_runtime_error(job, err, "prepare"))?;
+        if should_stop_polling(deps, &job.job_id, parent_job_id).await {
+            return Ok(());
+        }
         let result = client
             .submit_local_file(&submit_path, &model_name, &optional_payload)
             .await
@@ -88,6 +94,9 @@ pub(super) async fn run_remote_ocr_transport_paddle(
         }
         result?
     } else {
+        if should_stop_polling(deps, &job.job_id, parent_job_id).await {
+            return Ok(());
+        }
         client
             .submit_remote_url(
                 &job.request_payload.source.source_url,
@@ -133,7 +142,7 @@ async fn run_paddle_poll_loop(
 
     let started = std::time::Instant::now();
     loop {
-        if should_stop_polling(&deps.canceled_jobs, &job.job_id).await {
+        if should_stop_polling(deps, &job.job_id, parent_job_id).await {
             return Ok(());
         }
         let task = client

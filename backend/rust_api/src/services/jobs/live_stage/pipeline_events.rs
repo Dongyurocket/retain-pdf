@@ -58,6 +58,9 @@ pub(super) fn load_pipeline_events_jsonl(
     path: &Path,
     base_seq: i64,
 ) -> Vec<JobEventRecord> {
+    if let Err(error) = crate::job_events::repair_trailing_jsonl(path) {
+        warn!(job_id, path = %path.display(), error = %error, "failed to repair trailing pipeline events jsonl data");
+    }
     let Ok(file) = File::open(path) else {
         warn!(
             job_id,
@@ -260,11 +263,14 @@ mod tests {
 
         let records = load_pipeline_events_jsonl("job-a", &path, 10);
 
-        fs::remove_file(path).ok();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].seq, 11);
         assert_eq!(records[0].event, "stage_progress");
         assert_eq!(records[0].stage.as_deref(), Some("translating"));
+        let repaired = fs::read_to_string(&path).expect("read repaired jsonl");
+        assert_eq!(repaired.lines().count(), 1);
+        assert!(repaired.ends_with('\n'));
+        fs::remove_file(path).ok();
     }
 
     #[test]

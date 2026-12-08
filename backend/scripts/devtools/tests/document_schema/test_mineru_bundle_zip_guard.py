@@ -76,6 +76,26 @@ def test_unpack_zip_refuses_to_extract_when_over_limit(
     assert not dest_dir.exists() or list(dest_dir.iterdir()) == []
 
 
+@pytest.mark.parametrize("name", ["../escape.txt", "a/../../escape.txt", "/tmp/escape.txt", "C:\\escape.txt", "\\\\server\\share\\escape.txt"])
+def test_unpack_zip_rejects_traversal_and_absolute_names(tmp_path: Path, name: str) -> None:
+    zip_path = tmp_path / "unsafe.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr(name, "outside")
+    with pytest.raises(RuntimeError, match="unsafe path"):
+        artifacts.unpack_zip(zip_path, tmp_path / "unpacked")
+
+
+def test_unpack_zip_rejects_symlink_entries(tmp_path: Path) -> None:
+    zip_path = tmp_path / "symlink.zip"
+    info = zipfile.ZipInfo("link")
+    info.create_system = 3
+    info.external_attr = (0o120777 << 16)
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr(info, "../outside")
+    with pytest.raises(RuntimeError, match="symlink entry"):
+        artifacts.unpack_zip(zip_path, tmp_path / "unpacked")
+
+
 def test_mineru_job_reuses_shared_guarded_unpack_zip() -> None:
     from services.mineru import mineru_job
 

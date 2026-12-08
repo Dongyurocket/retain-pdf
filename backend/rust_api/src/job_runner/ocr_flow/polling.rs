@@ -1,18 +1,27 @@
-use std::collections::HashSet;
-use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{anyhow, Result};
-use tokio::sync::RwLock;
 use tokio::time::{sleep, Duration};
 
-use super::super::cancel_registry::is_cancel_requested_with_registry;
+use super::super::cancel_registry::is_cancel_requested_any;
+use crate::job_runner::ProcessRuntimeDeps;
+use crate::models::domain::JobStatusKind;
 
 pub(super) async fn should_stop_polling(
-    canceled_jobs: &Arc<RwLock<HashSet<String>>>,
+    deps: &ProcessRuntimeDeps,
     job_id: &str,
+    parent_job_id: Option<&str>,
 ) -> bool {
-    is_cancel_requested_with_registry(canceled_jobs.as_ref(), job_id).await
+    let extra = parent_job_id
+        .map(str::to_string)
+        .into_iter()
+        .collect::<Vec<_>>();
+    if is_cancel_requested_any(deps.canceled_jobs.as_ref(), job_id, &extra).await {
+        return true;
+    }
+    parent_job_id
+        .and_then(|id| deps.db.get_job(id).ok())
+        .is_some_and(|job| job.status == JobStatusKind::Canceled)
 }
 
 pub(super) async fn wait_next_poll_or_timeout<M>(

@@ -115,8 +115,8 @@ mod tests {
             rel_root.display()
         );
 
-        let relative =
-            to_relative_data_path(&rel_root, &rel_upload).expect("relative path under relative DATA_ROOT");
+        let relative = to_relative_data_path(&rel_root, &rel_upload)
+            .expect("relative path under relative DATA_ROOT");
         assert_eq!(relative, "uploads/job-1/paper.pdf");
         let _ = fs::remove_dir_all(&temp);
     }
@@ -156,6 +156,45 @@ mod tests {
         let resolved =
             resolve_data_path(data_root, "jobs/job-1/rendered/out.pdf").expect("resolved");
         assert_eq!(resolved, data_root.join("jobs/job-1/rendered/out.pdf"));
+    }
+
+    #[test]
+    fn resolve_data_path_rejects_outside_absolute_and_parent_paths() {
+        let root = std::env::temp_dir().join(format!("retainpdf-path-root-{}", fastrand::u64(..)));
+        fs::create_dir_all(root.join("jobs")).expect("create data root");
+        fs::write(root.join("jobs/inside.pdf"), b"pdf").expect("inside file");
+        assert!(resolve_data_path(&root, "jobs/inside.pdf").is_ok());
+        assert!(resolve_data_path(&root, "../outside.pdf").is_err());
+        let outside = root.with_file_name("retainpdf-outside.pdf");
+        assert!(resolve_data_path(&root, &outside.to_string_lossy()).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_data_path_rejects_symlink_ancestor_escape() {
+        let base = std::env::temp_dir().join(format!("retainpdf-path-link-{}", fastrand::u64(..)));
+        let root = base.join("data");
+        let outside = base.join("outside");
+        fs::create_dir_all(&root).expect("root");
+        fs::create_dir_all(&outside).expect("outside");
+        std::os::unix::fs::symlink(&outside, root.join("linked")).expect("symlink");
+        assert!(resolve_data_path(&root, "linked/file.pdf").is_err());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolve_data_path_rejects_symlink_ancestor_escape() {
+        let base = std::env::temp_dir().join(format!("retainpdf-path-link-{}", fastrand::u64(..)));
+        let root = base.join("data");
+        let outside = base.join("outside");
+        fs::create_dir_all(&root).expect("root");
+        fs::create_dir_all(&outside).expect("outside");
+        if std::os::windows::fs::symlink_dir(&outside, root.join("linked")).is_ok() {
+            assert!(resolve_data_path(&root, "linked/file.pdf").is_err());
+        }
+        let _ = fs::remove_dir_all(base);
     }
 
     #[test]

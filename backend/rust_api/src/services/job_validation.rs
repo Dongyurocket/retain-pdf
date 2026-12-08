@@ -25,7 +25,9 @@ pub fn validate_translation_credentials(input: &CreateJobInput) -> Result<(), Ap
     if base_url.is_empty() && url.is_empty() {
         return Err(AppError::bad_request("base_url is required"));
     }
-    if !base_url.is_empty() && !(base_url.starts_with("http://") || base_url.starts_with("https://")) {
+    if !base_url.is_empty()
+        && !(base_url.starts_with("http://") || base_url.starts_with("https://"))
+    {
         return Err(AppError::bad_request(
             "base_url must start with http:// or https://",
         ));
@@ -51,22 +53,30 @@ pub fn validate_translation_credentials(input: &CreateJobInput) -> Result<(), Ap
 
     if let Some(temperature) = input.translation.temperature {
         if !temperature.is_finite() || !(0.0..=2.0).contains(&temperature) {
-            return Err(AppError::bad_request("translation.temperature must be between 0.0 and 2.0"));
+            return Err(AppError::bad_request(
+                "translation.temperature must be between 0.0 and 2.0",
+            ));
         }
     }
     if let Some(top_p) = input.translation.top_p {
         if !top_p.is_finite() || !(0.0..=1.0).contains(&top_p) {
-            return Err(AppError::bad_request("translation.top_p must be between 0.0 and 1.0"));
+            return Err(AppError::bad_request(
+                "translation.top_p must be between 0.0 and 1.0",
+            ));
         }
     }
     if let Some(timeout_seconds) = input.translation.timeout_seconds {
         if timeout_seconds <= 0 {
-            return Err(AppError::bad_request("translation.timeout_seconds must be positive"));
+            return Err(AppError::bad_request(
+                "translation.timeout_seconds must be positive",
+            ));
         }
     }
     if let Some(max_retries) = input.translation.max_retries {
         if max_retries < 0 {
-            return Err(AppError::bad_request("translation.max_retries must be non-negative"));
+            return Err(AppError::bad_request(
+                "translation.max_retries must be non-negative",
+            ));
         }
     }
     Ok(())
@@ -148,6 +158,7 @@ fn validate_optional_output_filename(field: &str, value: &str) -> Result<(), App
 }
 
 pub fn validate_ocr_provider_request(input: &CreateJobInput) -> Result<(), AppError> {
+    validate_client_ocr_options(input)?;
     let provider = input.ocr.provider.trim();
     if provider.is_empty() {
         return Err(AppError::bad_request("provider is required"));
@@ -167,6 +178,27 @@ pub fn validate_ocr_provider_request(input: &CreateJobInput) -> Result<(), AppEr
         return Err(AppError::bad_request(
             "timeout_seconds must be a positive integer",
         ));
+    }
+    Ok(())
+}
+
+pub fn validate_client_ocr_options(input: &CreateJobInput) -> Result<(), AppError> {
+    let owned_keys = crate::ocr_provider::server_owned_ocr_option_keys(&input.ocr.provider);
+    let supplied = input
+        .ocr
+        .options
+        .keys()
+        .filter(|key| owned_keys.contains(key))
+        .collect::<Vec<_>>();
+    if !supplied.is_empty() {
+        let fields = supplied
+            .iter()
+            .map(|key| format!("ocr.options.{key}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(AppError::bad_request(format!(
+            "{fields} are server-managed and cannot be supplied by clients"
+        )));
     }
     Ok(())
 }
@@ -293,6 +325,25 @@ fn validate_provider_token(
 mod tests {
     use super::*;
     use crate::models::domain::{now_iso, DEFAULT_SOURCE_CLEANUP_STRATEGY};
+
+    #[test]
+    fn server_only_ocr_options_are_rejected_but_public_options_are_allowed() {
+        for key in ["command", "raw_provider"] {
+            let mut input = CreateJobInput::default();
+            input
+                .ocr
+                .options
+                .insert(key.to_string(), serde_json::json!("client"));
+            let error = validate_client_ocr_options(&input).expect_err("server option rejected");
+            assert!(error.to_string().contains(&format!("ocr.options.{key}")));
+        }
+        let mut input = CreateJobInput::default();
+        input.ocr.options.insert(
+            "paddle_model".to_string(),
+            serde_json::json!("PaddleOCR-VL-1.6"),
+        );
+        assert!(validate_client_ocr_options(&input).is_ok());
+    }
 
     fn default_limits() -> ProviderLimitsConfig {
         ProviderLimitsConfig::from_env()
@@ -428,12 +479,18 @@ mod tests {
         input.translation.base_url = "https://api.deepseek.com/v1".to_string();
 
         input.translation.temperature = Some(2.5);
-        let err = validate_translation_credentials(&input).expect_err("temperature > 2 should fail");
-        assert!(err.to_string().contains("temperature must be between 0.0 and 2.0"));
+        let err =
+            validate_translation_credentials(&input).expect_err("temperature > 2 should fail");
+        assert!(err
+            .to_string()
+            .contains("temperature must be between 0.0 and 2.0"));
 
         input.translation.temperature = Some(0.2);
         input.translation.top_p = Some(1.5);
-        let err_top_p = validate_translation_credentials(&input).expect_err("top_p > 1.0 should fail");
-        assert!(err_top_p.to_string().contains("top_p must be between 0.0 and 1.0"));
+        let err_top_p =
+            validate_translation_credentials(&input).expect_err("top_p > 1.0 should fail");
+        assert!(err_top_p
+            .to_string()
+            .contains("top_p must be between 0.0 and 1.0"));
     }
 }

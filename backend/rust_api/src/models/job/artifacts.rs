@@ -51,6 +51,8 @@ pub struct JobArtifacts {
     pub translations_dir: Option<String>,
     pub output_pdf: Option<String>,
     #[serde(default)]
+    pub previous_output_pdf: Option<String>,
+    #[serde(default)]
     pub cover_image_path: Option<String>,
     #[serde(default)]
     pub thumbnail_image_path: Option<String>,

@@ -2,6 +2,7 @@ use crate::error::AppError;
 use crate::models::domain::{JobSnapshot, UploadRecord, WorkflowKind};
 use crate::models::request::CreateJobInput;
 use crate::services::job_snapshot_factory::{build_job_snapshot, JobCommandKind, JobInit};
+use crate::services::job_validation::validate_client_ocr_options;
 
 use super::context::SnapshotBuildDeps;
 use super::prepare::{
@@ -13,6 +14,7 @@ pub(super) fn build_translation_job_snapshot(
     ctx: &SnapshotBuildDeps<'_>,
     input: &CreateJobInput,
 ) -> Result<JobSnapshot, AppError> {
+    validate_client_ocr_options(input)?;
     match input.workflow {
         WorkflowKind::Ocr => {
             return Err(AppError::bad_request(

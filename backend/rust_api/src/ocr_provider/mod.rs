@@ -15,6 +15,7 @@ pub use catalog::{
 };
 pub use provider_config::{
     configured_provider_credential_env, normalize_paddle_model_name, paddle_default_model,
+    server_owned_ocr_option_keys,
 };
 pub use types::{
     OcrArtifactSet, OcrErrorCategory, OcrProviderArtifactLayout, OcrProviderCapabilities,

@@ -8,6 +8,7 @@ use crate::job_runner::{register_job_retry, ProcessRuntimeDeps};
 use crate::models::domain::{now_iso, JobRuntimeState};
 use crate::ocr_provider::mineru::{client::MineruUploadTarget, MineruClient};
 
+use super::polling::should_stop_polling;
 use super::save_ocr_job;
 
 pub(super) fn mineru_error_chain_text(err: &anyhow::Error) -> String {
@@ -29,6 +30,11 @@ pub(super) async fn acquire_upload_target_with_retry(
     let started = Instant::now();
     let mut attempt = 0usize;
     loop {
+        if should_stop_polling(deps, &job.job_id, parent_job_id).await {
+            return Err(anyhow::anyhow!(
+                "OCR child canceled before MinerU upload request"
+            ));
+        }
         match client
             .apply_upload_url(
                 file_name,
@@ -102,6 +108,9 @@ where
     let started = Instant::now();
     let mut attempt = 0usize;
     loop {
+        if should_stop_polling(deps, &job.job_id, parent_job_id).await {
+            return Err(anyhow::anyhow!("OCR child canceled before MinerU request"));
+        }
         match fetch().await {
             Ok(value) => return Ok(Some(value)),
             Err(err) => {

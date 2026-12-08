@@ -81,9 +81,49 @@ fn absolutize_for_compare(path: &Path) -> PathBuf {
 pub fn resolve_data_path(data_root: &Path, raw: &str) -> Result<PathBuf> {
     let path = PathBuf::from(raw);
     if path.is_absolute() {
+        ensure_inside_data_root(data_root, &path)?;
         return Ok(path);
     }
-    Ok(data_root.join(normalize_relative_data_path(&path)?))
+    let resolved = data_root.join(normalize_relative_data_path(&path)?);
+    ensure_inside_data_root(data_root, &resolved)?;
+    Ok(resolved)
+}
+
+fn ensure_inside_data_root(data_root: &Path, path: &Path) -> Result<()> {
+    let root = canonicalize_existing_prefix(data_root)?;
+    let candidate = canonicalize_existing_prefix(path)?;
+    if !candidate.starts_with(&root) {
+        bail!(
+            "path is outside DATA_ROOT: {} (root={})",
+            path.display(),
+            data_root.display()
+        );
+    }
+    Ok(())
+}
+
+fn canonicalize_existing_prefix(path: &Path) -> Result<PathBuf> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let mut existing = absolute.as_path();
+    let mut suffix = Vec::new();
+    while existing.symlink_metadata().is_err() {
+        let name = existing
+            .file_name()
+            .ok_or_else(|| anyhow::anyhow!("cannot resolve path {}", path.display()))?;
+        suffix.push(name.to_os_string());
+        existing = existing
+            .parent()
+            .ok_or_else(|| anyhow::anyhow!("cannot resolve path {}", path.display()))?;
+    }
+    let mut resolved = existing.canonicalize()?;
+    for part in suffix.into_iter().rev() {
+        resolved.push(part);
+    }
+    Ok(resolved)
 }
 
 pub fn normalize_job_paths_for_storage(data_root: &Path, job: &mut JobSnapshot) -> Result<()> {
@@ -107,6 +147,7 @@ pub fn normalize_job_artifacts_for_storage(
     normalize_optional_path(data_root, &mut artifacts.provider_summary_json)?;
     normalize_optional_path(data_root, &mut artifacts.translations_dir)?;
     normalize_optional_path(data_root, &mut artifacts.output_pdf)?;
+    normalize_optional_path(data_root, &mut artifacts.previous_output_pdf)?;
     normalize_optional_path(data_root, &mut artifacts.cover_image_path)?;
     normalize_optional_path(data_root, &mut artifacts.thumbnail_image_path)?;
     normalize_optional_path(data_root, &mut artifacts.summary)?;
