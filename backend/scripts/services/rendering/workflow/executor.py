@@ -12,6 +12,7 @@ from foundation.config.toc_mode import TOC_MODE_REPLACE
 from foundation.config.toc_mode import resolve_toc_mode
 from runtime.pipeline.render_plan import RenderPlan
 from services.rendering.workflow.context import RenderExecutionContext
+from services.rendering.workflow.engine_dispatch import dispatch_with_render_engine
 from services.rendering.workflow.cover_fallback import TypstCoverFallbackPlan
 from services.rendering.workflow.document_analysis import document_analysis_diagnostics
 from services.rendering.workflow.document_analysis import document_analysis_prewarm_hit
@@ -77,6 +78,7 @@ def execute_render_plan(
     end_page: int,
     compile_workers: int | None = None,
     extract_selected_pages: bool = False,
+    render_engine: str | None = None,
     api_key: str = "",
     model: str = "",
     base_url: str = "",
@@ -386,15 +388,29 @@ def execute_render_plan(
         no_cache=no_cache,
         page_routes_by_index=document_analysis.pages if document_analysis is not None else None,
         visual_cover_page_indices=cover_fallback_plan.page_indices,
+        render_engine=render_engine,
+        document_path=(
+            render_plan.render_inputs.translations_dir.parent
+            / "ocr"
+            / "normalized"
+            / "document.v1.json"
+        ),
     )
     render_diagnostics: dict[str, object] = {}
     try:
-        pages_rendered, render_diagnostics = _dispatch_render_mode(
+        pages_rendered, render_diagnostics = dispatch_with_render_engine(
             mode=render_plan.effective_render_mode,
             source_pdf_path=render_source_pdf.path,
             translated_pages=cover_fallback_plan.apply_to_translated_pages(selected_pages),
             context=context,
             extract_selected_pages=extract_selected_pages,
+            typst_dispatch=lambda: _dispatch_render_mode(
+                mode=render_plan.effective_render_mode,
+                source_pdf_path=render_source_pdf.path,
+                translated_pages=cover_fallback_plan.apply_to_translated_pages(selected_pages),
+                context=context,
+                extract_selected_pages=extract_selected_pages,
+            ),
         )
         if toc_replace_plan is not None and toc_replace_plan.pages:
             try:

@@ -91,6 +91,20 @@ def normalize_text_chunk(text: str) -> str:
     return _LONE_ELLIPSIS_RE.sub(normalize_ellipsis, text)
 
 
+def is_cjk_char(char: str) -> bool:
+    """Return whether a character participates in CJK line-break spacing."""
+    if not char:
+        return False
+    code = ord(char)
+    return (
+        bool(_HAN_RE.fullmatch(char))
+        or 0x3000 <= code <= 0x303F
+        or 0x3040 <= code <= 0x30FF
+        or 0xAC00 <= code <= 0xD7AF
+        or 0xFF00 <= code <= 0xFFEF
+    )
+
+
 def _code_span_end(source: str, start: int) -> int | None:
     opening = _BACKTICK_RE.match(source, start)
     if opening is None:
@@ -225,4 +239,4 @@ def normalize_cjk_markdown(markdown: str) -> str:
     return normalized
 
 
-__all__ = ["NBSP", "normalize_cjk_markdown", "normalize_text_chunk"]
+__all__ = ["NBSP", "is_cjk_char", "normalize_cjk_markdown", "normalize_text_chunk"]

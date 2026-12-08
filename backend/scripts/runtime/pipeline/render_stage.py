@@ -12,6 +12,7 @@ from services.pipeline_shared.events import emit_stage_transition
 from services.pipeline_shared.events import reset_render_page_progress
 from services.rendering.source.prewarm import prewarm_manifest_path_from_translations_dir
 from services.rendering.workflow import render_translated_pages_map
+from services.rendering.workflow.engine_dispatch import render_engine_summary
 
 
 def render_no_cache_enabled() -> bool:
@@ -34,6 +35,7 @@ def build_book_from_translations(
     compile_workers: int | None = None,
     extract_selected_pages: bool = False,
     render_mode: str = "typst",
+    render_engine: str | None = None,
     api_key: str = "",
     model: str = "",
     base_url: str = "",
@@ -65,6 +67,7 @@ def build_book_from_translations(
         end_page=end_page,
         compile_workers=compile_workers,
         extract_selected_pages=extract_selected_pages,
+        render_engine=render_engine,
         api_key=api_key,
         model=model,
         base_url=base_url,
@@ -90,6 +93,7 @@ def build_book_pipeline(
     compile_workers: int | None = None,
     extract_selected_pages: bool = False,
     render_mode: str = "typst",
+    render_engine: str | None = None,
     api_key: str = "",
     model: str = "",
     base_url: str = "",
@@ -108,6 +112,7 @@ def build_book_pipeline(
         compile_workers=compile_workers,
         extract_selected_pages=extract_selected_pages,
         render_mode=render_mode,
+        render_engine=render_engine,
         api_key=api_key,
         model=model,
         base_url=base_url,
@@ -116,11 +121,13 @@ def build_book_pipeline(
         source_cleanup_strategy=source_cleanup_strategy,
         render_prewarm_manifest_path=render_prewarm_manifest_path,
     )
+    diagnostics = dict(getattr(build_book_from_translations, "last_render_diagnostics", {}) or {})
     return {
         "output_pdf_path": output_pdf_path,
         "pages_rendered": pages_rendered,
         "extract_selected_pages": extract_selected_pages,
-        "render_diagnostics": dict(getattr(build_book_from_translations, "last_render_diagnostics", {}) or {}),
+        "render_diagnostics": diagnostics,
+        "render_engine": render_engine_summary(requested=render_engine, diagnostics=diagnostics),
     }
 
 
@@ -133,6 +140,7 @@ def run_render_stage(
     start_page: int,
     end_page: int,
     render_mode: str,
+    render_engine: str | None = None,
     translated_pages_map: dict[int, list[dict]] | None = None,
     compile_workers: int | None = None,
     extract_selected_pages: bool = False,
@@ -176,6 +184,7 @@ def run_render_stage(
         end_page=end_page,
         compile_workers=compile_workers,
         extract_selected_pages=extract_selected_pages,
+        render_engine=render_engine,
         api_key=api_key,
         model=model,
         base_url=base_url,
@@ -191,10 +200,12 @@ def run_render_stage(
         progress_total=render_plan.render_total or pages_rendered,
         payload={"effective_render_mode": render_plan.effective_render_mode},
     )
+    diagnostics = dict(getattr(execute_render_plan, "last_render_diagnostics", {}) or {})
     return {
         "output_pdf_path": output_pdf_path,
         "pages_rendered": pages_rendered,
         "effective_render_mode": render_plan.effective_render_mode,
         "extract_selected_pages": extract_selected_pages,
-        "render_diagnostics": dict(getattr(execute_render_plan, "last_render_diagnostics", {}) or {}),
+        "render_diagnostics": diagnostics,
+        "render_engine": render_engine_summary(requested=render_engine, diagnostics=diagnostics),
     }

@@ -63,6 +63,13 @@ def parse_args() -> argparse.Namespace:
         help="Extract only the selected page range into the output PDF instead of keeping the full source book.",
     )
     parser.add_argument(
+        "--render-engine",
+        type=str,
+        default=None,
+        choices=["typst", "rpr_fit", "rpr"],
+        help="Optional layout engine. Defaults to typst; rpr is a legacy alias for rpr_fit.",
+    )
+    parser.add_argument(
         "--render-mode",
         type=str,
         default="typst",
@@ -112,6 +119,7 @@ def main() -> None:
         compile_workers=args.compile_workers or None,
         extract_selected_pages=args.extract_selected_pages,
         render_mode=args.render_mode,
+        render_engine=args.render_engine,
         typst_font_family=args.typst_font_family,
         pdf_compress_dpi=args.pdf_compress_dpi,
     )

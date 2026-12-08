@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -9,6 +10,21 @@ from foundation.config import fonts
 from foundation.shared.job_dirs import JobDirs
 from foundation.shared.job_dirs import resolve_job_dirs
 from foundation.shared.ocr_provider_config import paddle_default_model
+
+
+RENDER_ENGINE_TYPST = "typst"
+RENDER_ENGINE_RPR_FIT = "rpr_fit"
+RENDER_ENGINE_ENV_VAR = "RETAIN_RENDER_ENGINE"
+
+
+def normalize_render_engine(value: Any = None) -> str:
+    """Normalize a requested engine; absent values may opt in through the environment."""
+    engine = str(value or "").strip().lower()
+    if not engine:
+        engine = str(os.environ.get(RENDER_ENGINE_ENV_VAR) or "").strip().lower()
+    if not engine:
+        return RENDER_ENGINE_TYPST
+    return RENDER_ENGINE_RPR_FIT if engine == "rpr" else engine
 
 
 NORMALIZE_STAGE_SCHEMA_VERSION = "normalize.stage.v1"
@@ -317,6 +333,7 @@ class RenderStageParams:
     start_page: int
     end_page: int
     render_mode: str
+    engine: str
     compile_workers: int
     typst_font_family: str
     pdf_compress_dpi: int
@@ -377,6 +394,7 @@ class RenderStageSpec:
             start_page=_int_field(params_payload, "start_page", 0),
             end_page=_int_field(params_payload, "end_page", -1),
             render_mode=str(params_payload.get("render_mode", "typst") or "typst"),
+            engine=normalize_render_engine(params_payload.get("engine")),
             compile_workers=int(params_payload.get("compile_workers", 0) or 0),
             typst_font_family=str(params_payload.get("typst_font_family", "") or "").strip()
             or fonts.TYPST_DEFAULT_FONT_FAMILY,
@@ -470,6 +488,7 @@ class ProviderStageTranslationParams:
 @dataclass(frozen=True)
 class ProviderStageRenderParams:
     render_mode: str
+    engine: str
     compile_workers: int
     typst_font_family: str
     pdf_compress_dpi: int
@@ -578,6 +597,7 @@ class ProviderStageSpec:
         )
         render = ProviderStageRenderParams(
             render_mode=str(render_payload.get("render_mode", "typst") or "typst"),
+            engine=normalize_render_engine(render_payload.get("engine")),
             compile_workers=int(render_payload.get("compile_workers", 0) or 0),
             typst_font_family=str(render_payload.get("typst_font_family", "") or "").strip()
             or fonts.TYPST_DEFAULT_FONT_FAMILY,
@@ -650,6 +670,7 @@ class BookStageTranslationParams:
 @dataclass(frozen=True)
 class BookStageRenderParams:
     render_mode: str
+    engine: str
     compile_workers: int
     typst_font_family: str
     pdf_compress_dpi: int
@@ -739,6 +760,7 @@ class BookStageSpec:
         )
         render = BookStageRenderParams(
             render_mode=str(render_payload.get("render_mode", "typst") or "typst"),
+            engine=normalize_render_engine(render_payload.get("engine")),
             compile_workers=int(render_payload.get("compile_workers", 0) or 0),
             typst_font_family=str(render_payload.get("typst_font_family", "") or "").strip()
             or fonts.TYPST_DEFAULT_FONT_FAMILY,

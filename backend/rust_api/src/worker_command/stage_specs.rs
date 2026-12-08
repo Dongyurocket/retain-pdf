@@ -237,6 +237,7 @@ pub(crate) fn write_render_stage_spec(
             "start_page": request.translation.start_page,
             "end_page": request.translation.end_page,
             "render_mode": request.render.render_mode,
+            "engine": request.render.normalized_engine(),
             "compile_workers": request.render.compile_workers,
             "typst_font_family": request.render.typst_font_family,
             "pdf_compress_dpi": request.render.pdf_compress_dpi,
@@ -341,6 +342,7 @@ pub(crate) fn write_provider_stage_spec(
         },
         "render": {
             "render_mode": request.render.render_mode,
+            "engine": request.render.normalized_engine(),
             "compile_workers": request.render.compile_workers,
             "typst_font_family": request.render.typst_font_family,
             "pdf_compress_dpi": request.render.pdf_compress_dpi,

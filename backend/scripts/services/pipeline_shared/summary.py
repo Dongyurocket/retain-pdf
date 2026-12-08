@@ -76,6 +76,8 @@ def write_pipeline_summary(
             "base_url": base_url,
             "render_mode": render_mode,
             "effective_render_mode": result.get("effective_render_mode", render_mode),
+            "render_engine": result.get("render_engine", {"requested": "typst", "effective": "typst"}),
+            "render_diagnostics": result.get("render_diagnostics", {}),
             "pdf_compress_dpi": pdf_compress_dpi,
             "events_jsonl": str(event_writer.path) if event_writer is not None else "",
             "invocation": invocation or {},

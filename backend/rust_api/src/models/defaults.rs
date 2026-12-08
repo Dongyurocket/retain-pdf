@@ -13,6 +13,9 @@ pub(crate) fn default_classify_batch_size() -> i64 {
 pub(crate) fn default_rule_profile_name() -> String {
     "general_sci".to_string()
 }
+pub(crate) fn default_render_engine() -> String {
+    "typst".to_string()
+}
 pub(crate) fn default_render_mode() -> String {
     "typst".to_string()
 }

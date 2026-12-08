@@ -72,6 +72,13 @@ def parse_args() -> argparse.Namespace:
         help="OpenAI-compatible API base URL ending with /v1.",
     )
     parser.add_argument(
+        "--render-engine",
+        type=str,
+        default=None,
+        choices=["typst", "rpr_fit", "rpr"],
+        help="Optional layout engine. Defaults to typst; rpr is a legacy alias for rpr_fit.",
+    )
+    parser.add_argument(
         "--render-mode",
         type=str,
         default="typst",
@@ -204,6 +211,7 @@ def main() -> None:
         classify_batch_size=args.classify_batch_size,
         skip_title_translation=args.skip_title_translation,
         render_mode=args.render_mode,
+        render_engine=args.render_engine,
         rule_profile_name=args.rule_profile_name,
         custom_rules_text=args.custom_rules_text,
         compile_workers=args.compile_workers or None,

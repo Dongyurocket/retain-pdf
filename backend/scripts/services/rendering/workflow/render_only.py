@@ -12,6 +12,7 @@ from foundation.config import layout
 from foundation.shared.job_dirs import job_dirs_from_explicit_args
 from foundation.shared.stage_specs import build_stage_invocation_metadata
 from foundation.shared.stage_specs import RenderStageSpec
+from foundation.shared.stage_specs import normalize_render_engine
 from foundation.shared.stage_specs import resolve_credential_ref
 from foundation.shared.tee_output import enable_job_log_capture
 from runtime.pipeline.render_stage import run_render_stage
@@ -36,10 +37,11 @@ def parse_args() -> argparse.Namespace:
         description="Render translated PDF from source PDF and translation artifacts only.",
     )
     parser.add_argument("--spec", type=str, required=True, help="Path to render stage spec JSON.")
+    parser.add_argument("--render-engine", type=str, default=None, help="Optional rendering engine override: typst or rpr_fit.")
     return parser.parse_args()
 
 
-def _args_from_spec(spec: RenderStageSpec) -> SimpleNamespace:
+def _args_from_spec(spec: RenderStageSpec, render_engine_override: str | None = None) -> SimpleNamespace:
     job_dirs = spec.job_dirs
     return SimpleNamespace(
         job_root=str(job_dirs.root),
@@ -55,6 +57,9 @@ def _args_from_spec(spec: RenderStageSpec) -> SimpleNamespace:
         start_page=spec.params.start_page,
         end_page=spec.params.end_page,
         render_mode=spec.params.render_mode,
+        render_engine=normalize_render_engine(
+            render_engine_override if render_engine_override is not None else spec.params.engine
+        ),
         compile_workers=spec.params.compile_workers,
         typst_font_family=spec.params.typst_font_family,
         pdf_compress_dpi=spec.params.pdf_compress_dpi,
@@ -77,7 +82,7 @@ def main() -> None:
     args = parse_args()
     spec = RenderStageSpec.load(Path(args.spec))
     stage_spec_schema_version = spec.schema_version
-    args = _args_from_spec(spec)
+    args = _args_from_spec(spec, args.render_engine)
     layout.apply_layout_tuning(
         body_font_size_factor=args.body_font_size_factor,
         body_leading_factor=args.body_leading_factor,
@@ -128,6 +133,7 @@ def main() -> None:
             start_page=args.start_page,
             end_page=args.end_page,
             render_mode=args.render_mode,
+            render_engine=args.render_engine,
             compile_workers=args.compile_workers or None,
             extract_selected_pages=False,
             api_key=args.api_key,
@@ -154,6 +160,7 @@ def main() -> None:
                 "effective_render_mode": result.get("effective_render_mode", args.render_mode),
                 "pdf_compress_dpi": args.pdf_compress_dpi,
                 "render_diagnostics": result.get("render_diagnostics", {}),
+                "render_engine": result.get("render_engine", {}),
                 "events_jsonl": str(event_writer.path),
                 "invocation": build_stage_invocation_metadata(
                     stage="render",

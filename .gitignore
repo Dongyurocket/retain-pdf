@@ -12,6 +12,8 @@ output/
 !backend/scripts/services/rendering/output/**/*.md
 backend/scripts/services/rendering/output/**/__pycache__/
 backend/scripts/services/rendering/output/**/.ipynb_checkpoints/
+!backend/rendering-engine/engine/src/output/
+!backend/rendering-engine/engine/src/output/**
 scripts/.env/*.env
 Fast_API/jobs/
 Fast_API/jobs.db
@@ -45,6 +47,8 @@ __MACOSX/
 desktop/linux/
 desktop/win_jobid/
 data/
+!backend/rendering-engine/engine/data/
+!backend/rendering-engine/engine/data/**
 *.dmg
 *.AppImage
 backend/python/

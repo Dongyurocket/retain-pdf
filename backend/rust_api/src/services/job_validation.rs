@@ -10,6 +10,7 @@ use crate::ocr_provider::{
 };
 
 const RENDER_MODES: &[&str] = &["auto", "overlay", "typst", "typst_visual", "dual"];
+const RENDER_ENGINES: &[&str] = &["", "typst", "rpr_fit", "rpr"];
 const FONT_UNIFY_MODES: &[&str] = &["role_min", "off"];
 
 pub fn validate_provider_credentials(input: &CreateJobInput) -> Result<(), AppError> {
@@ -92,6 +93,7 @@ pub fn validate_render_options(input: &CreateJobInput) -> Result<(), AppError> {
         &input.render.render_mode,
         RENDER_MODES,
     )?;
+    validate_allowed_value("render.engine", &input.render.engine, RENDER_ENGINES)?;
     validate_allowed_value(
         "render.font_unify_mode",
         &input.render.font_unify_mode,
@@ -527,6 +529,24 @@ mod tests {
         );
         assert!(SOURCE_CLEANUP_STRATEGIES.contains(&DEFAULT_SOURCE_CLEANUP_STRATEGY));
         assert!(validate_render_options(&input).is_ok());
+    }
+
+
+    #[test]
+    fn render_engine_accepts_default_and_legacy_aliases() {
+        for engine in ["", "typst", "rpr_fit", "rpr"] {
+            let mut input = CreateJobInput::default();
+            input.render.engine = engine.to_string();
+            assert!(validate_render_options(&input).is_ok(), "engine={engine}");
+        }
+    }
+
+    #[test]
+    fn render_engine_rejects_unknown_values() {
+        let mut input = CreateJobInput::default();
+        input.render.engine = "other".to_string();
+        let error = validate_render_options(&input).expect_err("unknown engine should fail");
+        assert!(error.to_string().contains("render.engine must be one of"));
     }
 
     #[test]

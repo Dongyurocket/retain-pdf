@@ -521,6 +521,7 @@ Canonical JSON request:
   },
   "render": {
     "render_mode": "auto",
+    "engine": "typst",
     "compile_workers": 0,
     "typst_font_family": "Source Han Serif SC",
     "pdf_compress_dpi": 0,
@@ -645,6 +646,7 @@ Render options:
 - `role_min` is the default and enables role-aware font unification, including stronger book-level body font consistency
 - `off` disables font unification only; it does not disable layout fit, line-height solving, collision handling, or background cleanup rules
 - `render.source_cleanup_strategy` defaults to `pikepdf_text_strip`
+- `render.engine` is optional and defaults to `typst`; `rpr_fit` opts into the measured JavaScript renderer and falls back to Typst when unavailable. Legacy `rpr` is normalized to `rpr_fit`.
 - `pikepdf_text_strip` runs the path-level pikepdf content-stream text-op stripping pass before Typst overlay; visual cover still comes from Typst block fill
 - `typst_fill` keeps source text covered by Typst background blocks instead of running bbox text stripping
 - `bbox_text_strip` and `legacy` are compatibility aliases for the pikepdf text-strip path
@@ -656,7 +658,7 @@ Validation:
 - `ocr.mineru_token` must not be a URL-like string
 - `translation.base_url` must start with `http://` or `https://`
 - `translation.api_key` must not be a URL-like string
-- render enum-like options are validated in Rust; unknown `render_mode`, `font_unify_mode`, or `source_cleanup_strategy` values return `400`
+- render enum-like options are validated in Rust; unknown `render_mode`, `engine`, `font_unify_mode`, or `source_cleanup_strategy` values return `400`
 - provider-specific upstream limits apply only to the selected OCR provider, not to the shared `workflow=book` protocol itself
 - Rust API no longer supplies default OCR provider / LLM credentials for `create_job`
 - legacy flat JSON fields such as `upload_id`, `model`, and `api_key` are rejected by `/api/v1/jobs`; flat field mapping only remains in selected multipart helper endpoints

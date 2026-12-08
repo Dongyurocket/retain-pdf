@@ -37,3 +37,5 @@ class RenderExecutionContext:
     no_cache: bool = False
     page_routes_by_index: dict[int, RenderPageAnalysis] | None = None
     visual_cover_page_indices: frozenset[int] = frozenset()
+    render_engine: str | None = ""
+    document_path: Path | None = None

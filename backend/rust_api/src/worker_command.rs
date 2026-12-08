@@ -361,11 +361,29 @@ mod tests {
         assert_eq!(payload["inputs"]["source_pdf"], "/tmp/source.pdf");
         assert_eq!(payload["inputs"]["translations_dir"], "/tmp/translated");
         assert_eq!(payload["params"]["render_mode"], "typst");
+        assert_eq!(payload["params"]["engine"], "typst");
         assert_eq!(
             payload["params"]["credential_ref"],
             format!("env:{TRANSLATION_API_KEY_ENV_NAME}")
         );
         assert!(!spec_json.contains("sk-test"));
+    }
+
+    #[test]
+    fn render_stage_spec_normalizes_legacy_rpr_engine() {
+        let config = test_config();
+        let mut request = build_request(WorkflowKind::Render);
+        request.render.engine = "rpr".to_string();
+        let job_paths = build_paths(config.as_ref());
+        let command = render_command(
+            config.as_ref(),
+            &request,
+            &job_paths,
+            Path::new("/tmp/source.pdf"),
+            Path::new("/tmp/translated"),
+        );
+        let payload = read_spec_from_command(&command);
+        assert_eq!(payload["params"]["engine"], "rpr_fit");
     }
 
     #[test]
