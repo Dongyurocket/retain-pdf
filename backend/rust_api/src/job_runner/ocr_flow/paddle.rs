@@ -17,7 +17,7 @@ use super::paddle_errors::attach_paddle_runtime_error;
 use super::paddle_markdown::materialize_paddle_markdown_artifacts;
 use super::paddle_payload::build_paddle_optional_payload;
 use super::page_subset::write_page_subset;
-use super::polling::{should_stop_polling, wait_next_poll_or_timeout};
+use super::polling::{near_done_poll_interval, should_stop_polling, wait_next_poll_or_timeout_for};
 use super::status::{record_provider_trace, update_ocr_job_from_status};
 use crate::job_runner::{ocr_provider_diagnostics_mut, ProcessRuntimeDeps};
 
@@ -225,7 +225,8 @@ async fn run_local_paddle_chunks(
                 parent_job_id,
             )
             .await?;
-            if should_stop_polling(deps, &job.job_id, parent_job_id).await || !result_path.exists() {
+            if should_stop_polling(deps, &job.job_id, parent_job_id).await || !result_path.exists()
+            {
                 return Ok(());
             }
             let payload: serde_json::Value = serde_json::from_slice(&std::fs::read(&result_path)?)?;
@@ -498,7 +499,16 @@ async fn run_paddle_poll_loop(
             ));
             return Err(attach_paddle_runtime_error(job, err, "poll"));
         }
-        wait_next_poll_or_timeout(started, timeout_secs, poll_interval, || {
+        let extracted_pages = item
+            .extract_progress
+            .as_ref()
+            .and_then(|progress| progress.extracted_pages);
+        let total_pages = item
+            .extract_progress
+            .as_ref()
+            .and_then(|progress| progress.total_pages);
+        let interval = near_done_poll_interval(poll_interval, extracted_pages, total_pages);
+        wait_next_poll_or_timeout_for(started, timeout_secs, interval, || {
             format!("Timed out waiting for Paddle task {}", job_id)
         })
         .await

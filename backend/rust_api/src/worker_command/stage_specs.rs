@@ -17,6 +17,7 @@ const NORMALIZE_STAGE_SCHEMA_VERSION: &str = "normalize.stage.v1";
 const TRANSLATE_STAGE_SCHEMA_VERSION: &str = "translate.stage.v1";
 const RENDER_STAGE_SCHEMA_VERSION: &str = "render.stage.v1";
 const PROVIDER_STAGE_SCHEMA_VERSION: &str = "provider.stage.v1";
+const DOMAIN_PREWARM_STAGE_SCHEMA_VERSION: &str = "domain-prewarm.stage.v1";
 pub(crate) const TRANSLATION_API_KEY_ENV_NAME: &str = "RETAIN_TRANSLATION_API_KEY";
 
 fn normalize_stage_spec_path(job_paths: &JobPaths) -> PathBuf {
@@ -33,6 +34,10 @@ fn render_stage_spec_path(job_paths: &JobPaths) -> PathBuf {
 
 fn provider_stage_spec_path(job_paths: &JobPaths) -> PathBuf {
     job_paths.specs_dir.join("provider.spec.json")
+}
+
+fn domain_prewarm_stage_spec_path(job_paths: &JobPaths) -> PathBuf {
+    job_paths.specs_dir.join("domain-prewarm.spec.json")
 }
 
 fn ensure_specs_dir(job_paths: &JobPaths) -> Result<()> {
@@ -88,6 +93,10 @@ pub(crate) fn write_translate_stage_spec(
 ) -> Result<PathBuf> {
     ensure_specs_dir(job_paths)?;
     let spec_path = translate_stage_spec_path(job_paths);
+    let mut translation_options = request.translation.options.clone();
+    if request.ocr.no_cache {
+        translation_options.insert("bypass_cache".to_string(), serde_json::Value::Bool(true));
+    }
     let credential_ref = if request.translation.api_key.trim().is_empty() {
         String::new()
     } else {
@@ -134,7 +143,7 @@ pub(crate) fn write_translate_stage_spec(
             "timeout_seconds": request.translation.timeout_seconds,
             "max_retries": request.translation.max_retries,
             "reasoning_effort": request.translation.reasoning_effort,
-            "options": request.translation.options,
+            "options": translation_options,
             "credential_ref": credential_ref,
             "render_prewarm_output_pdf_path": job_paths.rendered_dir.join(
                 if request.render.translated_pdf_name.trim().is_empty() {
@@ -151,6 +160,50 @@ pub(crate) fn write_translate_stage_spec(
     let content = serde_json::to_string_pretty(&payload)?;
     fs::write(&spec_path, content)
         .with_context(|| format!("write translate stage spec: {}", spec_path.display()))?;
+    Ok(spec_path)
+}
+
+pub(crate) fn write_domain_prewarm_stage_spec(
+    request: &ResolvedJobSpec,
+    job_paths: &JobPaths,
+    source_pdf_path: &Path,
+) -> Result<PathBuf> {
+    ensure_specs_dir(job_paths)?;
+    let spec_path = domain_prewarm_stage_spec_path(job_paths);
+    let credential_ref = if request.translation.api_key.trim().is_empty() {
+        String::new()
+    } else {
+        format!("env:{TRANSLATION_API_KEY_ENV_NAME}")
+    };
+    let force_full_reprocess = request
+        .translation
+        .options
+        .get("bypass_cache")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let payload = json!({
+        "schema_version": DOMAIN_PREWARM_STAGE_SCHEMA_VERSION,
+        "stage": "domain_prewarm",
+        "job": {
+            "job_id": request.job_id,
+            "job_root": job_paths.root,
+            "workflow": request.workflow,
+        },
+        "inputs": {
+            "source_pdf": source_pdf_path,
+        },
+        "params": {
+            "mode": request.translation.mode,
+            "model": request.translation.model,
+            "base_url": request.translation.base_url,
+            "credential_ref": credential_ref,
+            "no_cache": request.ocr.no_cache,
+            "force_full_reprocess": force_full_reprocess,
+        },
+    });
+    let content = serde_json::to_string_pretty(&payload)?;
+    fs::write(&spec_path, content)
+        .with_context(|| format!("write domain prewarm stage spec: {}", spec_path.display()))?;
     Ok(spec_path)
 }
 

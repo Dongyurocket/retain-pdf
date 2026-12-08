@@ -32,6 +32,13 @@ pub(crate) fn build_job_stage_view(
     let stage_detail = live_stage
         .and_then(|snapshot| snapshot.stage_detail.clone())
         .or_else(|| job.stage_detail.clone());
+    let upstream_wait = live_stage
+        .and_then(|snapshot| snapshot.upstream_wait.clone())
+        .or_else(|| {
+            job.runtime
+                .as_ref()
+                .and_then(|runtime| runtime.upstream_wait.clone())
+        });
     let progress = build_progress_view(job, live_stage);
     let background_snapshots: Vec<JobStageSnapshotView> = live_stage
         .map(|snapshot| {
@@ -51,6 +58,7 @@ pub(crate) fn build_job_stage_view(
         lane.clone(),
         stage_detail.clone(),
         progress.clone(),
+        upstream_wait,
     );
     let stages = build_stages_view(
         job,
@@ -109,6 +117,7 @@ fn stage_snapshot_view(snapshot: &LiveStageSnapshot) -> JobStageSnapshotView {
             },
             unit: snapshot.progress_unit.clone(),
         },
+        upstream_wait: snapshot.upstream_wait.clone(),
     }
 }
 
@@ -120,6 +129,7 @@ fn build_public_stage_snapshot(
     lane: Option<String>,
     stage_detail: Option<String>,
     progress: JobProgressView,
+    upstream_wait: Option<crate::models::domain::UpstreamWaitView>,
 ) -> Option<JobStageSnapshotView> {
     if is_terminal_status(&job.status) {
         return None;
@@ -132,6 +142,7 @@ fn build_public_stage_snapshot(
         lane,
         stage_detail,
         progress,
+        upstream_wait,
     })
 }
 
@@ -302,4 +313,64 @@ fn is_terminal_status(status: &JobStatusKind) -> bool {
         status,
         JobStatusKind::Succeeded | JobStatusKind::Failed | JobStatusKind::Canceled
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{build_job_stage_view, LiveStageSnapshot};
+    use crate::models::domain::{JobSnapshot, JobStatusKind};
+    use crate::models::request::CreateJobInput;
+
+    fn running_job() -> JobSnapshot {
+        let mut job = JobSnapshot::new(
+            "job-upstream-wait-view".to_string(),
+            CreateJobInput::default(),
+            vec!["noop".to_string()],
+        );
+        job.status = JobStatusKind::Running;
+        job.stage = Some("translating".to_string());
+        job.stage_detail = Some("翻译中".to_string());
+        job
+    }
+
+    #[test]
+    fn stage_snapshot_serializes_upstream_wait_only_when_present() {
+        let job = running_job();
+        let wait = serde_json::from_value(serde_json::json!({
+            "provider": "deepseek",
+            "http_status": 429,
+            "reason": "rate_limited",
+            "retry_after_s": 2.5,
+            "attempt": 1,
+            "max_attempts": 3,
+            "started_at": "2026-12-08T00:00:00Z",
+            "until": "2026-12-08T00:00:02Z"
+        }))
+        .expect("wait view");
+        let live = LiveStageSnapshot {
+            display_stage: Some("translation".to_string()),
+            stage: Some("translating".to_string()),
+            substage: Some("translation_batches".to_string()),
+            lane: Some("main".to_string()),
+            stage_detail: Some("翻译中".to_string()),
+            progress_current: Some(2),
+            progress_total: Some(10),
+            progress_unit: Some("batch".to_string()),
+            upstream_wait: Some(wait),
+            background_stages: Vec::new(),
+        };
+
+        let snapshot = build_job_stage_view(&job, Some(&live))
+            .stage_snapshot
+            .expect("stage snapshot");
+        let payload = serde_json::to_value(snapshot).expect("serialize snapshot");
+        assert_eq!(payload["upstream_wait"]["provider"], "deepseek");
+        assert_eq!(payload["upstream_wait"]["http_status"], 429);
+
+        let no_wait = build_job_stage_view(&job, None)
+            .stage_snapshot
+            .expect("fallback stage snapshot");
+        let payload = serde_json::to_value(no_wait).expect("serialize legacy snapshot");
+        assert!(payload.get("upstream_wait").is_none());
+    }
 }

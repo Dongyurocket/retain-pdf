@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use crate::db::Db;
-use crate::models::domain::JobSnapshot;
+use crate::models::domain::{JobSnapshot, UpstreamWaitView};
 
 // Public live-stage projection stays here; event loading, child-event merging,
 // and snapshot selection are split out to keep the progress contract auditable.
@@ -23,6 +23,7 @@ pub struct LiveStageSnapshot {
     pub progress_current: Option<i64>,
     pub progress_total: Option<i64>,
     pub progress_unit: Option<String>,
+    pub upstream_wait: Option<UpstreamWaitView>,
     pub background_stages: Vec<LiveStageSnapshot>,
 }
 

@@ -81,6 +81,7 @@ pub struct AppConfig {
 #[derive(Clone, Copy, Debug)]
 pub struct WorkerCommandRuntimeConfig<'a> {
     pub python_bin: &'a str,
+    pub scripts_dir: &'a Path,
     pub python_entrypoint_mode: PythonWorkerEntrypointMode,
     pub run_provider_case_script: &'a Path,
     pub run_provider_ocr_script: &'a Path,
@@ -130,6 +131,7 @@ impl AppConfig {
     pub fn worker_command_runtime(&self) -> WorkerCommandRuntimeConfig<'_> {
         WorkerCommandRuntimeConfig {
             python_bin: &self.python_bin,
+            scripts_dir: &self.scripts_dir,
             python_entrypoint_mode: self.python_entrypoint_mode,
             run_provider_case_script: &self.run_provider_case_script,
             run_provider_ocr_script: &self.run_provider_ocr_script,

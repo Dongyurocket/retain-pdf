@@ -1,5 +1,5 @@
 use crate::models::api::JobEventRecord;
-use crate::models::domain::{job_stage_rank, JobStatusKind};
+use crate::models::domain::{job_stage_rank, JobStatusKind, UpstreamWaitView};
 
 use super::LiveStageSnapshot;
 
@@ -57,6 +57,7 @@ pub(super) fn select_live_stage_snapshot(
         progress_unit: progress_event
             .and_then(progress_unit)
             .or_else(|| fallback_progress.and_then(progress_unit)),
+        upstream_wait: selected_upstream_wait(selected),
         background_stages: latest_background_stages(items),
     })
 }
@@ -170,8 +171,17 @@ fn snapshot_from_background_event(item: &JobEventRecord) -> LiveStageSnapshot {
         progress_current: progress_current(item),
         progress_total: progress_total(item),
         progress_unit: progress_unit(item),
+        upstream_wait: selected_upstream_wait(item),
         background_stages: Vec::new(),
     }
+}
+
+fn selected_upstream_wait(item: &JobEventRecord) -> Option<UpstreamWaitView> {
+    let value = item
+        .payload
+        .as_ref()
+        .and_then(|payload| payload.get("upstream_wait"))?;
+    serde_json::from_value(value.clone()).ok()
 }
 
 fn latest_render_page_progress(items: &[JobEventRecord]) -> Option<&JobEventRecord> {
@@ -239,4 +249,79 @@ fn progress_unit(item: &JobEventRecord) -> Option<String> {
         .as_ref()
         .and_then(|progress| progress.unit.clone())
         .or_else(|| item.progress_unit.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::models::api::JobEventRecord;
+    use crate::models::domain::JobStatusKind;
+
+    use super::select_live_stage_snapshot;
+
+    fn progress_event(seq: i64, ts: &str, payload: serde_json::Value) -> JobEventRecord {
+        JobEventRecord {
+            job_id: "job-wait".to_string(),
+            seq,
+            ts: ts.to_string(),
+            created_at: ts.to_string(),
+            level: "info".to_string(),
+            user_stage: Some("translation".to_string()),
+            lane: Some("main".to_string()),
+            display_stage: Some("translation".to_string()),
+            stage: Some("translating".to_string()),
+            substage: Some("translation_batches".to_string()),
+            stage_detail: Some("翻译中".to_string()),
+            provider: Some("deepseek".to_string()),
+            provider_stage: None,
+            event: "stage_progress".to_string(),
+            event_type: Some("progress".to_string()),
+            raw_event_type: Some("stage_progress".to_string()),
+            raw: None,
+            progress: None,
+            message: "progress".to_string(),
+            progress_current: Some(2),
+            progress_total: Some(10),
+            progress_unit: Some("batch".to_string()),
+            retry_count: None,
+            elapsed_ms: None,
+            payload: Some(payload),
+        }
+    }
+
+    #[test]
+    fn live_stage_reads_wait_info_and_clears_it_on_null_transition() {
+        let wait = serde_json::json!({
+            "provider": "deepseek",
+            "http_status": 429,
+            "reason": "rate_limited",
+            "retry_after_s": 3.0,
+            "attempt": 1,
+            "max_attempts": 3,
+            "started_at": "2026-12-08T00:00:00Z",
+            "until": "2026-12-08T00:00:03Z"
+        });
+        let started = progress_event(
+            1,
+            "2026-12-08T00:00:00Z",
+            serde_json::json!({"upstream_wait": wait}),
+        );
+        let snapshot = select_live_stage_snapshot(&[started.clone()], &JobStatusKind::Running)
+            .expect("live snapshot");
+        assert_eq!(
+            snapshot
+                .upstream_wait
+                .as_ref()
+                .map(|value| value.http_status),
+            Some(429)
+        );
+
+        let ended = progress_event(
+            2,
+            "2026-12-08T00:00:03Z",
+            serde_json::json!({"upstream_wait": null, "upstream_wait_transition": "ended"}),
+        );
+        let snapshot = select_live_stage_snapshot(&[started, ended], &JobStatusKind::Running)
+            .expect("cleared live snapshot");
+        assert!(snapshot.upstream_wait.is_none());
+    }
 }

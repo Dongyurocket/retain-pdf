@@ -21,6 +21,9 @@ from services.translation.llm.shared.prompt_building import build_single_item_fa
 from services.translation.llm.shared.response_parsing import extract_json_text
 from services.translation.llm.shared.response_parsing import extract_single_item_translation_text
 from services.translation.llm.shared.response_parsing import unwrap_translation_shell
+from services.pipeline_shared.upstream_wait import error_code_from_exception
+from services.pipeline_shared.upstream_wait import upstream_wait_scope
+from services.pipeline_shared.upstream_wait import vendor_for_base_url
 
 
 DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
@@ -517,7 +520,17 @@ def request_chat_content(
                     f"{request_label}: retrying in {delay_secs:.2f}s ({delay_kind})",
                     flush=True,
                 )
-            time.sleep(delay_secs)
+            with upstream_wait_scope(
+                provider=vendor_for_base_url(base_url),
+                http_status=status_code,
+                wait_s=delay_secs,
+                attempt=attempt,
+                max_attempts=attempt_limit,
+                wait_source=delay_kind,
+                user_stage="translation",
+                code=error_code_from_exception(exc),
+            ):
+                time.sleep(delay_secs)
         attempt += 1
 
     if last_error is not None:

@@ -7,12 +7,14 @@ use crate::models::domain::ResolvedJobSpec;
 use crate::storage_paths::JobPaths;
 
 use super::entrypoints::{
+    domain_prewarm_command as build_domain_prewarm_entrypoint,
     normalize_ocr_command as build_normalize_entrypoint,
     render_only_command as build_render_only_entrypoint,
     translate_only_command as build_translate_only_entrypoint,
 };
 use super::stage_specs::{
-    write_normalize_stage_spec, write_render_stage_spec, write_translate_stage_spec,
+    write_domain_prewarm_stage_spec, write_normalize_stage_spec, write_render_stage_spec,
+    write_translate_stage_spec,
 };
 
 pub(crate) enum WorkerStageCommand<'a> {
@@ -31,6 +33,9 @@ pub(crate) enum WorkerStageCommand<'a> {
     Render {
         source_pdf_path: &'a Path,
         translations_dir: &'a Path,
+    },
+    DomainPrewarm {
+        source_pdf_path: &'a Path,
     },
 }
 
@@ -79,6 +84,15 @@ pub(crate) fn build_worker_stage_command(
             source_pdf_path,
             translations_dir,
         ),
+        WorkerStageCommand::DomainPrewarm { source_pdf_path } => {
+            let spec_path = write_domain_prewarm_stage_spec(request, job_paths, source_pdf_path)?;
+            let script_path = config.scripts_dir.join("entrypoints/domain_prewarm.py");
+            Ok(build_domain_prewarm_entrypoint(
+                config,
+                &script_path,
+                &spec_path,
+            ))
+        }
     }
 }
 

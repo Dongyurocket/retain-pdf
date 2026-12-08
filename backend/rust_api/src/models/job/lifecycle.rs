@@ -57,6 +57,7 @@ impl JobRecord {
             .clone()
             .unwrap_or_else(|| updated_at.clone());
         let failure = self.failure.clone();
+        let is_terminal = terminal_reason.is_some();
 
         let runtime = self.ensure_runtime_info();
         let previous_stage = runtime.current_stage.clone();
@@ -114,6 +115,9 @@ impl JobRecord {
             .and_then(|start| duration_ms_between(start, &finished_at));
         runtime.final_failure_category = failure.as_ref().map(|item| item.category.clone());
         runtime.final_failure_summary = failure.as_ref().map(|item| item.summary.clone());
+        if is_terminal {
+            runtime.upstream_wait = None;
+        }
     }
 
     fn replace_failure_info(&mut self, failure: Option<JobFailureInfo>) {

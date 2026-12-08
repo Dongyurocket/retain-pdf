@@ -233,6 +233,52 @@ mod tests {
     }
 
     #[test]
+    fn domain_prewarm_command_uses_stage_spec_and_no_cache_disables_translation_reuse() {
+        let config = test_config();
+        let mut request = build_request(WorkflowKind::Book);
+        request.ocr.no_cache = true;
+        let job_paths = build_paths(config.as_ref());
+        let source_pdf = Path::new("source.pdf");
+        let command = build_worker_stage_command(
+            &config.worker_command_runtime(),
+            &request,
+            &job_paths,
+            WorkerStageCommand::DomainPrewarm {
+                source_pdf_path: source_pdf,
+            },
+        )
+        .expect("build domain prewarm command");
+
+        assert!(contains(
+            &command,
+            &config
+                .scripts_dir
+                .join("entrypoints/domain_prewarm.py")
+                .to_string_lossy()
+                .to_string()
+        ));
+        let prewarm = read_spec_from_command(&command);
+        assert_eq!(prewarm["schema_version"], "domain-prewarm.stage.v1");
+        assert_eq!(prewarm["inputs"]["source_pdf"], "source.pdf");
+        assert_eq!(prewarm["params"]["no_cache"], true);
+        assert_eq!(
+            prewarm["params"]["credential_ref"],
+            format!("env:{TRANSLATION_API_KEY_ENV_NAME}")
+        );
+
+        let translate = translate_command(
+            config.as_ref(),
+            &request,
+            &job_paths,
+            Path::new("document.v1.json"),
+            source_pdf,
+            None,
+        );
+        let translate_spec = read_spec_from_command(&translate);
+        assert_eq!(translate_spec["params"]["options"]["bypass_cache"], true);
+    }
+
+    #[test]
     fn translate_only_command_uses_translation_stage_script() {
         let config = test_config();
         let request = build_request(WorkflowKind::Translate);
@@ -352,9 +398,15 @@ mod tests {
         assert!(!contains(&cmd, "--provider"));
         let spec_path = arg_value(&cmd, "--spec").expect("spec path");
         let spec_path_obj = Path::new(&spec_path);
-        assert_eq!(spec_path_obj.file_name().and_then(|v| v.to_str()), Some("normalize.spec.json"));
         assert_eq!(
-            spec_path_obj.parent().and_then(|v| v.file_name()).and_then(|v| v.to_str()),
+            spec_path_obj.file_name().and_then(|v| v.to_str()),
+            Some("normalize.spec.json")
+        );
+        assert_eq!(
+            spec_path_obj
+                .parent()
+                .and_then(|v| v.file_name())
+                .and_then(|v| v.to_str()),
             Some("specs")
         );
         let spec_json =

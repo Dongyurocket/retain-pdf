@@ -23,6 +23,7 @@ use self::translation_flow_stage::{
 };
 use self::translation_flow_support::finalize_parent_after_ocr;
 use super::attach_job_paths;
+use super::domain_prewarm::{start_domain_prewarm, DOMAIN_PREWARM_FINISH_TIMEOUT};
 use super::ocr_flow::{execute_ocr_job, sync_parent_with_ocr_child};
 use super::pipeline_plan::PipelinePlan;
 use super::ProcessRuntimeDeps;
@@ -120,14 +121,45 @@ async fn run_job_with_ocr(
     let source = load_translation_upload_source(deps.db.as_ref(), &parent_job)?;
     mark_parent_ocr_submitting(&deps, &mut parent_job)?;
     let ocr_child = create_ocr_child_job(&deps, &mut parent_job, &parent_job_paths, &source)?;
+    let domain_prewarm = start_domain_prewarm(
+        &deps,
+        &parent_job,
+        &parent_job_paths,
+        &source.source_pdf_path,
+    );
 
-    let ocr_finished = execute_ocr_job(
+    let ocr_result = execute_ocr_job(
         deps.clone(),
         ocr_child,
         Some(parent_job.job_id.clone()),
         Some(parent_job.job_id.clone()),
     )
-    .await?;
+    .await;
+    let ocr_finished = match ocr_result {
+        Ok(job) if matches!(&job.status, JobStatusKind::Succeeded) => {
+            if let Some(helper) = domain_prewarm {
+                helper.finish(DOMAIN_PREWARM_FINISH_TIMEOUT).await;
+            }
+            job
+        }
+        Ok(job) => {
+            if let Some(helper) = domain_prewarm {
+                let reason = if matches!(&job.status, JobStatusKind::Canceled) {
+                    "OCR canceled"
+                } else {
+                    "OCR finished without success"
+                };
+                helper.stop(reason).await;
+            }
+            job
+        }
+        Err(error) => {
+            if let Some(helper) = domain_prewarm {
+                helper.stop("OCR failed").await;
+            }
+            return Err(error);
+        }
+    };
     persist_runtime_job_with_resources(
         deps.db.as_ref(),
         &deps.persist.data_root,

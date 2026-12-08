@@ -3,7 +3,7 @@ use serde_json::Value;
 
 use crate::models::{
     JobFailureInfo, JobRuntimeInfo, JobStatusKind, OcrProviderDiagnostics, PublicResolvedJobSpec,
-    WorkflowKind,
+    UpstreamWaitView, WorkflowKind,
 };
 
 use super::super::common::{
@@ -196,6 +196,8 @@ pub struct JobStageSnapshotView {
     pub lane: Option<String>,
     pub stage_detail: Option<String>,
     pub progress: JobProgressView,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upstream_wait: Option<UpstreamWaitView>,
 }
 
 #[derive(Debug, Serialize)]

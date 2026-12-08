@@ -31,7 +31,12 @@ class DomainContextTimeoutError(TimeoutError):
 
 @contextmanager
 def _domain_context_deadline(timeout_secs: int):
-    if timeout_secs <= 0 or threading.current_thread() is not threading.main_thread():
+    if (
+        timeout_secs <= 0
+        or threading.current_thread() is not threading.main_thread()
+        or not hasattr(signal, "SIGALRM")
+        or not hasattr(signal, "setitimer")
+    ):
         yield
         return
     previous_handler = signal.getsignal(signal.SIGALRM)
@@ -120,7 +125,14 @@ def _shared_domain_context_path(preview_text: str, *, model: str) -> Path:
     import hashlib
 
     from foundation.config.paths import DOMAIN_CONTEXT_CACHE_DIR
+    from services.pipeline_shared.cache_ttl import prune_expired_once
+    from services.pipeline_shared.cache_ttl import ttl_seconds
 
+    prune_expired_once(
+        DOMAIN_CONTEXT_CACHE_DIR,
+        ttl=ttl_seconds("RETAIN_DOMAIN_CONTEXT_CACHE_TTL_DAYS", 90),
+        label="domain context cache",
+    )
     key = hashlib.sha256(f"{model}\n{preview_text.strip()}".encode("utf-8")).hexdigest()
     return DOMAIN_CONTEXT_CACHE_DIR / f"{key}.json"
 

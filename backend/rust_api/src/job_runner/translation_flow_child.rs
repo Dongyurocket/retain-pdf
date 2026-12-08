@@ -13,6 +13,7 @@ use crate::job_runner::{
 
 pub(super) struct TranslationUploadSource {
     pub(super) upload_id: String,
+    pub(super) source_pdf_path: std::path::PathBuf,
 }
 
 pub(super) fn load_translation_upload_source(
@@ -28,7 +29,10 @@ pub(super) fn load_translation_upload_source(
     if !std::path::Path::new(&upload.stored_path).exists() {
         return Err(anyhow!("uploaded file missing: {}", upload.stored_path));
     }
-    Ok(TranslationUploadSource { upload_id })
+    Ok(TranslationUploadSource {
+        upload_id,
+        source_pdf_path: std::path::PathBuf::from(upload.stored_path),
+    })
 }
 
 pub(super) fn mark_parent_ocr_submitting(

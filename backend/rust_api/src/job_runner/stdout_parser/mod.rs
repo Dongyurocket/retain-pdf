@@ -7,6 +7,7 @@ mod labels;
 mod metric_rules;
 mod stage_rules;
 mod state;
+mod upstream_wait;
 
 pub use failure::attach_provider_failure;
 pub use labels::{
@@ -26,6 +27,7 @@ pub fn apply_line(job: &mut JobSnapshot, line: &str) {
     job.append_log(stripped);
 
     artifact_rules::apply_artifact_line(job, stripped);
+    upstream_wait::apply_wait_line(job, stripped);
     metric_rules::apply_metric_line(job, stripped);
     stage_rules::apply_stage_line(job, stripped);
 }
@@ -134,6 +136,31 @@ mod tests {
             artifacts.translations_dir.as_deref(),
             Some("/tmp/translated")
         );
+    }
+
+    #[test]
+    fn apply_line_tracks_and_clears_structured_upstream_wait() {
+        let mut job = build_job();
+        apply_line(
+            &mut job,
+            r#"{"event_type":"stage_progress","payload":{"upstream_wait":{"provider":"deepseek","http_status":429,"reason":"rate_limited","retry_after_s":2.5,"attempt":1,"max_attempts":3,"started_at":"2026-12-08T00:00:00Z","until":"2026-12-08T00:00:02Z"}}}"#,
+        );
+        assert_eq!(
+            job.runtime
+                .as_ref()
+                .and_then(|runtime| runtime.upstream_wait.as_ref())
+                .map(|wait| wait.provider.as_str()),
+            Some("deepseek")
+        );
+
+        apply_line(
+            &mut job,
+            r#"{"event_type":"stage_progress","payload":{"upstream_wait":null,"upstream_wait_transition":"ended"}}"#,
+        );
+        assert!(job
+            .runtime
+            .as_ref()
+            .is_some_and(|runtime| runtime.upstream_wait.is_none()));
     }
 
     #[test]

@@ -17,6 +17,7 @@ from services.network.retry import stepped_poll_interval
 from services.network.retry import direct_session
 from services.network.retry import request_with_retry
 from services.network.retry import sanitize_url_for_log
+from services.pipeline_shared.upstream_wait import upstream_wait_scope
 
 
 MINERU_BASE_URL = "https://mineru.net"
@@ -71,6 +72,16 @@ def request_mineru(method: str, url: str, *, timeout: int, **kwargs: Any) -> req
             attempts=_retry_attempts(),
             backoff_seconds=_retry_backoff_seconds(),
             label="MinerU",
+            wait_context_factory=lambda status, delay, attempt, maximum, source, code: upstream_wait_scope(
+                provider="mineru",
+                http_status=status,
+                wait_s=delay,
+                attempt=attempt,
+                max_attempts=maximum,
+                wait_source=source,
+                user_stage="ocr",
+                code=code,
+            ),
             **kwargs,
         )
     except RetainRateLimitError as err:

@@ -15,6 +15,8 @@ from services.network.retry import RetainRateLimitError
 from services.network.retry import direct_session
 from services.network.retry import request_with_retry
 from services.network.retry import stepped_poll_interval
+from services.pipeline_shared.upstream_wait import error_code_from_body
+from services.pipeline_shared.upstream_wait import upstream_wait_scope
 from services.ocr_provider.provider_config import normalize_paddle_model_name
 
 
@@ -105,6 +107,16 @@ def _request_with_retry(method: str, url: str, *, timeout: int, **kwargs: Any) -
             attempts=_retry_attempts(),
             backoff_seconds=_retry_backoff_seconds(),
             label="Paddle OCR",
+            wait_context_factory=lambda status, delay, attempt, maximum, source, code: upstream_wait_scope(
+                provider="paddle",
+                http_status=status,
+                wait_s=delay,
+                attempt=attempt,
+                max_attempts=maximum,
+                wait_source=source,
+                user_stage="ocr",
+                code=code,
+            ),
             **kwargs,
         )
     except RetainRateLimitError as err:
@@ -217,8 +229,25 @@ def _check_submit_response(response: requests.Response, *, stage: str) -> dict[s
 def _submit_with_retry(send: Callable[[], requests.Response]) -> requests.Response:
     attempts = min(5, _retry_attempts())
 
-    def wait(attempt: int) -> None:
-        time.sleep(min(8.0, _retry_backoff_seconds() * (2 ** attempt)))
+    def wait(
+        attempt: int,
+        *,
+        http_status: int | None = None,
+        code: str | None = None,
+        wait_source: str = "backoff",
+    ) -> None:
+        delay = min(8.0, _retry_backoff_seconds() * (2 ** attempt))
+        with upstream_wait_scope(
+            provider="paddle",
+            http_status=http_status,
+            wait_s=delay,
+            attempt=attempt + 1,
+            max_attempts=attempts,
+            wait_source=wait_source,
+            user_stage="ocr",
+            code=code,
+        ):
+            time.sleep(delay)
 
     for attempt in range(attempts):
         try:
@@ -236,13 +265,24 @@ def _submit_with_retry(send: Callable[[], requests.Response]) -> requests.Respon
                 transient_envelope = False
             transient_status = response.status_code in {429, 500, 502, 503, 504}
             if (transient_envelope or transient_status) and attempt + 1 < attempts:
-                wait(attempt)
+                wait(
+                    attempt,
+                    http_status=response.status_code,
+                    code=error_code_from_body(str(getattr(response, "text", "") or "")),
+                    wait_source="backoff",
+                )
                 continue
             return response
         except (PaddleNetworkError, RetainRateLimitError, requests.RequestException) as exc:
             if attempt + 1 >= attempts:
                 raise
-            wait(attempt)
+            response = getattr(exc, "response", None)
+            status = getattr(response, "status_code", None)
+            wait(
+                attempt,
+                http_status=status,
+                code=error_code_from_body(str(getattr(response, "text", "") or "")),
+            )
     raise RuntimeError("Paddle submit failed without a response")
 
 

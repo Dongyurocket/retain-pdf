@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import sys
+import signal
 import tempfile
 import time
 from contextlib import nullcontext
 from pathlib import Path
 
+import pytest
 
 REPO_SCRIPTS_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_SCRIPTS_ROOT))
@@ -307,6 +309,8 @@ def test_domain_context_raw_response_round_trip() -> None:
 
 
 def test_domain_context_deadline_interrupts_slow_call() -> None:
+    if not hasattr(signal, "SIGALRM") or not hasattr(signal, "setitimer"):
+        pytest.skip("SIGALRM interval timers are not available on this platform")
     started = time.perf_counter()
     try:
         with domain_context._domain_context_deadline(1):

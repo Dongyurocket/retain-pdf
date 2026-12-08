@@ -3,7 +3,9 @@ from __future__ import annotations
 import os
 import random
 import time
+from contextlib import nullcontext
 from typing import Any
+from typing import Callable
 from urllib.parse import urlsplit
 from urllib.parse import urlunsplit
 
@@ -110,6 +112,10 @@ def request_with_retry(
     attempts: int,
     backoff_seconds: float,
     label: str,
+    wait_context_factory: Callable[
+        [int | None, float, int, int, str, str | None], Any
+    ]
+    | None = None,
     **kwargs: Any,
 ) -> requests.Response:
     last_error: Exception | None = None
@@ -139,9 +145,11 @@ def request_with_retry(
                 retry_after = str(err.response.headers.get("Retry-After", "") or "").strip()
             if retry_after.isdigit():
                 sleep_seconds = float(max(1, int(retry_after)))
+                wait_source = "retry_after"
             else:
                 sleep_seconds = min(30.0, backoff_seconds * (2 ** max(0, attempt - 1)))
                 sleep_seconds += random.uniform(0.0, max(0.1, sleep_seconds * 0.25))
+                wait_source = "backoff"
             if status_code == 429:
                 accumulated_rate_limit_wait += sleep_seconds
                 if accumulated_rate_limit_wait > RATE_LIMIT_WAIT_MAX_SECONDS:
@@ -153,7 +161,36 @@ def request_with_retry(
                 f"status={status_code or ''} error={type(err).__name__}: {err}; sleep={sleep_seconds:.2f}s",
                 flush=True,
             )
-            time.sleep(sleep_seconds)
+            code = None
+            if (
+                wait_context_factory is not None
+                and isinstance(err, requests.HTTPError)
+                and err.response is not None
+            ):
+                try:
+                    payload = err.response.json()
+                    error = payload.get("error") if isinstance(payload, dict) else None
+                    raw_code = error.get("code") if isinstance(error, dict) else None
+                    if raw_code is None and isinstance(payload, dict):
+                        raw_code = payload.get("code")
+                    if isinstance(raw_code, (str, int)) and not isinstance(raw_code, bool):
+                        code = str(raw_code)[:64] or None
+                except (AttributeError, TypeError, ValueError, requests.RequestException):
+                    code = None
+            wait_context = (
+                wait_context_factory(
+                    status_code,
+                    sleep_seconds,
+                    attempt,
+                    attempts,
+                    wait_source,
+                    code,
+                )
+                if wait_context_factory is not None
+                else nullcontext()
+            )
+            with wait_context:
+                time.sleep(sleep_seconds)
     assert last_error is not None
     if isinstance(last_error, requests.HTTPError) and last_error.response is not None:
         status_code = int(last_error.response.status_code)

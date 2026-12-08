@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import json
+import copy
+import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from dataclasses import field
 from datetime import datetime
 from datetime import timezone
 from pathlib import Path
@@ -60,6 +63,14 @@ _ACTIVE_PROGRESS_SNAPSHOT: ContextVar[dict[tuple[str, str, str], int] | None] = 
     "active_progress_snapshot",
     default=None,
 )
+_PROCESS_PIPELINE_EVENT_WRITER: "PipelineEventWriter | None" = None
+_PROCESS_WRITER_LOCK = threading.Lock()
+_BACKGROUND_SUBSTAGES = {"render_prewarm"}
+_WAIT_DEFAULT_STAGE = {
+    "ocr": "ocr_processing",
+    "translation": "translating",
+    "render": "rendering",
+}
 
 
 def semantic_event_type(event_type: str) -> str:
@@ -146,6 +157,9 @@ class PipelineEventWriter:
     workflow: str = ""
     provider: str = ""
     _seq: int = 0
+    _lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
+    _last_main_records: dict[str, dict[str, Any]] = field(default_factory=dict, repr=False, compare=False)
+    _upstream_waits: dict[str, dict[str, Any]] = field(default_factory=dict, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if not self.path.exists():
@@ -177,10 +191,44 @@ class PipelineEventWriter:
         elapsed_ms: int | None = None,
         payload: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        with self._lock:
+            return self._emit_locked(
+                level=level,
+                stage=stage,
+                event_type=event_type,
+                substage=substage,
+                message=message,
+                stage_detail=stage_detail,
+                provider=provider,
+                provider_stage=provider_stage,
+                progress_current=progress_current,
+                progress_total=progress_total,
+                retry_count=retry_count,
+                elapsed_ms=elapsed_ms,
+                payload=payload,
+            )
+
+    def _emit_locked(
+        self,
+        *,
+        level: str,
+        stage: str,
+        event_type: str,
+        substage: str,
+        message: str,
+        stage_detail: str,
+        provider: str,
+        provider_stage: str,
+        progress_current: int | None,
+        progress_total: int | None,
+        retry_count: int | None,
+        elapsed_ms: int | None,
+        payload: dict[str, Any] | None,
+    ) -> dict[str, Any]:
         self.logs_dir.mkdir(parents=True, exist_ok=True)
         self._seq += 1
         provider_value = (provider or self.provider).strip()
-        payload_value = payload or {}
+        payload_value = dict(payload or {})
         user_stage = normalize_user_stage(payload_value.get("user_stage") or user_stage_for_stage(stage))
         substage_value = str(substage or payload_value.get("substage") or provider_stage or "").strip()
         progress_unit = progress_unit_for_stage(stage, event_type, payload_value)
@@ -213,23 +261,121 @@ class PipelineEventWriter:
             "elapsed_ms": elapsed_ms,
             "payload": payload_value,
         }
+        is_observation = record["event_type"] in {"stage_transition", "stage_progress"}
+        main_lane = substage_value not in _BACKGROUND_SUBSTAGES
+        active_wait = self._upstream_waits.get(user_stage) if user_stage and main_lane else None
+        if active_wait is not None and "upstream_wait" not in payload_value:
+            payload_value["upstream_wait"] = dict(active_wait["info"])
+            record["payload"] = payload_value
+        if is_observation and user_stage and main_lane:
+            self._last_main_records[user_stage] = record
         with self.path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, ensure_ascii=False))
             handle.write("\n")
+        if is_observation and (
+            "upstream_wait_transition" in payload_value
+            or payload_value.get("upstream_wait") is not None
+        ):
+            # Wait transitions cross the worker boundary as structured stdout;
+            # other stage observations remain in JSONL as before.
+            print(json.dumps(record, ensure_ascii=False), flush=True)
         return record
+
+    def begin_upstream_wait(
+        self, *, user_stage: str, info: dict[str, Any], message: str
+    ) -> None:
+        user_stage = normalize_user_stage(user_stage)
+        with self._lock:
+            state = self._upstream_waits.get(user_stage)
+            if state is not None:
+                state["count"] += 1
+                if str(info.get("until") or "") >= str(state["info"].get("until") or ""):
+                    state["info"] = dict(info)
+                return
+            self._upstream_waits[user_stage] = {"count": 1, "info": dict(info)}
+            self._emit_wait_transition(
+                user_stage=user_stage,
+                info=dict(info),
+                transition="started",
+                message=message,
+            )
+
+    def end_upstream_wait(self, *, user_stage: str, message: str) -> None:
+        user_stage = normalize_user_stage(user_stage)
+        with self._lock:
+            state = self._upstream_waits.get(user_stage)
+            if state is None:
+                return
+            state["count"] -= 1
+            if state["count"] > 0:
+                return
+            self._upstream_waits.pop(user_stage, None)
+            self._emit_wait_transition(
+                user_stage=user_stage,
+                info=None,
+                transition="ended",
+                message=message,
+            )
+
+    def _emit_wait_transition(
+        self,
+        *,
+        user_stage: str,
+        info: dict[str, Any] | None,
+        transition: str,
+        message: str,
+    ) -> None:
+        previous = self._last_main_records.get(user_stage, {})
+        payload = copy.deepcopy(previous.get("payload") or {})
+        payload["user_stage"] = user_stage
+        payload["upstream_wait"] = info
+        payload["upstream_wait_transition"] = transition
+        stage = str(previous.get("stage") or _WAIT_DEFAULT_STAGE.get(user_stage, user_stage))
+        substage = str(previous.get("substage") or "")
+        self._emit_locked(
+            level="warning" if info is not None else "info",
+            stage=stage,
+            event_type="stage_progress",
+            substage=substage,
+            message=message,
+            stage_detail=str(previous.get("stage_detail") or message),
+            provider=str(previous.get("provider") or self.provider),
+            provider_stage=str(previous.get("provider_stage") or ""),
+            progress_current=previous.get("progress_current"),
+            progress_total=previous.get("progress_total"),
+            retry_count=None,
+            elapsed_ms=None,
+            payload=payload,
+        )
 
 
 @contextmanager
 def pipeline_event_writer_scope(writer: PipelineEventWriter):
+    global _PROCESS_PIPELINE_EVENT_WRITER
     token = _ACTIVE_PIPELINE_EVENT_WRITER.set(writer)
+    with _PROCESS_WRITER_LOCK:
+        previous_process_writer = _PROCESS_PIPELINE_EVENT_WRITER
+        _PROCESS_PIPELINE_EVENT_WRITER = writer
     try:
         yield writer
     finally:
         _ACTIVE_PIPELINE_EVENT_WRITER.reset(token)
+        with _PROCESS_WRITER_LOCK:
+            if _PROCESS_PIPELINE_EVENT_WRITER is writer:
+                _PROCESS_PIPELINE_EVENT_WRITER = previous_process_writer
 
 
 def get_active_pipeline_event_writer() -> PipelineEventWriter | None:
     return _ACTIVE_PIPELINE_EVENT_WRITER.get()
+
+
+def get_process_pipeline_event_writer() -> PipelineEventWriter | None:
+    """Return the current writer, including the process fallback for worker threads."""
+    writer = _ACTIVE_PIPELINE_EVENT_WRITER.get()
+    if writer is not None:
+        return writer
+    with _PROCESS_WRITER_LOCK:
+        return _PROCESS_PIPELINE_EVENT_WRITER
 
 
 def emit_pipeline_event(

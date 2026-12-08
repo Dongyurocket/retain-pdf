@@ -2,12 +2,48 @@ use anyhow::Result;
 use chrono::{Duration as ChronoDuration, SecondsFormat, Utc};
 use rusqlite::params;
 
-use crate::models::domain::{JobStatusKind, UploadRecord};
+use crate::models::domain::{JobSnapshot, JobStatusKind, UploadRecord};
 use crate::storage_paths::resolve_data_path;
 
+use super::rows::{row_to_job_snapshot, JOB_SELECT_SQL};
 use super::Db;
 
 impl Db {
+    /// Successful jobs are the only candidates for duplicate-intermediate cleanup.
+    pub fn succeeded_jobs_for_cleanup(&self) -> Result<Vec<JobSnapshot>> {
+        self.jobs_with_statuses(&[JobStatusKind::Succeeded])
+    }
+
+    /// Queued and running jobs protect any job directories they reference.
+    pub fn active_jobs_for_cleanup(&self) -> Result<Vec<JobSnapshot>> {
+        self.jobs_with_statuses(&[JobStatusKind::Queued, JobStatusKind::Running])
+    }
+
+    fn jobs_with_statuses(&self, statuses: &[JobStatusKind]) -> Result<Vec<JobSnapshot>> {
+        let encoded = statuses
+            .iter()
+            .map(serde_json::to_string)
+            .collect::<serde_json::Result<Vec<_>>>()?;
+        if encoded.is_empty() {
+            return Ok(Vec::new());
+        }
+        let placeholders = vec!["?"; encoded.len()].join(", ");
+        let query = format!(
+            "{JOB_SELECT_SQL} WHERE jobs.status_json IN ({placeholders}) ORDER BY jobs.job_id"
+        );
+        let conn = self.connect()?;
+        let mut stmt = conn.prepare(&query)?;
+        let rows = stmt.query_map(
+            rusqlite::params_from_iter(encoded.iter()),
+            row_to_job_snapshot,
+        )?;
+        let mut jobs = Vec::new();
+        for row in rows {
+            jobs.push(row?);
+        }
+        Ok(jobs)
+    }
+
     /// Deletes rows from `events` older than `retention_days` whose owning
     /// job has already reached a terminal state (succeeded / failed /
     /// canceled). Events belonging to jobs that are still `queued` or
@@ -256,11 +292,8 @@ mod tests {
 
         for id in ["upload-orphan", "upload-referenced", "upload-recent"] {
             fs::create_dir_all(fs.data_root.join("uploads").join(id)).expect("upload dir");
-            fs::write(
-                fs.data_root.join("uploads").join(id).join("a.pdf"),
-                b"pdf",
-            )
-            .expect("write upload file");
+            fs::write(fs.data_root.join("uploads").join(id).join("a.pdf"), b"pdf")
+                .expect("write upload file");
         }
 
         let make_record = |upload_id: &str, uploaded_at: &str| UploadRecord {
@@ -287,7 +320,8 @@ mod tests {
         db.save_upload(&make_record("upload-recent", &recent_ts))
             .expect("save recent upload");
 
-        let mut referencing_job = job_with_status("job-referencing-upload", JobStatusKind::Succeeded);
+        let mut referencing_job =
+            job_with_status("job-referencing-upload", JobStatusKind::Succeeded);
         referencing_job.upload_id = Some("upload-referenced".to_string());
         db.save_job(&referencing_job)
             .expect("save job referencing upload");
@@ -338,5 +372,39 @@ mod tests {
         let orphans = db.cleanup_orphaned_uploads(0).expect("cleanup disabled");
         assert!(orphans.is_empty());
         assert!(db.get_upload("upload-orphan").is_ok());
+    }
+
+    #[test]
+    fn cleanup_job_queries_select_only_succeeded_candidates_and_active_references() {
+        let fs = TestDbFs::new("cleanup-job-statuses");
+        let db = fs.db();
+        db.init().expect("init db");
+        for (job_id, status) in [
+            ("succeeded", JobStatusKind::Succeeded),
+            ("failed", JobStatusKind::Failed),
+            ("canceled", JobStatusKind::Canceled),
+            ("queued", JobStatusKind::Queued),
+            ("running", JobStatusKind::Running),
+        ] {
+            db.save_job(&job_with_status(job_id, status))
+                .expect("save job");
+        }
+
+        let succeeded = db.succeeded_jobs_for_cleanup().expect("succeeded jobs");
+        let active = db.active_jobs_for_cleanup().expect("active jobs");
+        assert_eq!(
+            succeeded
+                .iter()
+                .map(|job| job.job_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["succeeded"]
+        );
+        assert_eq!(
+            active
+                .iter()
+                .map(|job| job.job_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["queued", "running"]
+        );
     }
 }

@@ -29,16 +29,14 @@ impl RunningServers {
 }
 
 async fn bind_listener(addr: SocketAddr, role: &str) -> Result<tokio::net::TcpListener> {
-    tokio::net::TcpListener::bind(addr)
-        .await
-        .with_context(|| {
-            format!(
-                "failed to bind {role} on {addr}: the port is unavailable. \
+    tokio::net::TcpListener::bind(addr).await.with_context(|| {
+        format!(
+            "failed to bind {role} on {addr}: the port is unavailable. \
                  On Windows it may be reserved by Hyper-V/WSL2/Docker even with no listener \
                  (check `netsh int ipv4 show excludedportrange protocol=tcp`); \
                  set RUST_API_PORT / RUST_API_SIMPLE_PORT to use a different port"
-            )
-        })
+        )
+    })
 }
 
 async fn serve_with_shutdown(
@@ -55,10 +53,18 @@ async fn serve_with_shutdown(
     // background retention sweeps touching their fixtures.
     let retention_settings = RetentionSettings::from_env();
     log_startup_settings(&retention_settings);
-    if let Err(error) = run_cleanup_once(&retention_settings, state.db.as_ref()) {
+    if let Err(error) = run_cleanup_once(
+        &retention_settings,
+        state.db.as_ref(),
+        &state.config.data_root,
+    ) {
         tracing::warn!("startup retention cleanup sweep failed: {error:#}");
     }
-    let _cleanup_handle = spawn_periodic_cleanup(retention_settings, state.db.clone());
+    let _cleanup_handle = spawn_periodic_cleanup(
+        retention_settings,
+        state.db.clone(),
+        state.config.data_root.clone(),
+    );
 
     let app = build_app(state.clone());
     let simple_app = build_simple_app(state);

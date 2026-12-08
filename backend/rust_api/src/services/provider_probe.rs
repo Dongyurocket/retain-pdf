@@ -49,6 +49,14 @@ pub struct DeepSeekTokenValidationRequest {
     pub api_key: String,
     #[serde(default)]
     pub base_url: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default = "default_deepseek_probe_protocol")]
+    pub api_protocol: String,
+}
+
+fn default_deepseek_probe_protocol() -> String {
+    "openai".to_string()
 }
 
 #[derive(Debug, Serialize)]
@@ -83,13 +91,18 @@ pub struct DeepSeekBalanceView {
 /// `allow_private_urls` is the per-deployment escape hatch
 /// (`RUST_API_ALLOW_PRIVATE_PROVIDER_URLS=1`) for self-hosted setups (e.g. a
 /// local Ollama/OpenAI-compatible endpoint on `localhost`).
-fn validate_provider_base_url(raw_base_url: &str, allow_private_urls: bool) -> Result<(), AppError> {
+fn validate_provider_base_url(
+    raw_base_url: &str,
+    allow_private_urls: bool,
+) -> Result<(), AppError> {
     let trimmed = raw_base_url.trim();
     let parsed = url::Url::parse(trimmed)
         .map_err(|_| AppError::bad_request("base_url must be a valid absolute http(s) URL"))?;
 
     if parsed.scheme() != "http" && parsed.scheme() != "https" {
-        return Err(AppError::bad_request("base_url scheme must be http or https"));
+        return Err(AppError::bad_request(
+            "base_url scheme must be http or https",
+        ));
     }
 
     if !parsed.username().is_empty() || parsed.password().is_some() {
@@ -254,6 +267,12 @@ pub async fn validate_deepseek_token_view(
         .timeout(std::time::Duration::from_secs(runtime.probe_timeout_secs))
         .build()
         .map_err(|err| AppError::internal(format!("build deepseek probe client failed: {err}")))?;
+    let model = payload.model.trim();
+    if !model.is_empty() && payload.api_protocol.trim().eq_ignore_ascii_case("openai") {
+        return Ok(
+            probe_openai_chat_completion(&client, api_key, model, base_url, checked_at).await,
+        );
+    }
     let models_url = format!("{}/models", base_url.trim_end_matches('/'));
 
     let response = client.get(&models_url).bearer_auth(api_key).send().await;
@@ -319,10 +338,233 @@ fn normalize_deepseek_base_url(raw: &str, runtime: &DeepSeekRuntimeConfig) -> St
 
 fn deepseek_balance_url(base_url: &str, runtime: &DeepSeekRuntimeConfig) -> Option<String> {
     let trimmed = base_url.trim();
-    if trimmed.is_empty() || trimmed.contains("api.deepseek.com") {
+    let official_host = url::Url::parse(trimmed)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
+        .is_some_and(|host| host == "api.deepseek.com");
+    if trimmed.is_empty() || official_host {
         Some(runtime.balance_url.clone())
     } else {
         None
+    }
+}
+
+async fn probe_openai_chat_completion(
+    client: &reqwest::Client,
+    api_key: &str,
+    model: &str,
+    base_url: String,
+    checked_at: String,
+) -> MineruTokenValidationView {
+    let chat_url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
+    let send = |token_field: &str, token_limit: u32| {
+        let mut body = serde_json::json!({
+            "model": model,
+            "messages": [{"role": "user", "content": "ping"}],
+            "stream": false,
+        });
+        body[token_field] = serde_json::json!(token_limit);
+        client
+            .post(&chat_url)
+            .bearer_auth(api_key)
+            .json(&body)
+            .send()
+    };
+    let mut reply = match send("max_tokens", 1).await {
+        Ok(response) => ProbeReply::read(response).await,
+        Err(error) => {
+            return classify_deepseek_probe_transport_error(error, base_url, checked_at);
+        }
+    };
+    if reply.status == reqwest::StatusCode::BAD_REQUEST
+        && UpstreamProbeError::parse(&reply.body).wants_max_completion_tokens()
+    {
+        reply = match send("max_completion_tokens", 16).await {
+            Ok(response) => ProbeReply::read(response).await,
+            Err(error) => {
+                return classify_deepseek_probe_transport_error(error, base_url, checked_at);
+            }
+        };
+    }
+    classify_openai_chat_probe_reply(reply, model, base_url, checked_at)
+}
+
+struct ProbeReply {
+    status: reqwest::StatusCode,
+    trace_id: Option<String>,
+    body: String,
+}
+
+impl ProbeReply {
+    async fn read(response: reqwest::Response) -> Self {
+        let status = response.status();
+        let trace_id = response
+            .headers()
+            .get("x-request-id")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        let body = response.text().await.unwrap_or_default();
+        Self {
+            status,
+            trace_id,
+            body,
+        }
+    }
+}
+
+#[derive(Default)]
+struct UpstreamProbeError {
+    message: Option<String>,
+    code: Option<String>,
+    param: Option<String>,
+}
+
+impl UpstreamProbeError {
+    fn parse(body: &str) -> Self {
+        let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+        let error = parsed.get("error").unwrap_or(&Value::Null);
+        let text = |value: Option<&Value>| {
+            value
+                .and_then(Value::as_str)
+                .filter(|text| !text.trim().is_empty())
+                .map(str::to_string)
+        };
+        Self {
+            message: summarize_deepseek_error_payload(body),
+            code: text(error.get("code")).or_else(|| text(parsed.get("code"))),
+            param: text(error.get("param")),
+        }
+    }
+
+    fn wants_max_completion_tokens(&self) -> bool {
+        self.param.as_deref() == Some("max_tokens")
+            || self
+                .message
+                .as_deref()
+                .is_some_and(|message| message.contains("max_completion_tokens"))
+    }
+
+    fn rejected_parameter(&self) -> Option<String> {
+        let code = self.code.as_deref().unwrap_or_default();
+        if code == "model_not_found" || self.param.as_deref() == Some("model") {
+            return None;
+        }
+        let lowered = self.message.as_deref().unwrap_or_default().to_lowercase();
+        let rejected = matches!(
+            code,
+            "unsupported_parameter" | "unsupported_value" | "invalid_parameter"
+        ) || self.param.is_some()
+            || lowered.contains("unsupported parameter")
+            || lowered.contains("unsupported value");
+        rejected.then(|| self.param.clone().unwrap_or_default())
+    }
+}
+
+fn classify_openai_chat_probe_reply(
+    reply: ProbeReply,
+    model: &str,
+    base_url: String,
+    checked_at: String,
+) -> MineruTokenValidationView {
+    let ProbeReply {
+        status: status_code,
+        trace_id,
+        body,
+    } = reply;
+    if status_code.is_success() {
+        return MineruTokenValidationView {
+            ok: true,
+            status: "valid",
+            summary: format!("DeepSeek API Key 与模型 {model} 可用"),
+            retryable: false,
+            provider_code: Some(status_code.as_u16().to_string()),
+            provider_message: Some("chat completion probe ok".to_string()),
+            operator_hint: None,
+            trace_id,
+            base_url,
+            checked_at,
+        };
+    }
+
+    let upstream = UpstreamProbeError::parse(&body);
+    let unauthorized = matches!(
+        status_code,
+        reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
+    );
+    let rejected_parameter = if status_code.is_client_error() && !unauthorized {
+        upstream.rejected_parameter()
+    } else {
+        None
+    };
+    let model_unavailable = !unauthorized
+        && rejected_parameter.is_none()
+        && (status_code == reqwest::StatusCode::NOT_FOUND
+            || upstream.code.as_deref() == Some("model_not_found")
+            || upstream.message.as_deref().is_some_and(|message| {
+                let lowered = message.to_lowercase();
+                lowered.contains("model")
+                    && (lowered.contains("not found")
+                        || lowered.contains("does not exist")
+                        || lowered.contains("unavailable"))
+            }));
+    let (status, summary, retryable, operator_hint) = if unauthorized {
+        (
+            "unauthorized",
+            "DeepSeek API Key 无效".to_string(),
+            false,
+            Some("请确认 Key 与所选 API 服务是否匹配。".to_string()),
+        )
+    } else if let Some(param) = rejected_parameter.as_deref() {
+        let parameter = if param.is_empty() {
+            "检测请求的参数".to_string()
+        } else {
+            format!("参数 {param}")
+        };
+        (
+            "provider_error",
+            format!("Key 和模型 {model} 已被接受，但服务商不接受{parameter}"),
+            false,
+            Some("这是探测请求的参数兼容问题，不代表翻译请求不可用。".to_string()),
+        )
+    } else if model_unavailable {
+        (
+            "model_unavailable",
+            format!("模型 {model} 不存在或当前 Key 无权访问"),
+            false,
+            None,
+        )
+    } else if status_code.is_server_error() {
+        (
+            "network_error",
+            "DeepSeek 连通性校验失败".to_string(),
+            true,
+            None,
+        )
+    } else {
+        (
+            "provider_error",
+            format!("DeepSeek 接口返回 {}", status_code.as_u16()),
+            true,
+            None,
+        )
+    };
+    let provider_message = match (upstream.message, upstream.code) {
+        (Some(message), Some(code)) if !message.contains(&code) => {
+            Some(format!("{message}（{code}）"))
+        }
+        (message, _) => message,
+    };
+    MineruTokenValidationView {
+        ok: false,
+        status,
+        summary,
+        retryable,
+        provider_code: Some(status_code.as_u16().to_string()),
+        provider_message,
+        operator_hint,
+        trace_id,
+        base_url,
+        checked_at,
     }
 }
 
@@ -760,8 +1002,17 @@ fn classify_paddle_probe_error(
 
 #[cfg(test)]
 mod tests {
-    use super::{classify_paddle_probe_error, classify_probe_error, validate_provider_base_url};
+    use super::{
+        classify_paddle_probe_error, classify_probe_error, deepseek_balance_url,
+        validate_deepseek_token_view, validate_provider_base_url, DeepSeekTokenValidationRequest,
+    };
+    use crate::config::DeepSeekRuntimeConfig;
     use crate::ocr_provider::paddle::PaddleProviderError;
+    use axum::http::StatusCode;
+    use axum::routing::post;
+    use axum::Json;
+    use serde_json::Value;
+    use std::sync::{Arc, Mutex};
 
     #[test]
     fn validate_provider_base_url_allows_public_https_host() {
@@ -816,6 +1067,133 @@ mod tests {
     fn validate_provider_base_url_allow_private_urls_escape_hatch() {
         assert!(validate_provider_base_url("http://127.0.0.1:11434", true).is_ok());
         assert!(validate_provider_base_url("http://localhost:11434", true).is_ok());
+    }
+
+    #[test]
+    fn deepseek_balance_endpoint_is_only_used_for_the_official_host() {
+        let runtime = DeepSeekRuntimeConfig {
+            default_base_url: "https://api.deepseek.com/v1".to_string(),
+            balance_url: "https://api.deepseek.com/user/balance".to_string(),
+            probe_timeout_secs: 5,
+            allow_private_urls: true,
+        };
+        assert_eq!(
+            deepseek_balance_url("https://api.deepseek.com/v1", &runtime),
+            Some(runtime.balance_url.clone())
+        );
+        assert_eq!(
+            deepseek_balance_url("https://api.deepseek.com.attacker.invalid/v1", &runtime),
+            None
+        );
+        assert_eq!(
+            deepseek_balance_url("https://proxy.example/api.deepseek.com/v1", &runtime),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn openai_chat_probe_retries_max_tokens_with_max_completion_tokens() {
+        let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let recorder = seen.clone();
+        let router = axum::Router::new().route(
+            "/v1/chat/completions",
+            post(move |Json(body): Json<Value>| {
+                let recorder = recorder.clone();
+                async move {
+                    recorder.lock().unwrap().push(body.clone());
+                    if body.get("max_tokens").is_some() {
+                        (
+                            StatusCode::BAD_REQUEST,
+                            Json(serde_json::json!({"error": {
+                                "message": "Unsupported parameter: max_tokens. Use max_completion_tokens instead.",
+                                "param": "max_tokens",
+                                "code": "unsupported_parameter"
+                            }})),
+                        )
+                    } else {
+                        (
+                            StatusCode::OK,
+                            Json(serde_json::json!({"choices": [{"message": {"content": "pong"}}]})),
+                        )
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        let runtime = DeepSeekRuntimeConfig {
+            default_base_url: format!("http://{address}/v1"),
+            balance_url: String::new(),
+            probe_timeout_secs: 5,
+            allow_private_urls: true,
+        };
+
+        let view = validate_deepseek_token_view(
+            DeepSeekTokenValidationRequest {
+                api_key: "sk-test".to_string(),
+                base_url: format!("http://{address}/v1"),
+                model: "gpt-test".to_string(),
+                api_protocol: "openai".to_string(),
+            },
+            runtime,
+        )
+        .await
+        .expect("probe result");
+
+        assert!(view.ok, "{}", view.summary);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0]["max_tokens"], 1);
+        assert_eq!(seen[1]["max_completion_tokens"], 16);
+        assert!(seen[1].get("max_tokens").is_none());
+    }
+
+    #[tokio::test]
+    async fn parameter_rejection_is_neither_model_unavailable_nor_auth_failure() {
+        let router = axum::Router::new().route(
+            "/v1/chat/completions",
+            post(|| async {
+                (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({"error": {
+                        "message": "Unsupported value: stream is not supported with this model.",
+                        "param": "stream",
+                        "code": "unsupported_value"
+                    }})),
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        let runtime = DeepSeekRuntimeConfig {
+            default_base_url: format!("http://{address}/v1"),
+            balance_url: String::new(),
+            probe_timeout_secs: 5,
+            allow_private_urls: true,
+        };
+
+        let view = validate_deepseek_token_view(
+            DeepSeekTokenValidationRequest {
+                api_key: "sk-test".to_string(),
+                base_url: format!("http://{address}/v1"),
+                model: "gpt-test".to_string(),
+                api_protocol: "openai".to_string(),
+            },
+            runtime,
+        )
+        .await
+        .expect("probe result");
+
+        assert_eq!(view.status, "provider_error");
+        assert!(!view.ok);
+        assert!(!view.retryable);
+        assert!(view.summary.contains("stream"));
     }
 
     #[test]

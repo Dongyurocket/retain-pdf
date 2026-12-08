@@ -33,11 +33,48 @@ pub(super) async fn wait_next_poll_or_timeout<M>(
 where
     M: FnOnce() -> String,
 {
+    wait_next_poll_or_timeout_for(
+        started,
+        timeout_secs,
+        Duration::from_secs(poll_interval_secs),
+        timeout_message,
+    )
+    .await
+}
+
+pub(super) async fn wait_next_poll_or_timeout_for<M>(
+    started: Instant,
+    timeout_secs: u64,
+    poll_interval: Duration,
+    timeout_message: M,
+) -> Result<()>
+where
+    M: FnOnce() -> String,
+{
     if started.elapsed().as_secs() > timeout_secs {
         return Err(anyhow!(timeout_message()));
     }
-    sleep(Duration::from_secs(poll_interval_secs)).await;
+    sleep(poll_interval).await;
     Ok(())
+}
+
+/// Poll Paddle once per second after it has extracted at least 90% of the pages.
+pub(super) fn near_done_poll_interval(
+    configured_secs: u64,
+    extracted_pages: Option<i64>,
+    total_pages: Option<i64>,
+) -> Duration {
+    let configured = Duration::from_secs(configured_secs.max(1));
+    let near_done = matches!(
+        (extracted_pages, total_pages),
+        (Some(done), Some(total))
+            if total > 0 && done.saturating_mul(10) >= total.saturating_mul(9)
+    );
+    if near_done {
+        configured.min(Duration::from_secs(1))
+    } else {
+        configured
+    }
 }
 
 #[cfg(test)]
@@ -60,6 +97,26 @@ mod tests {
             "timeout".to_string()
         }));
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn paddle_poll_interval_speeds_up_at_ninety_percent() {
+        assert_eq!(
+            near_done_poll_interval(5, Some(37), Some(41)),
+            Duration::from_secs(1)
+        );
+        assert_eq!(
+            near_done_poll_interval(5, Some(36), Some(41)),
+            Duration::from_secs(5)
+        );
+        assert_eq!(
+            near_done_poll_interval(5, None, Some(41)),
+            Duration::from_secs(5)
+        );
+        assert_eq!(
+            near_done_poll_interval(1, Some(1), Some(41)),
+            Duration::from_secs(1)
+        );
     }
 
     fn futures_like_block_on<F: std::future::Future>(future: F) -> F::Output {

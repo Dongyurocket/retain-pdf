@@ -82,3 +82,17 @@ pub(super) fn normalize_ocr_command(
     cmd.path_arg("--spec", spec_path);
     cmd.finish()
 }
+
+pub(super) fn domain_prewarm_command(
+    config: &WorkerCommandRuntimeConfig<'_>,
+    script_path: &Path,
+    spec_path: &Path,
+) -> Vec<String> {
+    vec![
+        config.python_bin.to_string(),
+        "-u".to_string(),
+        script_path.to_string_lossy().to_string(),
+        "--spec".to_string(),
+        spec_path.to_string_lossy().to_string(),
+    ]
+}

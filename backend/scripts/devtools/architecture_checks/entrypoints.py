@@ -30,6 +30,10 @@ ENTRYPOINT_IMPORT_ALLOWLIST: dict[Path, tuple[str, ...]] = {
     Path("diagnose_failure_with_ai.py"): (
         "from services.translation.public import",
     ),
+    Path("domain_prewarm.py"): (
+        "from services.translation.llm.domain_context import infer_domain_context",
+        "from typing import Any",
+    ),
     Path("run_book.py"): ("from services.translation.entrypoints.from_ocr_pipeline import main",),
     Path("run_document_flow.py"): (
         "from runtime.pipeline.book_pipeline import",
