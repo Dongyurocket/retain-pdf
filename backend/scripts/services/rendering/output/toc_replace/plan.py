@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -8,6 +9,7 @@ from services.rendering.output.toc_replace import page_ops
 from services.rendering.output.toc_replace.text import MARKUP_RE
 from services.rendering.output.toc_replace.text import Char
 from services.rendering.output.toc_replace.text import chars_in
+from services.rendering.output.toc_replace.text import description_translation
 from services.rendering.output.toc_replace.text import has_cjk
 from services.rendering.output.toc_replace.text import meaningful
 from services.rendering.output.toc_replace.text import median
@@ -25,6 +27,8 @@ TOC_MODE_REFLOW = "reflow"
 TOC_MODE_REPLACE = "replace"
 TOC_ENTRY_ROLE = "toc_entry"
 TOC_PAGE_LABEL_ROLE = "toc_page_label"
+SYMBOL_ENTRY_ROLE = "symbol_entry"
+REPLACEMENT_ROLES = frozenset({TOC_ENTRY_ROLE, SYMBOL_ENTRY_ROLE})
 HELD_FLAG = "toc_replace_held"
 MIN_SCALE = 0.8
 SCALE_STEP = 0.02
@@ -50,6 +54,7 @@ class LinePlan:
 class EntryPlan:
     block_id: str
     status: str
+    role: str = TOC_ENTRY_ROLE
     source_title: str = ""
     title: str = ""
     src_lines: int = 0
@@ -74,7 +79,12 @@ class EntryPlan:
         return self.status in {"placed", "shrunk"}
 
     def summary(self) -> dict:
-        result = {"block_id": self.block_id, "status": self.status, "src_lines": self.src_lines}
+        result = {
+            "block_id": self.block_id,
+            "role": self.role,
+            "status": self.status,
+            "src_lines": self.src_lines,
+        }
         if self.detail:
             result["detail"] = self.detail
         if self.replaced:
@@ -118,15 +128,19 @@ class TocReplacePlan:
 
     def diagnostics(self) -> dict:
         statuses: dict[str, int] = {}
+        roles: dict[str, dict[str, int]] = {}
         for page in self.pages.values():
             for entry in page.entries:
                 statuses[entry.status] = statuses.get(entry.status, 0) + 1
+                role_statuses = roles.setdefault(entry.role, {})
+                role_statuses[entry.status] = role_statuses.get(entry.status, 0) + 1
         return {
             "mode": TOC_MODE_REPLACE,
             "font": self.font_path.name if self.font_path else "",
             "pages": sorted(self.pages),
             "reflow_pages": {str(index): reason for index, reason in sorted(self.reflow_pages.items())},
             "entries": statuses,
+            "roles": roles,
         }
 
     def without_replaced_items(self, pages: dict[int, list[dict]]) -> dict[int, list[dict]]:
@@ -156,20 +170,55 @@ def _document_blocks(document_path: Path | None) -> dict[tuple[int, str], dict]:
     if document_path is None or not Path(document_path).is_file():
         return {}
     data = json.loads(Path(document_path).read_text(encoding="utf-8"))
-    return {
-        (int(page.get("page_index", -1)), str(block.get("block_id") or "")): block
-        for page in data.get("pages") or []
-        for block in page.get("blocks") or []
-        if isinstance(block, dict) and str(block.get("structure_role") or "") == TOC_ENTRY_ROLE
-    }
+    found: dict[tuple[int, str], dict] = {}
+    for page in data.get("pages") or []:
+        page_index = int(page.get("page_index", -1))
+        for position, block in enumerate(page.get("blocks") or []):
+            if isinstance(block, dict) and str(block.get("structure_role") or "") in REPLACEMENT_ROLES:
+                block_id = str(block.get("block_id") or "")
+                found[(page_index, block_id)] = block
+                found[(page_index, _canonical_block_id(block_id))] = block
+                # Normalization uses four-digit IDs; translation items use three.
+                # Position is the stable bridge after the splitter renumbers blocks.
+                found[(page_index, f"#{position}")] = block
+    return found
+
+
+_BLOCK_ID_RE = re.compile(r"^(p\d+-b)(\d+)(.*)$")
+
+
+def _canonical_block_id(value: str) -> str:
+    match = _BLOCK_ID_RE.fullmatch(str(value or ""))
+    if not match:
+        return str(value or "")
+    return f"{match.group(1)}{int(match.group(2))}{match.group(3)}"
 
 
 def _item_metadata(item: dict, blocks: dict, page_index: int) -> dict:
-    block = blocks.get((page_index, str(item.get("item_id") or "")))
+    item_id = str(item.get("item_id") or "")
+    block = blocks.get((page_index, item_id)) or blocks.get((page_index, _canonical_block_id(item_id)))
+    if block is None:
+        block_idx = item.get("block_idx")
+        if isinstance(block_idx, int) and not isinstance(block_idx, bool):
+            block = blocks.get((page_index, f"#{block_idx}"))
     return {**(item.get("metadata") or {}), **((block or {}).get("metadata") or {})}
 
 
+def _item_role(item: dict) -> str:
+    return str(item.get("structure_role") or "").strip().lower()
+
+
 def _translated_title(item: dict, metadata: dict) -> str:
+    if _item_role(item) == SYMBOL_ENTRY_ROLE:
+        if item_is_marked_non_translated(item) or metadata.get("symbol_entry_keep_original"):
+            return ""
+        return description_translation(
+            item_render_output_text(item),
+            symbol=str(metadata.get("symbol_entry_symbol") or ""),
+            separator=str(metadata.get("symbol_entry_separator") or ""),
+            unit=str(metadata.get("symbol_entry_unit") or ""),
+            source=str(metadata.get("symbol_entry_description") or item.get("source_text") or ""),
+        )
     if item_is_marked_non_translated(item):
         return ""
     return title_translation(
@@ -195,7 +244,9 @@ def _row_neighbors(chars: list[Char], mine: set[int], baseline: float, size: flo
 
 def _synthetic_scan_chars(entries: list[tuple[dict, dict]], chars: list[Char]) -> list[Char]:
     synthetic: list[Char] = []
-    for _item, metadata in entries:
+    for item, metadata in entries:
+        if _item_role(item) != TOC_ENTRY_ROLE:
+            continue
         if str(metadata.get("toc_entry_text_layer") or "") != "none":
             continue
         for line in metadata.get("toc_entry_title_lines") or []:
@@ -211,18 +262,27 @@ def _synthetic_scan_chars(entries: list[tuple[dict, dict]], chars: list[Char]) -
 
 def _plan_entry(item: dict, metadata: dict, chars: list[Char], font, page) -> EntryPlan:
     item_id = str(item.get("item_id") or "")
+    role = _item_role(item)
+    is_symbol = role == SYMBOL_ENTRY_ROLE
+    lines_key = "symbol_entry_description_lines" if is_symbol else "toc_entry_title_lines"
+    source_key = "symbol_entry_description" if is_symbol else "toc_entry_title"
     title_lines = [
         line
-        for line in metadata.get("toc_entry_title_lines") or []
+        for line in metadata.get(lines_key) or []
         if isinstance(line, dict) and _box(line.get("bbox"))
     ]
     entry = EntryPlan(
         block_id=item_id,
         status="kept_no_title",
-        source_title=str(metadata.get("toc_entry_title") or ""),
+        role=role or TOC_ENTRY_ROLE,
+        source_title=str(metadata.get(source_key) or item.get("source_text") or ""),
         src_lines=len(title_lines),
         text_layer=str(metadata.get("toc_entry_text_layer") or ""),
     )
+    if is_symbol and metadata.get("symbol_entry_keep_original"):
+        entry.status = "kept_original"
+        entry.detail = str(metadata.get("symbol_entry_keep_reason") or "symbol_entry_keep_original")
+        return entry
     if not title_lines:
         return entry
     line_chars = [_title_chars_for_line(chars, line["bbox"]) for line in title_lines]
@@ -273,13 +333,31 @@ def _plan_entry(item: dict, metadata: dict, chars: list[Char], font, page) -> En
                 and box[1] < baseline
                 and box[3] > baseline - 0.7 * entry.size
             )
+            if is_symbol:
+                right_candidates.extend(
+                    box[0]
+                    for raw_box in metadata.get("symbol_entry_unit_bboxes") or []
+                    if (box := _box(raw_box)) is not None
+                    and box[0] >= end - 0.01
+                    and box[1] < baseline
+                    and box[3] > baseline - 0.7 * entry.size
+                )
             next_start = min(right_candidates) if right_candidates else float(page.rect.width)
+            edge = (
+                float(metadata.get("symbol_entry_right_limit") or page.rect.width)
+                if is_symbol
+                else float(page.rect.width)
+            )
             specs.append(
                 {
                     "x0": start,
                     "baseline": baseline,
                     "end": end,
-                    "limit": next_start - RIGHT_GAP_EM * entry.size,
+                    "limit": (
+                        next_start - RIGHT_GAP_EM * entry.size
+                        if right_candidates
+                        else (max(edge, end) if is_symbol else page.rect.width - RIGHT_GAP_EM * entry.size)
+                    ),
                 }
             )
         elif entry.text_layer == "none":
@@ -324,11 +402,20 @@ def _plan_entry(item: dict, metadata: dict, chars: list[Char], font, page) -> En
         )
     entry.title_rects = [_box(line["bbox"]) for line in title_lines if _box(line.get("bbox"))]
     entry.title_keys = [char.key() for chars_for_line in line_chars for char in chars_for_line if char.c != "\u25a0"]
-    entry.protected = [
-        box
-        for key in ("toc_entry_number_bbox", "toc_entry_label_bbox", "toc_entry_page_bbox")
-        if (box := _box(metadata.get(key))) is not None
-    ]
+    protected_keys = (
+        (
+            metadata.get("symbol_entry_symbol_bbox"),
+            metadata.get("symbol_entry_separator_bbox"),
+            *(metadata.get("symbol_entry_unit_bboxes") or []),
+            *(metadata.get("symbol_entry_formula_bboxes") or []),
+        )
+        if is_symbol
+        else tuple(
+            metadata.get(key)
+            for key in ("toc_entry_number_bbox", "toc_entry_label_bbox", "toc_entry_page_bbox")
+        )
+    )
+    entry.protected = [box for box in (_box(value) for value in protected_keys) if box]
     entry.erase = "cover" if entry.text_layer == "none" or any(
         char.invisible for chars_for_line in line_chars for char in chars_for_line
     ) else "chars"
@@ -442,28 +529,33 @@ def plan_toc_replace(
     source_pdf_path: Path,
     document_path: Path | None,
     font_path: Path | None,
+    include_toc: bool = True,
+    include_symbols: bool = True,
 ) -> TocReplacePlan:
     import fitz
 
     result = TocReplacePlan(font_path=font_path)
-    toc_pages = {
+    replacement_pages = {
         int(page_index): items
         for page_index, items in selected_pages.items()
         if any(
             isinstance(item, dict)
-            and str(item.get("structure_role") or "") == TOC_ENTRY_ROLE
+            and (
+                (include_toc and _item_role(item) == TOC_ENTRY_ROLE)
+                or (include_symbols and _item_role(item) == SYMBOL_ENTRY_ROLE)
+            )
             for item in items or []
         )
     }
-    if not toc_pages:
+    if not replacement_pages:
         return result
     if font_path is None or not Path(font_path).is_file():
-        result.reflow_pages = {index: "font_missing" for index in toc_pages}
+        result.reflow_pages = {index: "font_missing" for index in replacement_pages}
         return result
     font = fitz.Font(fontfile=str(font_path))
     blocks = _document_blocks(document_path)
     with fitz.open(source_pdf_path) as source:
-        for page_index, items in sorted(toc_pages.items()):
+        for page_index, items in sorted(replacement_pages.items()):
             if page_index >= len(source):
                 result.reflow_pages[page_index] = "page_missing"
                 continue
@@ -474,12 +566,16 @@ def plan_toc_replace(
             entries = [
                 (item, _item_metadata(item, blocks, page_index))
                 for item in items
-                if isinstance(item, dict) and str(item.get("structure_role") or "") == TOC_ENTRY_ROLE
+                if isinstance(item, dict)
+                and (
+                    (include_toc and _item_role(item) == TOC_ENTRY_ROLE)
+                    or (include_symbols and _item_role(item) == SYMBOL_ENTRY_ROLE)
+                )
             ]
             label_items = [
                 (item, dict(item.get("metadata") or {}))
                 for item in items
-                if isinstance(item, dict) and str(item.get("structure_role") or "") == TOC_PAGE_LABEL_ROLE
+                if include_toc and isinstance(item, dict) and _item_role(item) == TOC_PAGE_LABEL_ROLE
             ]
             try:
                 page_plan = _plan_page(page, page_index, entries, label_items, font)
@@ -524,6 +620,8 @@ def plan_toc_replace(
 
 __all__ = [
     "HELD_FLAG",
+    "REPLACEMENT_ROLES",
+    "SYMBOL_ENTRY_ROLE",
     "TOC_ENTRY_ROLE",
     "TOC_MODE_REFLOW",
     "TOC_MODE_REPLACE",

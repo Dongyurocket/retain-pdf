@@ -79,6 +79,7 @@ ROLE_TABLE_FOOTNOTE = "table_footnote"
 ROLE_TABLE_OF_CONTENTS = "table_of_contents"
 ROLE_TOC_ENTRY = "toc_entry"
 ROLE_TOC_PAGE_LABEL = "toc_page_label"
+ROLE_SYMBOL_ENTRY = "symbol_entry"
 PRIMARY_TRANSLATABLE_STRUCTURE_ROLES = {
     ROLE_BODY,
     ROLE_ABSTRACT,
@@ -99,6 +100,7 @@ PRIMARY_TRANSLATABLE_STRUCTURE_ROLES = {
     ROLE_TABLE_OF_CONTENTS,
     ROLE_TOC_ENTRY,
     ROLE_TOC_PAGE_LABEL,
+    ROLE_SYMBOL_ENTRY,
 }
 DERIVED_STRUCTURE_ROLE_MAP = {
     "title": ROLE_TITLE,
@@ -161,6 +163,28 @@ _TRANSLATION_METADATA_BRIDGE_KEYS = {
     "toc_page_label",
     "toc_page_label_source_font_size",
     "toc_page_label_entry_block_id",
+    "symbol_entry_kind",
+    "symbol_entry_mode",
+    "symbol_entry_symbol",
+    "symbol_entry_symbol_bbox",
+    "symbol_entry_separator",
+    "symbol_entry_separator_bbox",
+    "symbol_entry_description",
+    "symbol_entry_description_lines",
+    "symbol_entry_unit",
+    "symbol_entry_unit_bboxes",
+    "symbol_entry_formula",
+    "symbol_entry_formula_bboxes",
+    "symbol_entry_line_count",
+    "symbol_entry_right_limit",
+    "symbol_entry_keep_original",
+    "symbol_entry_keep_reason",
+    "symbol_entry_source_text",
+    "symbol_entry_heading",
+    "symbol_split_parent_block_id",
+    "symbol_split_parent_block_ids",
+    "symbol_split_parent_bbox",
+    "fixed_translation_term_source",
     "fixed_translation",
     "fixed_translation_source",
 }

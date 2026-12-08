@@ -169,6 +169,43 @@ def title_translation(
     return _LEADER_RE.sub("", text).strip()
 
 
+_SEPARATOR_PREFIX_RE = re.compile(r"^\s*[=≡:：—–\-]\s*")
+_UNIT_TAIL_PUNCTUATION = " ,，、;；"
+
+
+def description_translation(
+    text: str,
+    *,
+    symbol: str,
+    separator: str,
+    unit: str,
+    source: str,
+) -> str:
+    """Keep symbol-table markup and units in place; return only the definition text."""
+    text = re.sub(r"\s+", " ", str(text or "")).strip()
+    symbol = str(symbol or "").strip()
+    if symbol and text.startswith(symbol) and _SEPARATOR_PREFIX_RE.match(text[len(symbol) :]):
+        text = text[len(symbol) :].lstrip()
+    if separator or symbol:
+        text = _SEPARATOR_PREFIX_RE.sub("", text, count=1)
+
+    unit = str(unit or "").strip()
+    if unit:
+        compact_unit = squash(unicodedata.normalize("NFKC", unit))
+        compact = squash(unicodedata.normalize("NFKC", text))
+        if compact.endswith(compact_unit) and len(compact) > len(compact_unit):
+            remaining = len(compact_unit)
+            index = len(text)
+            while remaining and index:
+                index -= 1
+                if not text[index].isspace():
+                    remaining -= 1
+            text = text[:index].rstrip(_UNIT_TAIL_PUNCTUATION)
+    if not str(source or "").rstrip().endswith((".", "。")):
+        text = text.rstrip("。.")
+    return text.strip()
+
+
 def _latin(char: str) -> bool:
     return char.isalnum() and (
         char.isascii() or "\u00c0" <= char <= "\u024f" or "\u0370" <= char <= "\u04ff"
@@ -265,6 +302,7 @@ __all__ = [
     "CharIndex",
     "MARKUP_RE",
     "chars_in",
+    "description_translation",
     "has_cjk",
     "meaningful",
     "median",

@@ -7,6 +7,7 @@ from services.translation.core.terms.glossary import parse_glossary_json
 from services.translation.core.terms.injection import build_terms_guidance
 from .preserve import auto_preserve_glossary_entries_from_texts
 from .preserve import merge_auto_preserve_glossary_entries
+from .symbol_table import symbol_terms_from_translations
 from .usage import summarize_glossary_usage
 
 __all__ = [
@@ -20,4 +21,5 @@ __all__ = [
     "normalize_glossary_entries",
     "parse_glossary_json",
     "summarize_glossary_usage",
+    "symbol_terms_from_translations",
 ]

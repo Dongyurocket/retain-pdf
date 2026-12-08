@@ -70,6 +70,10 @@ STYLE_HINTS_BY_ROLE = {
     "table_footnote": "This block is a table footnote. Keep it brief and note-like; preserve symbols, superscripts, and markers.",
     "image_footnote": "This block is an image footnote. Keep it brief and note-like; preserve symbols, superscripts, and markers.",
     "footnote": "This block is a footnote. Keep it brief and note-like rather than expanding it into body prose.",
+    "symbol_entry": (
+        "This block is a scientific symbol-table description. Translate only the concise definition; "
+        "preserve symbol names, formulas, separators, and units as given."
+    ),
 }
 
 

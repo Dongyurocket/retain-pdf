@@ -7,6 +7,7 @@ import time
 from foundation.config import fonts
 from foundation.config import layout
 from foundation.config import runtime
+from foundation.config.symbol_replace import resolve_symbol_replace_enabled
 from foundation.config.toc_mode import TOC_MODE_REPLACE
 from foundation.config.toc_mode import resolve_toc_mode
 from runtime.pipeline.render_plan import RenderPlan
@@ -34,6 +35,29 @@ from services.rendering.document.link_relocation import relocate_translated_link
 from services.rendering.layout.title_source_size import annotate_title_source_font_sizes
 from services.rendering.output.toc_replace import apply_toc_replace
 from services.rendering.output.toc_replace import plan_toc_replace
+
+
+def plan_in_place_replacements(
+    selected_pages: dict[int, list[dict]],
+    *,
+    source_pdf_path: Path,
+    document_path: Path,
+    font_path: Path | None,
+    toc_mode: str,
+    symbol_replace_enabled: bool,
+):
+    """Plan TOC replacement by TOC mode and symbol replacement by its own toggle."""
+    include_toc = toc_mode == TOC_MODE_REPLACE
+    if not include_toc and not symbol_replace_enabled:
+        return None
+    return plan_toc_replace(
+        selected_pages,
+        source_pdf_path=source_pdf_path,
+        document_path=document_path,
+        font_path=font_path,
+        include_toc=include_toc,
+        include_symbols=symbol_replace_enabled,
+    )
 
 
 def render_no_cache_enabled() -> bool:
@@ -64,27 +88,53 @@ def execute_render_plan(
     toc_mode = resolve_toc_mode()
     selected_pages = render_plan.selected_pages
     toc_replace_plan = None
+    symbol_replace_enabled = resolve_symbol_replace_enabled()
+    symbol_replace_diagnostics: dict[str, object] = {
+        "enabled": symbol_replace_enabled,
+        "mode": "in_place" if symbol_replace_enabled else "overlay_fallback",
+    }
     toc_replace_diagnostics: dict[str, object] = {
         "mode": toc_mode,
         "enabled": toc_mode == TOC_MODE_REPLACE,
     }
-    if toc_mode == TOC_MODE_REPLACE:
-        document_path = (
-            render_plan.render_inputs.translations_dir.parent
-            / "ocr"
-            / "normalized"
-            / "document.v1.json"
-        )
-        toc_replace_plan = plan_toc_replace(
-            render_plan.selected_pages,
-            source_pdf_path=render_plan.render_inputs.source_pdf_path,
-            document_path=document_path,
-            font_path=fonts.SOURCE_HAN_SERIF_SC_REGULAR_FONT_PATH,
-        )
+    document_path = (
+        render_plan.render_inputs.translations_dir.parent
+        / "ocr"
+        / "normalized"
+        / "document.v1.json"
+    )
+    toc_replace_plan = plan_in_place_replacements(
+        render_plan.selected_pages,
+        source_pdf_path=render_plan.render_inputs.source_pdf_path,
+        document_path=document_path,
+        font_path=fonts.SOURCE_HAN_SERIF_SC_REGULAR_FONT_PATH,
+        toc_mode=toc_mode,
+        symbol_replace_enabled=symbol_replace_enabled,
+    )
+    if toc_replace_plan is not None:
+        all_replacement_diagnostics = toc_replace_plan.diagnostics()
+        if toc_mode == TOC_MODE_REPLACE:
+            toc_replace_diagnostics = all_replacement_diagnostics
+        symbol_replace_diagnostics = {
+            **symbol_replace_diagnostics,
+            "pages": sorted(
+                page_index
+                for page_index, page in toc_replace_plan.pages.items()
+                if any(entry.role == "symbol_entry" for entry in page.entries)
+            ),
+            "entries": all_replacement_diagnostics.get("roles", {}).get("symbol_entry", {}),
+            "reflow_pages": {
+                page_index: reason
+                for page_index, reason in all_replacement_diagnostics.get("reflow_pages", {}).items()
+                if any(
+                    isinstance(item, dict) and str(item.get("structure_role") or "") == "symbol_entry"
+                    for item in render_plan.selected_pages.get(int(page_index), [])
+                )
+            },
+        }
         selected_pages = toc_replace_plan.without_replaced_items(render_plan.selected_pages)
-        toc_replace_diagnostics = toc_replace_plan.diagnostics()
         if toc_replace_plan.pages:
-            # The render-source fingerprint does not include TOC mode yet.
+            # The render-source fingerprint does not include replacement plans yet.
             render_prewarm_manifest_path = None
 
     title_font_stats = annotate_title_source_font_sizes(
@@ -346,9 +396,9 @@ def execute_render_plan(
             context=context,
             extract_selected_pages=extract_selected_pages,
         )
-        if toc_replace_plan is not None:
+        if toc_replace_plan is not None and toc_replace_plan.pages:
             try:
-                toc_replace_diagnostics = apply_toc_replace(
+                replacement_diagnostics = apply_toc_replace(
                     output_pdf_path=output_pdf_path,
                     source_pdf_path=render_plan.render_inputs.source_pdf_path,
                     plan=toc_replace_plan,
@@ -357,17 +407,39 @@ def execute_render_plan(
                     page_offset=start,
                 )
             except Exception as exc:  # noqa: BLE001 - optional enhancement; preserve the rendered PDF
-                toc_replace_diagnostics = {
+                replacement_diagnostics = {
                     **toc_replace_plan.diagnostics(),
                     "error": f"{type(exc).__name__}: {exc}"[:500],
                 }
-                render_diagnostics["toc_replace"] = toc_replace_diagnostics
+                render_diagnostics["toc_replace"] = replacement_diagnostics
+                render_diagnostics["symbol_replace"] = {
+                    **symbol_replace_diagnostics,
+                    "error": replacement_diagnostics["error"],
+                }
                 raise RuntimeError(
-                    "TOC replacement failed after the legacy TOC items were held; "
-                    f"refusing to report an incomplete PDF as successful: {toc_replace_diagnostics['error']}"
+                    "In-place replacement failed after source items were held; "
+                    f"refusing to report an incomplete PDF as successful: {replacement_diagnostics['error']}"
                 ) from exc
-            render_diagnostics["toc_replace"] = toc_replace_diagnostics
-            print(f"TOC in-place replacement: {toc_replace_diagnostics}", flush=True)
+            if toc_mode == TOC_MODE_REPLACE:
+                toc_replace_diagnostics = replacement_diagnostics
+                render_diagnostics["toc_replace"] = replacement_diagnostics
+                print(f"TOC in-place replacement: {replacement_diagnostics}", flush=True)
+            symbol_replace_diagnostics = {
+                **symbol_replace_diagnostics,
+                "checks": replacement_diagnostics.get("checks", {}),
+                "placed_ids": {
+                    page_index: [
+                        entry["block_id"]
+                        for entry in entries
+                        if entry.get("role") == "symbol_entry"
+                    ]
+                    for page_index, entries in replacement_diagnostics.get("page_replacements", {}).items()
+                },
+            }
+            render_diagnostics["symbol_replace"] = symbol_replace_diagnostics
+            print(f"Symbol in-place replacement: {symbol_replace_diagnostics}", flush=True)
+        elif toc_replace_plan is None or toc_mode != TOC_MODE_REPLACE:
+            render_diagnostics["symbol_replace"] = symbol_replace_diagnostics
         try:
             link_diagnostics = relocate_translated_links(
                 output_pdf_path,
@@ -390,6 +462,7 @@ def execute_render_plan(
             "render_no_cache": no_cache,
             "toc_mode": toc_mode,
             "toc_replace": toc_replace_diagnostics,
+            "symbol_replace": symbol_replace_diagnostics,
             "source_cleanup_strategy": cleanup_strategy,
             "source_text_precleaned_pages": len(render_source_pdf.source_text_precleaned_page_indices),
             "bbox_text_stripped_pages": len(render_source_pdf.bbox_text_stripped_page_indices),
