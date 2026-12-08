@@ -7,12 +7,13 @@ use axum::Json;
 use crate::error::AppError;
 use crate::models::api::{
     ApiResponse, GlossaryCsvParseInput, GlossaryCsvParseView, GlossaryDetailView, GlossaryListView,
-    GlossaryUpsertInput, ListGlossariesQuery,
+    GlossaryUpsertInput, GlossaryXlsxParseInput, ListGlossariesQuery,
 };
 use crate::routes::common::{build_glossary_route_deps, ok_json};
 use crate::services::glossary_api::{
     create_glossary_view, delete_glossary_view, export_glossary_csv_view, get_glossary_view,
-    import_glossary_view, list_glossaries_view, parse_glossary_csv_view, update_glossary_view,
+    import_glossary_view, list_glossaries_view, parse_glossary_csv_view, parse_glossary_xlsx_view,
+    update_glossary_view,
 };
 use crate::AppState;
 
@@ -86,4 +87,10 @@ pub async fn parse_glossary_csv_route(
     Json(payload): Json<GlossaryCsvParseInput>,
 ) -> Result<Json<ApiResponse<GlossaryCsvParseView>>, AppError> {
     Ok(ok_json(parse_glossary_csv_view(&payload)?))
+}
+
+pub async fn parse_glossary_xlsx_route(
+    Json(payload): Json<GlossaryXlsxParseInput>,
+) -> Result<Json<ApiResponse<GlossaryCsvParseView>>, AppError> {
+    Ok(ok_json(parse_glossary_xlsx_view(&payload)?))
 }

@@ -198,6 +198,12 @@ fn build_rerun_request(source_job: &JobSnapshot) -> Result<CreateJobInput, AppEr
         render: source_job.request_payload.render.clone(),
         runtime: source_job.request_payload.runtime.clone(),
     };
+    if request.workflow != crate::models::domain::WorkflowKind::Render
+        && (!request.translation.glossary_inline_entries.is_empty()
+            || request.translation.glossary_inline_entry_count == 0)
+    {
+        request.translation.glossary_entries = request.translation.glossary_inline_entries.clone();
+    }
     let server_owned = crate::ocr_provider::server_owned_ocr_option_keys(&request.ocr.provider);
     request
         .ocr

@@ -58,9 +58,33 @@ pub(super) fn prepare_uploaded_source_pdf(
         });
     }
 
-    let selected_page_set: BTreeSet<u32> = selected_pages.iter().copied().collect();
-    let pages = source_doc.get_pages();
-    let pages_to_delete = pages
+    write_page_subset_document(&mut source_doc, &selected_pages, &target_path)?;
+
+    Ok(PreparedSourcePdf {
+        path: target_path,
+        selected_pages,
+        total_pages,
+    })
+}
+
+pub(super) fn write_page_subset(
+    source_path: &Path,
+    page_numbers: &[u32],
+    target_path: &Path,
+) -> Result<()> {
+    let mut source = Document::load(source_path)
+        .with_context(|| format!("failed to load source pdf {}", source_path.display()))?;
+    write_page_subset_document(&mut source, page_numbers, target_path)
+}
+
+fn write_page_subset_document(
+    source_doc: &mut Document,
+    page_numbers: &[u32],
+    target_path: &Path,
+) -> Result<()> {
+    let selected_page_set: BTreeSet<u32> = page_numbers.iter().copied().collect();
+    let pages_to_delete = source_doc
+        .get_pages()
         .keys()
         .copied()
         .filter(|page_number| !selected_page_set.contains(page_number))
@@ -68,18 +92,16 @@ pub(super) fn prepare_uploaded_source_pdf(
     source_doc.delete_pages(&pages_to_delete);
     source_doc.prune_objects();
     source_doc.renumber_objects();
-    source_doc.save(&target_path).with_context(|| {
+    if let Some(parent) = target_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    source_doc.save(target_path).with_context(|| {
         format!(
             "failed to save subset source pdf to {}",
             target_path.display()
         )
     })?;
-
-    Ok(PreparedSourcePdf {
-        path: target_path,
-        selected_pages,
-        total_pages,
-    })
+    Ok(())
 }
 
 fn parse_page_ranges(spec: &str, total_pages: u32) -> Result<Vec<u32>> {
@@ -234,6 +256,24 @@ mod tests {
         assert_eq!(prepared.provider_page_ranges(), "");
         let saved = Document::load(&prepared.path).expect("load subset");
         assert_eq!(saved.get_pages().len(), 3);
+    }
+
+    #[test]
+    fn page_subset_pdf_bytes_are_deterministic_across_calls() {
+        let dir = temp_dir("page-subset-deterministic");
+        let upload_path = dir.join("input.pdf");
+        let first_path = dir.join("first.pdf");
+        let second_path = dir.join("second.pdf");
+        build_test_pdf(&upload_path, 5);
+
+        write_page_subset(&upload_path, &[2, 4, 5], &first_path).expect("first subset");
+        write_page_subset(&upload_path, &[2, 4, 5], &second_path).expect("second subset");
+
+        assert_eq!(
+            std::fs::read(first_path).expect("first bytes"),
+            std::fs::read(second_path).expect("second bytes")
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

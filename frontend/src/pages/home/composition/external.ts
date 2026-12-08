@@ -222,6 +222,7 @@ export {
   deleteGlossary as deleteGlossaryApi,
   exportGlossaryCsv as exportGlossaryCsvApi,
   parseGlossaryCsv as parseGlossaryCsvApi,
+  parseGlossaryXlsx as parseGlossaryXlsxApi,
 } from "../../../js/api/glossaries.js";
 export {
   fetchTranslationDiagnostics,

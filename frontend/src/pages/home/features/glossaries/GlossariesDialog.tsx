@@ -43,6 +43,8 @@ export function GlossariesDialog() {
       updateEntryField: (payload: { index: number; field: string; value: unknown }) => unknown;
       removeEntryRow: (index: number) => unknown;
       setCsvText: (value: string) => unknown;
+      setImportFile: (file: unknown) => unknown;
+      setImportMode: (mode: "append" | "replace") => unknown;
     };
   };
   const { onCloseAutoFocus } = useDialogReturnFocus(open);
@@ -110,7 +112,7 @@ export function GlossariesDialog() {
                 </label>
                 <div className="glossary-toolbar">
                   <Button id={GLOSSARY_DOM_IDS.addRowButton} className="app-button secondary" onClick={() => handlers?.addRow?.()}>添加</Button>
-                  <Button id={GLOSSARY_DOM_IDS.importButton} className="app-button secondary" onClick={() => handlers?.showImport?.()}>CSV</Button>
+                  <Button id={GLOSSARY_DOM_IDS.importButton} className="app-button secondary" onClick={() => handlers?.showImport?.()}>导入</Button>
                   <Button id={GLOSSARY_DOM_IDS.exportButton} className="app-button secondary" onClick={() => handlers?.exportCurrent?.()}>导出</Button>
                   <Button id={GLOSSARY_DOM_IDS.deleteButton} className="app-button secondary danger" onClick={() => handlers?.deleteCurrent?.()}>删除</Button>
                 </div>
@@ -123,7 +125,12 @@ export function GlossariesDialog() {
                   <GlossaryImportPanel
                     visible={view.importVisible}
                     csvText={view.csvText}
+                    importFile={view.importFile}
+                    importMode={view.importMode}
                     onCsvTextChange={(value) => store.actions.setCsvText(value)}
+                    onFileLoaded={(file) => store.actions.setImportFile(file)}
+                    onFileError={(message) => handlers?.setStatus?.(message, "error")}
+                    onImportModeChange={(mode) => store.actions.setImportMode(mode)}
                     onApply={() => handlers?.applyImport?.()}
                     onCancel={() => handlers?.hideImport?.()}
                   />

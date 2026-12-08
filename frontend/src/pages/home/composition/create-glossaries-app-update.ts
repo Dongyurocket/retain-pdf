@@ -29,6 +29,7 @@ type CreateGlossariesAndAppUpdateArgs = {
   deleteGlossary: AsyncFn;
   exportGlossaryCsv: AsyncFn;
   parseGlossaryCsv: AsyncFn;
+  parseGlossaryXlsx: AsyncFn;
   appUpdateAutoCheckEnabled: boolean;
   appUpdateCachePort: NonNullable<CreateHomeCompositionOptions["appUpdateCachePort"]>;
   fetchLatestRelease: AsyncFn;
@@ -43,6 +44,7 @@ export function createGlossariesAndAppUpdate({
   deleteGlossary,
   exportGlossaryCsv,
   parseGlossaryCsv,
+  parseGlossaryXlsx,
   appUpdateAutoCheckEnabled,
   appUpdateCachePort,
   fetchLatestRelease,
@@ -64,6 +66,7 @@ export function createGlossariesAndAppUpdate({
     deleteGlossary,
     exportGlossaryCsv,
     parseGlossaryCsv,
+    parseGlossaryXlsx,
     refreshWorkflowGlossaries: (options?: unknown) => features.workflowFeature.loadGlossaryOptions(options),
     viewPort: glossariesView.viewPort,
   }) as GlossariesFeature;

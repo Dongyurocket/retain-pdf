@@ -23,21 +23,48 @@ pub struct GlossaryUpsertInput {
     pub glossary_id: String,
     pub name: String,
     #[serde(default)]
-    pub description: String,
+    pub description: Option<String>,
     #[serde(default)]
-    pub source_lang: String,
+    pub source_lang: Option<String>,
     #[serde(default)]
-    pub target_lang: String,
-    #[serde(default = "default_glossary_enabled")]
-    pub enabled: bool,
+    pub target_lang: Option<String>,
     #[serde(default)]
-    pub entries: Vec<GlossaryEntryInput>,
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub entries: Vec<GlossaryEntryUpsertInput>,
+    #[serde(default)]
+    pub expected_updated_at: Option<String>,
+}
+
+/// Optional fields remain distinguishable from explicit empty values so PUT can
+/// preserve omitted notes, levels, match modes, targets, and context.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct GlossaryEntryUpsertInput {
+    pub source: String,
+    #[serde(default)]
+    pub target: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub level: Option<String>,
+    #[serde(default)]
+    pub match_mode: Option<String>,
+    #[serde(default)]
+    pub context: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct GlossaryCsvParseInput {
     pub csv_text: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct GlossaryXlsxParseInput {
+    pub file_name: String,
+    pub content_base64: String,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -120,7 +147,7 @@ pub fn glossary_to_detail(record: &GlossaryRecord) -> GlossaryDetailView {
 }
 
 pub fn glossary_to_csv_export(record: &GlossaryRecord) -> GlossaryCsvExportView {
-    let mut csv_text = String::from("source,target,note,level,match_mode,context\n");
+    let mut csv_text = String::from("\u{feff}source,target,note,level,match_mode,context\n");
     for entry in &record.entries {
         csv_text.push_str(&escape_csv_cell(&entry.source));
         csv_text.push(',');
@@ -144,14 +171,19 @@ pub fn glossary_to_csv_export(record: &GlossaryRecord) -> GlossaryCsvExportView 
 }
 
 fn escape_csv_cell(value: &str) -> String {
-    if value.contains(',') || value.contains('"') || value.contains('\n') || value.contains('\r') {
-        let escaped = value.replace('"', "\"\"");
+    let guarded = if value.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        format!("'{value}")
+    } else {
+        value.to_owned()
+    };
+    if guarded.contains(',')
+        || guarded.contains('"')
+        || guarded.contains('\n')
+        || guarded.contains('\r')
+    {
+        let escaped = guarded.replace('"', "\"\"");
         format!("\"{escaped}\"")
     } else {
-        value.to_string()
+        guarded
     }
-}
-
-fn default_glossary_enabled() -> bool {
-    true
 }

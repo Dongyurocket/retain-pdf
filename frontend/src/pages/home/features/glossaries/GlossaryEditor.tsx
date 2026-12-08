@@ -7,24 +7,40 @@
 
 import { EmptyState } from "../../../../shared/icons/EmptyState.jsx";
 import { GLOSSARY_DOM_IDS, ENTRY_LEVEL_OPTIONS, MATCH_MODE_OPTIONS } from "./glossaries-dom-ids.js";
+import { useState } from "react";
+import { filterGlossaryEntries } from "../../../../js/features/glossaries/import.js";
 
 export function GlossaryEditor({ entries, onFieldChange, onRemoveRow }) {
+  const [search, setSearch] = useState("");
   const hasEntries = entries.length > 0;
+  const visibleEntries = filterGlossaryEntries(entries, search);
   return (
     <div className="glossary-table-wrap">
+      <label className="glossary-entry-search">
+        <span>搜索词条</span>
+        <input
+          type="search"
+          aria-label="搜索术语词条"
+          placeholder="搜索原词、译文、备注或语境"
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+        />
+        <span className="muted">{visibleEntries.length} / {entries.length}</span>
+      </label>
       <table className="glossary-table">
         <thead>
           <tr>
             <th className="glossary-col-source">原词</th>
             <th className="glossary-col-target">译文</th>
             <th className="glossary-col-note">备注</th>
+            <th>语境</th>
             <th className="glossary-col-level">类型</th>
             <th className="glossary-col-match">匹配</th>
             <th className="glossary-col-action"></th>
           </tr>
         </thead>
         <tbody id={GLOSSARY_DOM_IDS.entries}>
-          {entries.map((row, index) => (
+          {visibleEntries.map(({ entry: row, index }) => (
             // eslint-disable-next-line react/no-array-index-key -- 行无稳定 id(旧世界也是纯位置化 DOM 行),索引键与旧行为等价
             <tr key={index} className="glossary-entry-row">
               <td>
@@ -43,6 +59,15 @@ export function GlossaryEditor({ entries, onFieldChange, onRemoveRow }) {
                   placeholder="可留空"
                   value={row.target}
                   onChange={(event) => onFieldChange(index, "target", event.target.value)}
+                />
+              </td>
+              <td>
+                <input
+                  type="text"
+                  className="glossary-entry-context"
+                  placeholder="可选"
+                  value={row.context}
+                  onChange={(event) => onFieldChange(index, "context", event.target.value)}
                 />
               </td>
               <td>

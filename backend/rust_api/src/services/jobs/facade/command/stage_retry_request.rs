@@ -51,6 +51,12 @@ pub(super) fn build_retry_request(
         }
     }
     request.runtime.job_id.clear();
+    if request.workflow != WorkflowKind::Render
+        && (!request.translation.glossary_inline_entries.is_empty()
+            || request.translation.glossary_inline_entry_count == 0)
+    {
+        request.translation.glossary_entries = request.translation.glossary_inline_entries.clone();
+    }
     if force_full_reprocess {
         request.ocr.no_cache = true;
         request

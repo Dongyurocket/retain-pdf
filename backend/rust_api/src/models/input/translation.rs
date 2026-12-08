@@ -46,6 +46,10 @@ pub struct TranslationInput {
     pub glossary_overridden_entry_count: i64,
     #[serde(default)]
     pub glossary_entries: Vec<GlossaryEntryInput>,
+    /// User-authored inline terms, separate from the resource-plus-inline snapshot
+    /// so reruns and stage retries can resolve the current glossary contents.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub glossary_inline_entries: Vec<GlossaryEntryInput>,
     #[serde(default = "default_translation_context_mode")]
     pub context_mode: String,
     #[serde(default = "default_translation_glossary_mode")]
@@ -97,6 +101,7 @@ impl Default for TranslationInput {
             glossary_inline_entry_count: 0,
             glossary_overridden_entry_count: 0,
             glossary_entries: Vec::new(),
+            glossary_inline_entries: Vec::new(),
             context_mode: default_translation_context_mode(),
             glossary_mode: default_translation_glossary_mode(),
             memory_mode: default_translation_memory_mode(),

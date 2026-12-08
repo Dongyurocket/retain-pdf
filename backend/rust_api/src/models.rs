@@ -33,7 +33,8 @@ pub(crate) use defaults::default_timeout_seconds;
 pub use glossary::{
     build_glossary_id, glossary_to_csv_export, glossary_to_detail, glossary_to_summary,
     GlossaryCsvExportView, GlossaryCsvParseInput, GlossaryCsvParseView, GlossaryDetailView,
-    GlossaryListView, GlossaryRecord, GlossarySummaryView, GlossaryUpsertInput,
+    GlossaryEntryUpsertInput, GlossaryListView, GlossaryRecord, GlossarySummaryView,
+    GlossaryUpsertInput, GlossaryXlsxParseInput,
 };
 pub use input::{
     CreateJobInput, GlossaryEntryInput, JobSourceInput, OcrInput, RenderInput, ResolvedJobSpec,

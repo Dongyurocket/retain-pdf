@@ -976,6 +976,7 @@ Named glossary endpoints:
 - `PUT /api/v1/glossaries/{glossary_id}`
 - `DELETE /api/v1/glossaries/{glossary_id}`
 - `POST /api/v1/glossaries/parse-csv`
+- `POST /api/v1/glossaries/parse-xlsx`
 - `POST /api/v1/glossaries/import`
 - `GET /api/v1/glossaries/{glossary_id}/export.csv`
 
@@ -1019,7 +1020,20 @@ CSV parse helper request:
 }
 ```
 
-CSV parse helper response returns normalized `entries` and `entry_count`. It accepts plain CSV text only; Excel files should be converted by the frontend first.
+CSV parse helper response returns normalized `entries` and `entry_count`.
+
+XLSX parse helper request uses base64-encoded workbook bytes (maximum 1 MiB):
+
+```json
+{
+  "file_name": "terms.xlsx",
+  "content_base64": "UEsDB..."
+}
+```
+
+The backend reads shared strings, inline strings, and numeric cells from the first worksheet. ZIP paths, member count, and expanded XML size are bounded. A glossary can contain up to 1000 normalized entries. CSV export keeps its UTF-8 BOM and prefixes formula-triggering cells with an apostrophe.
+
+For `PUT /api/v1/glossaries/{glossary_id}`, omitted top-level fields and omitted per-entry optional fields are preserved. Supplying `expected_updated_at` enables an optimistic concurrency check; a stale value returns HTTP 409. Reruns and translation-stage retries resolve the current glossary resource while retaining the original user-authored inline entries.
 
 CSV export:
 
@@ -1029,8 +1043,8 @@ CSV export:
 
 Recommended import flow:
 
-1. Frontend reads a user CSV file as text.
-2. Frontend calls `POST /api/v1/glossaries/parse-csv`.
+1. Frontend decodes CSV/TSV/TXT text or sends a base64 XLSX workbook.
+2. Frontend calls `POST /api/v1/glossaries/parse-csv` or `POST /api/v1/glossaries/parse-xlsx`.
 3. Frontend shows normalized rows for review.
 4. Frontend saves with `POST /api/v1/glossaries` or `PUT /api/v1/glossaries/{glossary_id}`.
 

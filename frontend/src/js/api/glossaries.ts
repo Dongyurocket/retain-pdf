@@ -171,3 +171,26 @@ export async function parseGlossaryCsv(apiPrefix, csvText) {
     csv_text: `${csvText || ""}`,
   });
 }
+
+export async function parseGlossaryXlsx(apiPrefix, fileName, contentBase64) {
+  if (isMockMode()) {
+    void apiPrefix;
+    void fileName;
+    void contentBase64;
+    return {
+      entry_count: 1,
+      entries: [{
+        source: "Hartree-Fock",
+        target: "Hartree-Fock",
+        level: "preserve",
+        match_mode: "case_insensitive",
+        context: "",
+        note: "",
+      }],
+    };
+  }
+  return submitJson(buildApiEndpoint(apiPrefix, "glossaries/parse-xlsx"), {
+    file_name: `${fileName || ""}`,
+    content_base64: `${contentBase64 || ""}`,
+  });
+}

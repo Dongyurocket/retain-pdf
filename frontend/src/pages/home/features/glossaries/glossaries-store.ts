@@ -29,6 +29,7 @@ export type GlossaryEntryRow = {
   note: string;
   level: string;
   match_mode: string;
+  context: string;
 };
 
 export type GlossaryDraft = {
@@ -57,6 +58,8 @@ export type GlossariesViewState = {
   status: { message: string; tone: string };
   importVisible: boolean;
   csvText: string;
+  importFile: { kind: string; fileName?: string; contentBase64?: string; encoding?: string } | null;
+  importMode: "append" | "replace";
 };
 
 export type GlossariesViewActions = {
@@ -84,6 +87,8 @@ export type GlossariesViewActions = {
   ): GlossariesViewState;
   setImportVisible(state: GlossariesViewState, visible?: boolean): GlossariesViewState;
   setCsvText(state: GlossariesViewState, csvText?: string): GlossariesViewState;
+  setImportFile(state: GlossariesViewState, file?: GlossariesViewState["importFile"]): GlossariesViewState;
+  setImportMode(state: GlossariesViewState, mode?: "append" | "replace"): GlossariesViewState;
 };
 
 export type GlossariesViewStore = Store<GlossariesViewState, GlossariesViewActions>;
@@ -95,6 +100,7 @@ function normalizeEntryForRow(entry: Partial<GlossaryEntryRow> = {}): GlossaryEn
     note: entry.note || "",
     level: entry.level || "preserve",
     match_mode: entry.match_mode || "case_insensitive",
+    context: entry.context || "",
   };
 }
 
@@ -123,7 +129,7 @@ function readEditorPayloadFromDraft(draft: GlossaryDraft): GlossaryEditorPayload
       target,
       level,
       match_mode: row.match_mode || "case_insensitive",
-      context: "",
+      context: `${row.context || ""}`.trim(),
       note: `${row.note || ""}`.trim(),
     });
   }
@@ -148,6 +154,8 @@ export function createGlossariesViewFeature({
       status: { message: "", tone: "" },
       importVisible: false,
       csvText: "",
+      importFile: null,
+      importMode: "replace",
     },
     actions: {
       setList(currentState, { items = [], selectedId = "" } = {}) {
@@ -191,7 +199,13 @@ export function createGlossariesViewFeature({
         return { ...currentState, importVisible: Boolean(visible) };
       },
       setCsvText(currentState, csvText = "") {
-        return { ...currentState, csvText: `${csvText || ""}` };
+        return { ...currentState, csvText: `${csvText || ""}`, importFile: null };
+      },
+      setImportFile(currentState, file = null) {
+        return { ...currentState, importFile: file };
+      },
+      setImportMode(currentState, mode = "replace") {
+        return { ...currentState, importMode: mode === "append" ? "append" : "replace" };
       },
     },
   });
@@ -214,6 +228,11 @@ export function createGlossariesViewFeature({
     setImportVisible: (visible = false) => store.actions.setImportVisible(visible),
     readCsvText: () => store.getSnapshot().csvText,
     clearCsvText: () => store.actions.setCsvText(""),
+    setImportFile: (file) => store.actions.setImportFile(file),
+    readImportFile: () => store.getSnapshot().importFile,
+    setImportMode: (mode) => store.actions.setImportMode(mode),
+    readImportMode: () => store.getSnapshot().importMode,
+    readDraftEntries: () => store.getSnapshot().draft.entries,
     bindEvents: (handlers: HandlersBag) => {
       handlersRef.current = handlers;
     },

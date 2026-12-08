@@ -12,7 +12,7 @@ validate_glossary_csv.py
 4. 级别枚举规范 (preserve, canonical, preferred)
 5. 匹配模式枚举规范 (case_insensitive, exact, regex)
 6. 大小写不敏感去重与冲突检测 (source.trim().lower())
-7. 单表导入容量限制 (MAX_GLOSSARY_ENTRIES = 200)
+7. 单表导入容量限制 (MAX_GLOSSARY_ENTRIES = 1000)
 """
 
 import argparse
@@ -20,7 +20,7 @@ import csv
 import sys
 from pathlib import Path
 
-MAX_GLOSSARY_ENTRIES = 200
+MAX_GLOSSARY_ENTRIES = 1000
 MAX_GLOSSARY_TERM_LEN = 200
 MAX_GLOSSARY_NOTE_LEN = 500
 
@@ -178,7 +178,7 @@ def validate_file(file_path: Path, enforce_entry_limit: bool = True) -> bool:
 def main():
     parser = argparse.ArgumentParser(description="RetainPDF 术语表格式合规校验器")
     parser.add_argument("files", nargs="+", help="待校验的 CSV 文件路径")
-    parser.add_argument("--allow-large", action="store_true", help="允许条目数超过 200 条（用于大词库）")
+    parser.add_argument("--allow-large", action="store_true", help="允许条目数超过 1000 条（用于大词库）")
     args = parser.parse_args()
 
     all_ok = True

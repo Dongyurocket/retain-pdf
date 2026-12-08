@@ -17,8 +17,12 @@ from services.ocr_provider.paddle_api import download_jsonl_result
 from services.ocr_provider.paddle_api import get_paddle_token
 from services.ocr_provider.paddle_api import normalize_model_name
 from services.ocr_provider.paddle_api import poll_until_done
+from services.ocr_provider.paddle_api import query_job
 from services.ocr_provider.paddle_api import submit_local_file
 from services.ocr_provider.paddle_api import submit_remote_url
+from services.ocr_provider.paddle_chunked import DEFAULT_MAX_CHUNK_BYTES
+from services.ocr_provider.paddle_chunked import run_paddle_chunked
+from services.ocr_provider.paddle_chunked import should_chunk_pdf
 from services.ocr_provider.paddle_markdown import materialize_paddle_markdown_artifacts
 from services.ocr_provider.paddle_normalize import save_normalized_document_for_paddle
 from services.pipeline_shared.events import emit_stage_progress
@@ -147,7 +151,13 @@ def run_paddle_to_job_dir(
     source_dir = job_dirs.source_dir
     base_url = args.paddle_api_url or PADDLE_BASE_URL
     model_name = normalize_model(args.paddle_model)
-    optional_payload = build_optional_request_payload(args.paddle_model)
+    provider_options = dict(getattr(args, "ocr_provider_options", {}) or {})
+    optional_payload = (
+        build_optional_request_payload(args.paddle_model, provider_options)
+        if provider_options
+        else build_optional_request_payload(args.paddle_model)
+    )
+    completed_chunk_payload: dict | None = None
     if str(args.file_url or "").strip():
         source_pdf_path = download_source_pdf(str(args.file_url).strip(), source_dir)
         if getattr(args, "no_cache", False):
@@ -157,13 +167,30 @@ def run_paddle_to_job_dir(
             submit_path = cache_bust_path
             print("paddle: no_cache enabled, submitting a cache-busted upload copy to bypass provider-side result reuse", flush=True)
             try:
-                task_id, trace_id = submit_local(
-                    token=paddle_token,
-                    file_path=submit_path,
-                    model=model_name,
-                    optional_payload=optional_payload,
-                    base_url=base_url,
-                )
+                if should_chunk_pdf(submit_path, max_chunk_bytes=DEFAULT_MAX_CHUNK_BYTES):
+                    completed_chunk_payload = run_paddle_chunked(
+                        submit_path,
+                        token=paddle_token,
+                        model=model_name,
+                        optional_payload=optional_payload,
+                        base_url=base_url,
+                        poll_interval=args.poll_interval,
+                        poll_timeout=args.poll_timeout,
+                        raw_dir=job_dirs.ocr_dir / "paddle_raw_chunks",
+                        no_cache=True,
+                        submit=submit_local,
+                        query=query_job,
+                        download=download_jsonl,
+                    )
+                    task_id, trace_id = "chunked", ""
+                else:
+                    task_id, trace_id = submit_local(
+                        token=paddle_token,
+                        file_path=submit_path,
+                        model=model_name,
+                        optional_payload=optional_payload,
+                        base_url=base_url,
+                    )
             finally:
                 if cache_bust_path is not None:
                     cache_bust_path.unlink(missing_ok=True)
@@ -186,13 +213,31 @@ def run_paddle_to_job_dir(
             submit_path = cache_bust_path
             print("paddle: no_cache enabled, submitting a cache-busted upload copy to bypass provider-side result reuse", flush=True)
         try:
-            task_id, trace_id = submit_local(
-                token=paddle_token,
-                file_path=submit_path,
-                model=model_name,
-                optional_payload=optional_payload,
-                base_url=base_url,
-            )
+            if should_chunk_pdf(submit_path, max_chunk_bytes=DEFAULT_MAX_CHUNK_BYTES):
+                completed_chunk_payload = run_paddle_chunked(
+                    submit_path,
+                    token=paddle_token,
+                    model=model_name,
+                    optional_payload=optional_payload,
+                    base_url=base_url,
+                    poll_interval=args.poll_interval,
+                    poll_timeout=args.poll_timeout,
+                    raw_dir=job_dirs.ocr_dir / "paddle_raw_chunks",
+                    no_cache=bool(getattr(args, "no_cache", False)),
+                    submit=submit_local,
+                    query=query_job,
+                    download=download_jsonl,
+                )
+                task_id = "chunked"
+                trace_id = ""
+            else:
+                task_id, trace_id = submit_local(
+                    token=paddle_token,
+                    file_path=submit_path,
+                    model=model_name,
+                    optional_payload=optional_payload,
+                    base_url=base_url,
+                )
         finally:
             if cache_bust_path is not None:
                 cache_bust_path.unlink(missing_ok=True)
@@ -215,25 +260,29 @@ def run_paddle_to_job_dir(
                 "provider_task_id": task_id,
             },
         )
-    _, jsonl_url = _poll_until_complete_with_optional_progress(
-        poll_until_complete,
-        token=paddle_token,
-        job_id=task_id,
-        poll_interval=args.poll_interval,
-        poll_timeout=args.poll_timeout,
-        base_url=base_url,
-        progress_callback=lambda state, payload: _emit_paddle_poll_progress(
-            state=state,
-            payload=payload,
-            task_id=task_id,
-            page_total=page_total,
-        ),
-    )
-    payload = download_jsonl(jsonl_url=jsonl_url)
+    if completed_chunk_payload is None:
+        _, jsonl_url = _poll_until_complete_with_optional_progress(
+            poll_until_complete,
+            token=paddle_token,
+            job_id=task_id,
+            poll_interval=args.poll_interval,
+            poll_timeout=args.poll_timeout,
+            base_url=base_url,
+            progress_callback=lambda state, payload: _emit_paddle_poll_progress(
+                state=state,
+                payload=payload,
+                task_id=task_id,
+                page_total=page_total,
+            ),
+        )
+        payload = download_jsonl(jsonl_url=jsonl_url)
+    else:
+        payload = completed_chunk_payload
     meta = dict(payload.get("_meta") or {})
     meta["provider"] = "paddle"
     meta["taskId"] = task_id
-    meta["jsonlUrl"] = jsonl_url
+    if completed_chunk_payload is None:
+        meta["jsonlUrl"] = jsonl_url
     if trace_id:
         meta["traceId"] = trace_id
     payload["_meta"] = meta

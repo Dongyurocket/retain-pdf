@@ -102,7 +102,7 @@ pub(super) fn prepare_ocr_input(
     resolved.workflow = WorkflowKind::Ocr;
     if let Some(upload) = upload {
         resolved.source.upload_id = upload.upload_id.clone();
-        validate_mineru_upload_limits(input, upload, ctx.config.provider_limits)?;
+        validate_mineru_upload_limits(input, upload, ctx.config.provider_limits, false)?;
     }
     Ok(PreparedOcrInput { spec: resolved })
 }
@@ -117,7 +117,15 @@ fn require_translation_upload(
     validate_provider_credentials(input)?;
     validate_render_options(input)?;
     let upload = load_upload_or_404(ctx.db, &input.source.upload_id)?;
-    validate_mineru_upload_limits(input, &upload, ctx.config.provider_limits)?;
+    validate_mineru_upload_limits(
+        input,
+        &upload,
+        ctx.config.provider_limits,
+        matches!(
+            &input.workflow,
+            WorkflowKind::Book | WorkflowKind::Translate
+        ),
+    )?;
     Ok(upload)
 }
 

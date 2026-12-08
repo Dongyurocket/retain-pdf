@@ -524,6 +524,7 @@ export type CreateHomeCompositionOptions = {
   deleteGlossary?: AsyncFn;
   exportGlossaryCsv?: AsyncFn;
   parseGlossaryCsv?: AsyncFn;
+  parseGlossaryXlsx?: AsyncFn;
   fetchLatestRelease?: AsyncFn;
   appUpdateCachePort?: {
     read: () => { info?: unknown; fresh?: boolean };

@@ -207,6 +207,7 @@ pub fn validate_mineru_upload_limits(
     input: &CreateJobInput,
     upload: &UploadRecord,
     limits: &ProviderLimitsConfig,
+    ocr_then_translation: bool,
 ) -> Result<(), AppError> {
     match parse_provider_kind(&input.ocr.provider) {
         OcrProviderKind::Mineru => {
@@ -219,10 +220,30 @@ pub fn validate_mineru_upload_limits(
             )?;
         }
         OcrProviderKind::Paddle => {
+            let official_cli = input
+                .ocr
+                .options
+                .get("transport")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|transport| transport.trim().eq_ignore_ascii_case("official_cli"));
+            let chunked_upload = ocr_then_translation
+                && matches!(
+                    &input.workflow,
+                    crate::models::domain::WorkflowKind::Book
+                        | crate::models::domain::WorkflowKind::Translate
+                )
+                && input.source.source_url.trim().is_empty()
+                && input.ocr.page_ranges.trim().is_empty()
+                && input.ocr.paddle_api_url.trim().is_empty()
+                && !official_cli;
             validate_upload_limit(
                 upload,
                 "PaddleOCR",
-                limits.paddle_max_bytes,
+                if chunked_upload {
+                    0
+                } else {
+                    limits.paddle_max_bytes
+                },
                 limits.paddle_max_pages,
                 true,
             )?;
@@ -240,11 +261,12 @@ fn validate_upload_limit(
     max_pages: u32,
     bytes_inclusive: bool,
 ) -> Result<(), AppError> {
-    let too_large = if bytes_inclusive {
-        upload.bytes > max_bytes
-    } else {
-        upload.bytes >= max_bytes
-    };
+    let too_large = max_bytes > 0
+        && if bytes_inclusive {
+            upload.bytes > max_bytes
+        } else {
+            upload.bytes >= max_bytes
+        };
     if too_large {
         let relation = if bytes_inclusive {
             "不超过"
@@ -374,12 +396,29 @@ mod tests {
         }
     }
 
+    fn upload_with_size(page_count: u32, bytes: u64) -> UploadRecord {
+        UploadRecord {
+            bytes,
+            ..upload_with_pages(page_count)
+        }
+    }
+
+    fn fixed_provider_limits() -> ProviderLimitsConfig {
+        ProviderLimitsConfig {
+            mineru_max_bytes: 200 * 1024 * 1024,
+            mineru_max_pages: 600,
+            paddle_max_bytes: 100 * 1024 * 1024,
+            paddle_max_pages: 999,
+        }
+    }
+
     #[test]
     fn paddle_upload_limit_allows_533_pages() {
         assert!(validate_mineru_upload_limits(
             &paddle_input(),
             &upload_with_pages(533),
-            &default_limits()
+            &default_limits(),
+            false,
         )
         .is_ok());
     }
@@ -390,8 +429,76 @@ mod tests {
             &paddle_input(),
             &upload_with_pages(1000),
             &default_limits(),
+            false,
         )
         .expect_err("1000 pages should exceed Paddle limit");
+        assert!(err.to_string().contains("不超过 999 页"));
+    }
+
+    #[test]
+    fn paddle_chunk_eligible_book_upload_bypasses_whole_file_limit() {
+        let input = paddle_input();
+        assert!(validate_mineru_upload_limits(
+            &input,
+            &upload_with_size(250, 300 * 1024 * 1024),
+            &fixed_provider_limits(),
+            true,
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn paddle_uploaded_translate_workflow_uses_chunked_file_size_exemption() {
+        let mut input = paddle_input();
+        input.workflow = crate::models::domain::WorkflowKind::Translate;
+        assert!(validate_mineru_upload_limits(
+            &input,
+            &upload_with_size(250, 300 * 1024 * 1024),
+            &fixed_provider_limits(),
+            true,
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn paddle_chunk_exemption_does_not_apply_to_ineligible_transports_or_workflows() {
+        let large = upload_with_size(25, 300 * 1024 * 1024);
+        let limits = fixed_provider_limits();
+
+        let mut ocr_only = paddle_input();
+        ocr_only.workflow = crate::models::domain::WorkflowKind::Ocr;
+        assert!(validate_mineru_upload_limits(&ocr_only, &large, &limits, false).is_err());
+
+        let mut selected_pages = paddle_input();
+        selected_pages.ocr.page_ranges = "2-10".to_string();
+        assert!(validate_mineru_upload_limits(&selected_pages, &large, &limits, true).is_err());
+
+        let mut self_hosted = paddle_input();
+        self_hosted.ocr.paddle_api_url = "http://paddle.internal".to_string();
+        assert!(validate_mineru_upload_limits(&self_hosted, &large, &limits, true).is_err());
+
+        let mut official_cli = paddle_input();
+        official_cli.ocr.options.insert(
+            "transport".to_string(),
+            serde_json::Value::String("official_cli".to_string()),
+        );
+        assert!(validate_mineru_upload_limits(&official_cli, &large, &limits, true).is_err());
+
+        let mut remote_url = paddle_input();
+        remote_url.source.source_url = "https://example.com/book.pdf".to_string();
+        assert!(validate_mineru_upload_limits(&remote_url, &large, &limits, true).is_err());
+    }
+
+    #[test]
+    fn paddle_chunk_eligible_book_still_obeys_page_limit() {
+        let input = paddle_input();
+        let err = validate_mineru_upload_limits(
+            &input,
+            &upload_with_size(1000, 10 * 1024 * 1024),
+            &fixed_provider_limits(),
+            true,
+        )
+        .expect_err("Paddle page limit remains in force");
         assert!(err.to_string().contains("不超过 999 页"));
     }
 
@@ -405,7 +512,8 @@ mod tests {
         assert!(validate_mineru_upload_limits(
             &local_input(),
             &upload_with_pages(5000),
-            &default_limits()
+            &default_limits(),
+            false,
         )
         .is_ok());
     }

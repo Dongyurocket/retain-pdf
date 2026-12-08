@@ -9,6 +9,7 @@ import {
   prepareDownloadTarget,
   saveResponseDownload,
 } from "../../utils/downloads.js";
+import { MAX_GLOSSARY_ENTRIES, mergeGlossaryEntries } from "./import.js";
 
 export function mountGlossariesFeature({
   apiPrefix,
@@ -19,6 +20,7 @@ export function mountGlossariesFeature({
   deleteGlossary,
   exportGlossaryCsv,
   parseGlossaryCsv,
+  parseGlossaryXlsx,
   refreshWorkflowGlossaries,
   view = {},
   viewPort,
@@ -38,6 +40,7 @@ export function mountGlossariesFeature({
     state.currentDetail = {
       glossary_id: detail.glossary_id || "",
       name: detail.name || "",
+      updated_at: detail.updated_at || "",
       entries: Array.isArray(detail.entries) ? detail.entries : [],
     };
     viewPort.renderEditor(state.currentDetail);
@@ -98,6 +101,7 @@ export function mountGlossariesFeature({
     renderList();
     renderDraft({
       name: "未命名术语表",
+      updated_at: "",
       entries: [],
     });
     viewPort.addEntryRow();
@@ -115,6 +119,13 @@ export function mountGlossariesFeature({
       return;
     }
     delete payload.skippedMissingTarget;
+    if (state.selectedId && !state.draftOnly && state.currentDetail?.updated_at) {
+      payload.expected_updated_at = state.currentDetail.updated_at;
+    }
+    if (payload.entries.length > MAX_GLOSSARY_ENTRIES) {
+      viewPort.setStatus(`术语表最多支持 ${MAX_GLOSSARY_ENTRIES} 条词条。`, "error");
+      return;
+    }
     viewPort.setStatus("正在保存...");
     try {
       const saved = state.selectedId && !state.draftOnly
@@ -190,21 +201,36 @@ export function mountGlossariesFeature({
 
   async function applyImport() {
     const csvText = viewPort.readCsvText();
-    if (!csvText.trim()) {
+    const selectedFile = viewPort.readImportFile?.();
+    const isXlsx = selectedFile?.kind === "xlsx";
+    if (!isXlsx && !csvText.trim()) {
       viewPort.setStatus("请先粘贴 CSV/TXT 内容或选择文件。", "error");
       return;
     }
     viewPort.setStatus("正在解析术语表内容...");
     try {
-      // 复用现有后端解析接口（已支持 CSV 及制表符分隔的 TXT）
-      const payload = await parseGlossaryCsv(apiPrefix, csvText);
+      const payload = isXlsx
+        ? await parseGlossaryXlsx(apiPrefix, selectedFile.fileName, selectedFile.contentBase64)
+        : await parseGlossaryCsv(apiPrefix, csvText);
+      const incoming = Array.isArray(payload?.entries) ? payload.entries : [];
+      const mode = viewPort.readImportMode?.() || "replace";
+      const current = mode === "append"
+        ? (viewPort.readDraftEntries?.() || viewPort.readEditorPayload().entries)
+        : [];
+      const merged = mergeGlossaryEntries(current, incoming, mode);
       renderDraft({
         ...viewPort.readEditorPayload(),
-        entries: Array.isArray(payload?.entries) ? payload.entries : [],
+        updated_at: state.currentDetail?.updated_at || "",
+        entries: merged.entries,
       });
       viewPort.clearCsvText();
       viewPort.setImportVisible(false);
-      viewPort.setStatus(`已解析 ${Number(payload?.entry_count) || 0} 条。`, "valid");
+      viewPort.setStatus(
+        mode === "append"
+          ? `已导入 ${incoming.length} 条，合并后共 ${merged.entries.length} 条。`
+          : `已导入 ${merged.entries.length} 条。`,
+        "valid",
+      );
     } catch (err) {
       viewPort.setStatus(err.message || String(err), "error");
     }
@@ -217,12 +243,20 @@ export function mountGlossariesFeature({
       reload: () => reloadGlossaries().catch((err) => viewPort.setStatus(err.message || String(err), "error")),
       selectGlossary,
       createNew,
-      addRow: () => viewPort.addEntryRow(),
+      addRow: () => {
+        const count = viewPort.readDraftEntries?.().length || 0;
+        if (count >= MAX_GLOSSARY_ENTRIES) {
+          viewPort.setStatus(`术语表最多支持 ${MAX_GLOSSARY_ENTRIES} 条词条。`, "error");
+          return;
+        }
+        viewPort.addEntryRow();
+      },
       save,
       deleteCurrent,
       exportCurrent,
       showImport: () => viewPort.setImportVisible(true),
       hideImport: () => viewPort.setImportVisible(false),
+      setStatus: (message, tone) => viewPort.setStatus(message, tone),
       applyImport,
     });
   }

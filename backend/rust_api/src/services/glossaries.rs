@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::io::{Cursor, Read};
 
 use crate::db::Db;
 use crate::error::AppError;
@@ -6,19 +7,38 @@ use crate::models::api::ListGlossariesQuery;
 use crate::models::domain::{build_glossary_id, now_iso, GlossaryRecord};
 use crate::models::request::{
     CreateJobInput, GlossaryCsvParseInput, GlossaryEntryInput, GlossaryUpsertInput,
+    GlossaryXlsxParseInput,
 };
+use base64::Engine as _;
 
-const MAX_GLOSSARY_ENTRIES: usize = 200;
+const MAX_GLOSSARY_ENTRIES: usize = 1000;
 const MAX_GLOSSARY_NAME_LEN: usize = 120;
 const MAX_GLOSSARY_TERM_LEN: usize = 200;
 const MAX_GLOSSARY_NOTE_LEN: usize = 500;
+const MAX_GLOSSARY_XLSX_BYTES: usize = 1024 * 1024;
+const MAX_GLOSSARY_XLSX_EXPANDED_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_GLOSSARY_XLSX_FILES: usize = 128;
 
 pub fn create_glossary(db: &Db, input: &GlossaryUpsertInput) -> Result<GlossaryRecord, AppError> {
     let name = normalize_glossary_name(&input.name)?;
-    let entries = normalize_glossary_entries(&input.entries)?;
-    let description = normalize_glossary_description(&input.description)?;
-    let source_lang = normalize_glossary_lang(&input.source_lang)?;
-    let target_lang = normalize_glossary_lang(&input.target_lang)?;
+    let entries = normalize_glossary_entries(
+        &input
+            .entries
+            .iter()
+            .map(|entry| GlossaryEntryInput {
+                source: entry.source.clone(),
+                target: entry.target.clone().unwrap_or_default(),
+                note: entry.note.clone().unwrap_or_default(),
+                level: entry.level.clone().unwrap_or_default(),
+                match_mode: entry.match_mode.clone().unwrap_or_default(),
+                context: entry.context.clone().unwrap_or_default(),
+            })
+            .collect::<Vec<_>>(),
+    )?;
+    let description =
+        normalize_glossary_description(input.description.as_deref().unwrap_or_default())?;
+    let source_lang = normalize_glossary_lang(input.source_lang.as_deref().unwrap_or_default())?;
+    let target_lang = normalize_glossary_lang(input.target_lang.as_deref().unwrap_or_default())?;
     let now = now_iso();
     let record = GlossaryRecord {
         glossary_id: build_glossary_id(),
@@ -26,7 +46,7 @@ pub fn create_glossary(db: &Db, input: &GlossaryUpsertInput) -> Result<GlossaryR
         description,
         source_lang,
         target_lang,
-        enabled: input.enabled,
+        enabled: input.enabled.unwrap_or(true),
         entries,
         created_at: now.clone(),
         updated_at: now,
@@ -41,19 +61,106 @@ pub fn update_glossary(
     input: &GlossaryUpsertInput,
 ) -> Result<GlossaryRecord, AppError> {
     let previous = load_glossary_or_404(db, glossary_id)?;
+    let expected = input
+        .expected_updated_at
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if expected.is_some_and(|expected| expected != previous.updated_at) {
+        return Err(glossary_changed(glossary_id, &previous.updated_at));
+    }
     let record = GlossaryRecord {
-        glossary_id: previous.glossary_id,
         name: normalize_glossary_name(&input.name)?,
-        description: normalize_glossary_description(&input.description)?,
-        source_lang: normalize_glossary_lang(&input.source_lang)?,
-        target_lang: normalize_glossary_lang(&input.target_lang)?,
-        enabled: input.enabled,
-        entries: normalize_glossary_entries(&input.entries)?,
-        created_at: previous.created_at,
-        updated_at: now_iso(),
+        description: input
+            .description
+            .as_deref()
+            .map(normalize_glossary_description)
+            .transpose()?
+            .unwrap_or(previous.description.clone()),
+        source_lang: input
+            .source_lang
+            .as_deref()
+            .map(normalize_glossary_lang)
+            .transpose()?
+            .unwrap_or(previous.source_lang.clone()),
+        target_lang: input
+            .target_lang
+            .as_deref()
+            .map(normalize_glossary_lang)
+            .transpose()?
+            .unwrap_or(previous.target_lang.clone()),
+        enabled: input.enabled.unwrap_or(previous.enabled),
+        entries: normalize_glossary_entries(
+            &input
+                .entries
+                .iter()
+                .map(|entry| {
+                    let previous_entry = previous
+                        .entries
+                        .iter()
+                        .find(|old| old.source.trim().eq_ignore_ascii_case(entry.source.trim()));
+                    GlossaryEntryInput {
+                        source: entry.source.clone(),
+                        target: entry
+                            .target
+                            .clone()
+                            .or_else(|| previous_entry.map(|old| old.target.clone()))
+                            .unwrap_or_default(),
+                        note: entry
+                            .note
+                            .clone()
+                            .or_else(|| previous_entry.map(|old| old.note.clone()))
+                            .unwrap_or_default(),
+                        level: entry
+                            .level
+                            .clone()
+                            .or_else(|| previous_entry.map(|old| old.level.clone()))
+                            .unwrap_or_default(),
+                        match_mode: entry
+                            .match_mode
+                            .clone()
+                            .or_else(|| previous_entry.map(|old| old.match_mode.clone()))
+                            .unwrap_or_default(),
+                        context: entry
+                            .context
+                            .clone()
+                            .or_else(|| previous_entry.map(|old| old.context.clone()))
+                            .unwrap_or_default(),
+                    }
+                })
+                .collect::<Vec<_>>(),
+        )?,
+        created_at: previous.created_at.clone(),
+        updated_at: next_glossary_timestamp(&previous.updated_at),
+        glossary_id: previous.glossary_id.clone(),
     };
-    db.save_glossary(&record)?;
-    Ok(record)
+    if db.update_glossary(&record, expected)? {
+        return Ok(record);
+    }
+    let current = load_glossary_or_404(db, glossary_id)?;
+    Err(glossary_changed(glossary_id, &current.updated_at))
+}
+
+fn glossary_changed(glossary_id: &str, updated_at: &str) -> AppError {
+    AppError::conflict(format!(
+        "glossary {glossary_id} changed elsewhere (updated_at={updated_at}); reload before saving"
+    ))
+}
+
+fn next_glossary_timestamp(previous: &str) -> String {
+    use chrono::{DateTime, SecondsFormat, Utc};
+    let now = Utc::now();
+    let next = DateTime::parse_from_rfc3339(previous)
+        .map(|old| {
+            let old = old.with_timezone(&Utc);
+            if old >= now {
+                old + chrono::Duration::milliseconds(1)
+            } else {
+                now
+            }
+        })
+        .unwrap_or(now);
+    next.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
 pub fn list_glossaries(db: &Db) -> Result<Vec<GlossaryRecord>, AppError> {
@@ -125,6 +232,372 @@ pub fn parse_glossary_csv(
     parse_glossary_text(&input.csv_text)
 }
 
+pub fn parse_glossary_xlsx(
+    input: &GlossaryXlsxParseInput,
+) -> Result<Vec<GlossaryEntryInput>, AppError> {
+    let file_name = input.file_name.trim().to_ascii_lowercase();
+    if !file_name.ends_with(".xlsx") {
+        return Err(AppError::bad_request(
+            "glossary import expects an .xlsx file",
+        ));
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&input.content_base64)
+        .map_err(|_| AppError::bad_request("invalid XLSX base64 payload"))?;
+    if bytes.is_empty() || bytes.len() > MAX_GLOSSARY_XLSX_BYTES {
+        return Err(AppError::bad_request(
+            "XLSX file must be between 1 byte and 1 MB",
+        ));
+    }
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
+        .map_err(|_| AppError::bad_request("invalid XLSX archive"))?;
+    if archive.len() == 0 || archive.len() > MAX_GLOSSARY_XLSX_FILES {
+        return Err(AppError::bad_request(
+            "XLSX archive contains too many files",
+        ));
+    }
+    let mut expanded = 0u64;
+    for index in 0..archive.len() {
+        let entry = archive
+            .by_index(index)
+            .map_err(|_| AppError::bad_request("invalid XLSX archive entry"))?;
+        let name = entry.name();
+        if unsafe_zip_name(name) {
+            return Err(AppError::bad_request(
+                "XLSX archive contains an unsafe path",
+            ));
+        }
+        expanded = expanded.saturating_add(entry.size());
+        if expanded > MAX_GLOSSARY_XLSX_EXPANDED_BYTES {
+            return Err(AppError::bad_request(
+                "XLSX expands beyond the 8 MB import limit",
+            ));
+        }
+    }
+    let shared_xml = read_xlsx_member(&mut archive, "xl/sharedStrings.xml")?;
+    let sheet_xml = read_xlsx_member(&mut archive, "xl/worksheets/sheet1.xml")?
+        .ok_or_else(|| AppError::bad_request("XLSX has no first worksheet"))?;
+    let shared = shared_xml
+        .as_deref()
+        .map(parse_shared_strings)
+        .transpose()?
+        .unwrap_or_default();
+    let rows = parse_worksheet(&sheet_xml, &shared)?;
+    let mut writer = csv::WriterBuilder::new().from_writer(Vec::new());
+    for row in rows {
+        writer
+            .write_record(row)
+            .map_err(|err| AppError::bad_request(format!("invalid XLSX worksheet: {err}")))?;
+    }
+    let csv_bytes = writer
+        .into_inner()
+        .map_err(|err| AppError::bad_request(format!("invalid XLSX worksheet: {err}")))?;
+    let csv_text = String::from_utf8(csv_bytes)
+        .map_err(|_| AppError::bad_request("XLSX worksheet contains invalid text"))?;
+    parse_glossary_text(&csv_text)
+}
+
+fn unsafe_zip_name(name: &str) -> bool {
+    name.starts_with(['/', '\\'])
+        || name.contains('\\')
+        || name.split('/').any(|part| part == "..")
+        || name.as_bytes().get(1) == Some(&b':')
+}
+
+fn read_xlsx_member<R: Read + std::io::Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    name: &str,
+) -> Result<Option<String>, AppError> {
+    let Ok(file) = archive.by_name(name) else {
+        return Ok(None);
+    };
+    if file.size() > MAX_GLOSSARY_XLSX_EXPANDED_BYTES {
+        return Err(AppError::bad_request(
+            "XLSX XML part exceeds the size limit",
+        ));
+    }
+    let mut bytes = Vec::with_capacity(file.size() as usize);
+    file.take(MAX_GLOSSARY_XLSX_EXPANDED_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| AppError::bad_request("cannot read XLSX XML part"))?;
+    if bytes.len() as u64 > MAX_GLOSSARY_XLSX_EXPANDED_BYTES {
+        return Err(AppError::bad_request(
+            "XLSX XML part exceeds the size limit",
+        ));
+    }
+    let xml =
+        String::from_utf8(bytes).map_err(|_| AppError::bad_request("XLSX XML is not UTF-8"))?;
+    if xml.contains("<!DOCTYPE") || xml.contains("<!ENTITY") {
+        return Err(AppError::bad_request(
+            "XLSX XML declarations are not allowed",
+        ));
+    }
+    Ok(Some(xml))
+}
+
+fn parse_shared_strings(xml: &str) -> Result<Vec<String>, AppError> {
+    let mut values = Vec::new();
+    for si in xml_parts(xml, "si")? {
+        let mut value = String::new();
+        for text in xml_parts(si, "t")? {
+            value.push_str(&decode_xml_text(text)?);
+        }
+        values.push(value);
+        if values.len() > 100_000 {
+            return Err(AppError::bad_request("XLSX has too many shared strings"));
+        }
+    }
+    Ok(values)
+}
+
+fn parse_worksheet(xml: &str, shared: &[String]) -> Result<Vec<Vec<String>>, AppError> {
+    let mut rows = Vec::new();
+    for row_xml in xml_parts(xml, "row")? {
+        let mut row = Vec::<String>::new();
+        for (start, cell_xml) in xml_nodes(row_xml, "c")? {
+            let reference = xml_attribute(start, "r").unwrap_or_default();
+            let column = if reference.is_empty() {
+                row.len()
+            } else {
+                column_index(reference)
+            };
+            if column >= 100 {
+                return Err(AppError::bad_request("XLSX worksheet exceeds 100 columns"));
+            }
+            if row.len() <= column {
+                row.resize(column + 1, String::new());
+            }
+            let kind = xml_attribute(start, "t").unwrap_or_default();
+            let value = if kind == "inlineStr" {
+                xml_parts(cell_xml, "t")?
+                    .into_iter()
+                    .map(decode_xml_text)
+                    .collect::<Result<Vec<_>, _>>()?
+                    .join("")
+            } else {
+                let raw = xml_parts(cell_xml, "v")?
+                    .first()
+                    .copied()
+                    .unwrap_or_default();
+                let decoded = decode_xml_text(raw)?;
+                if kind == "s" {
+                    if decoded.is_empty() {
+                        String::new()
+                    } else {
+                        let index = decoded.parse::<usize>().map_err(|_| {
+                            AppError::bad_request("invalid XLSX shared-string index")
+                        })?;
+                        shared.get(index).cloned().ok_or_else(|| {
+                            AppError::bad_request("XLSX shared-string index is out of range")
+                        })?
+                    }
+                } else {
+                    decoded
+                }
+            };
+            row[column] = value;
+        }
+        rows.push(row);
+        if rows.len() > 10_000 {
+            return Err(AppError::bad_request("XLSX worksheet exceeds 10000 rows"));
+        }
+    }
+    Ok(rows)
+}
+
+fn xml_parts<'a>(xml: &'a str, tag: &str) -> Result<Vec<&'a str>, AppError> {
+    Ok(xml_nodes(xml, tag)?
+        .into_iter()
+        .map(|(_, inner)| inner)
+        .collect())
+}
+
+/// Extract bounded XML nodes while retaining their opening tags for OOXML attributes.
+/// XLSX parts are size-capped before they reach this parser.
+fn xml_nodes<'a>(xml: &'a str, tag: &str) -> Result<Vec<(&'a str, &'a str)>, AppError> {
+    let mut parts = Vec::new();
+    let mut search_from = 0usize;
+    loop {
+        let tail = &xml[search_from..];
+        let Some(open_rel) = tail.find('<') else {
+            break;
+        };
+        let open = search_from + open_rel;
+        if xml[open..].starts_with("<!--") {
+            search_from = xml[open + 4..]
+                .find("-->")
+                .map(|n| open + 4 + n + 3)
+                .unwrap_or(xml.len());
+            continue;
+        }
+        if xml[open..].starts_with("<!")
+            || xml[open..].starts_with("<?")
+            || xml[open..].starts_with("</")
+        {
+            search_from = xml[open..]
+                .find('>')
+                .map(|n| open + n + 1)
+                .unwrap_or(xml.len());
+            continue;
+        }
+        let tag_start = open + 1;
+        let name_end = xml[tag_start..]
+            .find(|ch: char| ch == '>' || ch.is_whitespace() || ch == '/')
+            .map(|offset| tag_start + offset)
+            .unwrap_or(xml.len());
+        if local_xml_name(&xml[tag_start..name_end]) != tag {
+            search_from = xml[name_end..]
+                .find('>')
+                .map(|n| name_end + n + 1)
+                .unwrap_or(xml.len());
+            continue;
+        }
+        let Some(open_end_rel) = xml[name_end..].find('>') else {
+            break;
+        };
+        let open_end = name_end + open_end_rel;
+        let start_tag = &xml[open..=open_end];
+        let is_self_closing = xml[tag_start..open_end].trim_end().ends_with('/');
+        if is_self_closing {
+            parts.push((start_tag, ""));
+            search_from = open_end + 1;
+            continue;
+        }
+        let mut cursor = open_end + 1;
+        let mut depth = 1usize;
+        let content_start = cursor;
+        let mut found = None;
+        while cursor < xml.len() {
+            let Some(rel) = xml[cursor..].find('<') else {
+                break;
+            };
+            let next = cursor + rel;
+            if xml[next..].starts_with("</") {
+                let end = next + 2;
+                let end_name = xml[end..].find('>').map(|n| end + n).unwrap_or(xml.len());
+                if local_xml_name(xml[end..end_name].trim()) == tag {
+                    depth -= 1;
+                    if depth == 0 {
+                        found = Some((content_start, next, end_name + 1));
+                        break;
+                    }
+                }
+                cursor = end_name.saturating_add(1);
+            } else if xml[next..].starts_with("<!--") {
+                cursor = xml[next + 4..]
+                    .find("-->")
+                    .map(|n| next + 4 + n + 3)
+                    .unwrap_or(xml.len());
+            } else if xml[next..].starts_with("<!") || xml[next..].starts_with("<?") {
+                cursor = xml[next..]
+                    .find('>')
+                    .map(|n| next + n + 1)
+                    .unwrap_or(xml.len());
+            } else {
+                let name_start = next + 1;
+                let end_name = xml[name_start..]
+                    .find(|ch: char| ch == '>' || ch.is_whitespace() || ch == '/')
+                    .map(|n| name_start + n)
+                    .unwrap_or(xml.len());
+                let open_end = xml[end_name..]
+                    .find('>')
+                    .map(|n| end_name + n)
+                    .unwrap_or(xml.len());
+                let nested_self_closing = xml[name_start..open_end].trim_end().ends_with('/');
+                if local_xml_name(&xml[name_start..end_name]) == tag && !nested_self_closing {
+                    depth += 1;
+                }
+                cursor = open_end.saturating_add(1);
+            }
+        }
+        if let Some((start, end, after)) = found {
+            parts.push((start_tag, &xml[start..end]));
+            search_from = after;
+        } else {
+            break;
+        }
+    }
+    Ok(parts)
+}
+
+fn local_xml_name(value: &str) -> &str {
+    value.rsplit(':').next().unwrap_or(value)
+}
+
+fn xml_attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let mut rest = tag.strip_prefix('<')?;
+    let element_end = rest.find(char::is_whitespace)?;
+    rest = &rest[element_end..];
+    loop {
+        rest = rest.trim_start();
+        if rest.is_empty() || rest.starts_with('>') || rest.starts_with('/') {
+            return None;
+        }
+        let name_end = rest.find(|ch: char| ch == '=' || ch.is_whitespace() || ch == '>')?;
+        let attribute_name = &rest[..name_end];
+        rest = rest[name_end..].trim_start();
+        let rest_after_equals = rest.strip_prefix('=')?.trim_start();
+        let quote = rest_after_equals.chars().next()?;
+        if quote != '\'' && quote != '"' {
+            return None;
+        }
+        let value_start = quote.len_utf8();
+        let value_end = rest_after_equals[value_start..].find(quote)? + value_start;
+        let value = &rest_after_equals[value_start..value_end];
+        if attribute_name == name {
+            return Some(value);
+        }
+        rest = &rest_after_equals[value_end + quote.len_utf8()..];
+    }
+}
+
+fn column_index(reference: &str) -> usize {
+    reference
+        .chars()
+        .take_while(|ch| ch.is_ascii_alphabetic())
+        .fold(0usize, |value, ch| {
+            value
+                .saturating_mul(26)
+                .saturating_add(ch.to_ascii_uppercase() as usize - 'A' as usize + 1)
+        })
+        .saturating_sub(1)
+}
+
+fn decode_xml_text(value: &str) -> Result<String, AppError> {
+    let mut output = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(start) = rest.find('&') {
+        output.push_str(&rest[..start]);
+        let entity_start = start + 1;
+        let Some(end_rel) = rest[entity_start..].find(';') else {
+            return Err(AppError::bad_request("malformed XLSX XML entity"));
+        };
+        let entity = &rest[entity_start..entity_start + end_rel];
+        let decoded = match entity {
+            "amp" => Some("&".to_string()),
+            "lt" => Some("<".to_string()),
+            "gt" => Some(">".to_string()),
+            "quot" => Some("\"".to_string()),
+            "apos" => Some("'".to_string()),
+            _ if entity.starts_with("#x") => u32::from_str_radix(&entity[2..], 16)
+                .ok()
+                .and_then(char::from_u32)
+                .map(|c| c.to_string()),
+            _ if entity.starts_with('#') => entity[1..]
+                .parse::<u32>()
+                .ok()
+                .and_then(char::from_u32)
+                .map(|c| c.to_string()),
+            _ => None,
+        }
+        .ok_or_else(|| AppError::bad_request("unsupported or invalid XLSX XML entity"))?;
+        output.push_str(&decoded);
+        rest = &rest[entity_start + end_rel + 1..];
+    }
+    output.push_str(rest);
+    Ok(output)
+}
+
 pub fn resolve_task_glossary_request(
     db: &Db,
     input: &CreateJobInput,
@@ -132,6 +605,7 @@ pub fn resolve_task_glossary_request(
     let mut resolved = input.clone();
     let inline_entries = normalize_glossary_entries(&input.translation.glossary_entries)?;
     resolved.translation.glossary_inline_entry_count = inline_entries.len() as i64;
+    resolved.translation.glossary_inline_entries = inline_entries.clone();
     let glossary_id = input.translation.glossary_id.trim();
     if glossary_id.is_empty() {
         resolved.translation.glossary_entries = inline_entries;
@@ -266,17 +740,15 @@ fn normalize_glossary_lang(value: &str) -> Result<String, AppError> {
 
 fn parse_glossary_text(text: &str) -> Result<Vec<GlossaryEntryInput>, AppError> {
     let text = text.trim_start_matches('\u{feff}');
-    let has_tabs = text.lines().any(|line| line.contains('\t'));
-    let has_commas = text.contains(',');
-    
-    if has_tabs && (!has_commas || text.lines().next().map(|l| l.matches('\t').count() > l.matches(',').count()).unwrap_or(false)) {
+    let delimiter = detect_glossary_delimiter(text);
+    if delimiter == b'\t' {
         // TSV/Tab-separated text parsing (e.g. copied from Excel or simple text file)
         let mut entries = Vec::new();
         let lines: Vec<&str> = text.lines().collect();
         if lines.is_empty() {
             return Ok(Vec::new());
         }
-        
+
         let header_row: Vec<String> = lines[0].split('\t').map(|s| s.trim().to_string()).collect();
         let header_map = detect_csv_header_strings(&header_row);
         let data_lines: &[&str] = if header_map.is_some() {
@@ -284,7 +756,7 @@ fn parse_glossary_text(text: &str) -> Result<Vec<GlossaryEntryInput>, AppError> 
         } else {
             &lines
         };
-        
+
         for line in data_lines {
             let cols: Vec<String> = line.split('\t').map(|s| s.trim().to_string()).collect();
             if cols.iter().all(|s| s.trim().is_empty()) {
@@ -297,9 +769,47 @@ fn parse_glossary_text(text: &str) -> Result<Vec<GlossaryEntryInput>, AppError> 
         }
         normalize_glossary_entries(&entries)
     } else {
-        // Standard CSV parsing
-        parse_glossary_csv_text(text)
+        // Standard CSV parsing (comma or semicolon detected above)
+        parse_glossary_csv_text_with_delimiter(text, delimiter)
     }
+}
+
+fn detect_glossary_delimiter(text: &str) -> u8 {
+    let first_line = text
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or_default();
+    if first_line.contains('\t') && !first_line.contains(',') {
+        return b'\t';
+    }
+    let mut best = (b',', 0usize);
+    for delimiter in [b',', b'\t', b';'] {
+        let mut reader = csv::ReaderBuilder::new()
+            .has_headers(false)
+            .flexible(true)
+            .delimiter(delimiter)
+            .from_reader(text.as_bytes());
+        let rows: Vec<_> = reader
+            .records()
+            .take(20)
+            .filter_map(Result::ok)
+            .filter(|row| row.iter().any(|cell| !cell.trim().is_empty()))
+            .collect();
+        if let Some(first) = rows.first() {
+            let width = first.len();
+            let consistent = rows.iter().filter(|row| row.len() == width).count();
+            let tab_bonus = usize::from(delimiter == b'\t' && width > 1) * 500;
+            let score = usize::from(detect_csv_header(first).is_some()) * 10_000
+                + usize::from(width > 1) * 1_000
+                + tab_bonus
+                + consistent * 100 / rows.len()
+                + width.min(50);
+            if score > best.1 {
+                best = (delimiter, score);
+            }
+        }
+    }
+    best.0
 }
 
 fn parse_txt_row(
@@ -318,18 +828,17 @@ fn parse_txt_row(
             )
         })
         .unwrap_or((0, 1, Some(2), None, None, None));
-        
+
     let get_cell = |idx: usize| -> String {
         if idx < cols.len() {
-            sanitize_csv_cell(&cols[idx])
+            read_csv_cell(&cols[idx])
         } else {
             "".to_string()
         }
     };
-    
-    let get_opt_cell = |idx: Option<usize>| -> String {
-        idx.map(|i| get_cell(i)).unwrap_or_default()
-    };
+
+    let get_opt_cell =
+        |idx: Option<usize>| -> String { idx.map(|i| get_cell(i)).unwrap_or_default() };
 
     let source = get_cell(source_idx);
     let target = get_cell(target_idx);
@@ -359,10 +868,19 @@ fn parse_txt_row(
     }))
 }
 
+#[cfg(test)]
 fn parse_glossary_csv_text(csv_text: &str) -> Result<Vec<GlossaryEntryInput>, AppError> {
+    parse_glossary_csv_text_with_delimiter(csv_text, b',')
+}
+
+fn parse_glossary_csv_text_with_delimiter(
+    csv_text: &str,
+    delimiter: u8,
+) -> Result<Vec<GlossaryEntryInput>, AppError> {
     let mut reader = csv::ReaderBuilder::new()
         .has_headers(false)
         .flexible(true)
+        .delimiter(delimiter)
         .from_reader(csv_text.as_bytes());
     let mut rows = Vec::new();
     for record in reader.records() {
@@ -406,23 +924,23 @@ fn parse_csv_row(
             )
         })
         .unwrap_or((0, 1, Some(2), None, None, None));
-    let source = sanitize_csv_cell(row.get(source_idx).unwrap_or_default());
-    let target = sanitize_csv_cell(row.get(target_idx).unwrap_or_default());
+    let source = read_csv_cell(row.get(source_idx).unwrap_or_default());
+    let target = read_csv_cell(row.get(target_idx).unwrap_or_default());
     let note = note_idx
         .and_then(|index| row.get(index))
-        .map(sanitize_csv_cell)
+        .map(read_csv_cell)
         .unwrap_or_default();
     let level = level_idx
         .and_then(|index| row.get(index))
-        .map(normalize_glossary_level)
+        .map(|value| normalize_glossary_level(&read_csv_cell(value)))
         .unwrap_or_else(|| "preferred".to_string());
     let match_mode = match_mode_idx
         .and_then(|index| row.get(index))
-        .map(normalize_glossary_match_mode)
+        .map(|value| normalize_glossary_match_mode(&read_csv_cell(value)))
         .unwrap_or_else(|| "exact".to_string());
     let context = context_idx
         .and_then(|index| row.get(index))
-        .map(sanitize_csv_cell)
+        .map(read_csv_cell)
         .unwrap_or_default();
     if source.is_empty() && target.is_empty() && note.is_empty() {
         return Ok(None);
@@ -557,9 +1075,23 @@ fn sanitize_csv_cell(value: &str) -> String {
         .to_string()
 }
 
+fn read_csv_cell(value: &str) -> String {
+    let cell = sanitize_csv_cell(value);
+    let mut chars = cell.chars();
+    if chars.next() == Some('\'')
+        && chars
+            .next()
+            .is_some_and(|ch| ['=', '+', '-', '@', '\t', '\r'].contains(&ch))
+    {
+        return cell[1..].to_string();
+    }
+    cell
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
+    use std::io::Write;
     use std::sync::Arc;
 
     use tokio::sync::{Mutex, RwLock, Semaphore};
@@ -567,10 +1099,30 @@ mod tests {
     use crate::config::AppConfig;
     use crate::db::Db;
     use crate::models::api::glossary_to_csv_export;
-    use crate::models::request::{CreateJobInput, GlossaryEntryInput};
+    use crate::models::request::{CreateJobInput, GlossaryEntryInput, GlossaryEntryUpsertInput};
     use crate::AppState;
 
     use super::*;
+
+    fn xlsx_payload(members: &[(&str, &str)]) -> GlossaryXlsxParseInput {
+        use base64::Engine as _;
+        use zip::write::FileOptions;
+
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, content) in members {
+            writer
+                .start_file(*name, FileOptions::default())
+                .expect("start XLSX member");
+            writer
+                .write_all(content.as_bytes())
+                .expect("write XLSX member");
+        }
+        let bytes = writer.finish().expect("finish XLSX archive").into_inner();
+        GlossaryXlsxParseInput {
+            file_name: "terms.xlsx".to_string(),
+            content_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+        }
+    }
 
     fn test_state() -> AppState {
         let root = std::env::temp_dir().join(format!(
@@ -645,6 +1197,17 @@ mod tests {
         }
     }
 
+    fn upsert_entry(source: &str, target: &str) -> GlossaryEntryUpsertInput {
+        GlossaryEntryUpsertInput {
+            source: source.to_string(),
+            target: Some(target.to_string()),
+            note: Some(String::new()),
+            level: Some("preferred".to_string()),
+            match_mode: Some("exact".to_string()),
+            context: Some(String::new()),
+        }
+    }
+
     #[test]
     fn normalize_glossary_entries_dedupes_and_trims() {
         let entries = normalize_glossary_entries(&[
@@ -689,6 +1252,97 @@ mod tests {
                 context: "paper".to_string(),
             }]
         );
+    }
+
+    #[test]
+    fn parse_glossary_text_keeps_headerless_tsv_when_notes_contain_many_commas() {
+        let entries = parse_glossary_text(
+            "attention\t注意力\tused for encoder, decoder, and cross-attention, in the model",
+        )
+        .expect("parse TSV");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].source, "attention");
+        assert_eq!(
+            entries[0].note,
+            "used for encoder, decoder, and cross-attention, in the model"
+        );
+    }
+
+    #[test]
+    fn xlsx_parser_reads_shared_inline_and_numeric_cells() {
+        let payload = xlsx_payload(&[
+            (
+                "xl/sharedStrings.xml",
+                r#"<sst><si><t>source</t></si><si><t>target</t></si><si><t>term</t></si></sst>"#,
+            ),
+            (
+                "xl/worksheets/sheet1.xml",
+                r#"<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>term</t></is></c><c r="B2"><v>42</v></c></row></sheetData></worksheet>"#,
+            ),
+        ]);
+
+        let entries = parse_glossary_xlsx(&payload).expect("parse XLSX");
+
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].source, "term");
+        assert_eq!(entries[0].target, "42");
+    }
+
+    #[test]
+    fn xlsx_parser_rejects_zip_slip_members() {
+        let payload = xlsx_payload(&[
+            ("../outside.txt", "unsafe"),
+            ("xl/worksheets/sheet1.xml", "<worksheet/>"),
+        ]);
+        let error = parse_glossary_xlsx(&payload).expect_err("unsafe ZIP member");
+        assert!(error.to_string().contains("unsafe path"));
+    }
+
+    #[test]
+    fn glossary_entry_limit_accepts_300_and_1000_and_rejects_1001() {
+        for count in [300, 1000] {
+            let entries = (0..count)
+                .map(|index| entry(&format!("term-{index}"), &format!("译-{index}")))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                normalize_glossary_entries(&entries)
+                    .expect("accepted")
+                    .len(),
+                count
+            );
+        }
+        let entries = (0..1001)
+            .map(|index| entry(&format!("term-{index}"), &format!("译-{index}")))
+            .collect::<Vec<_>>();
+        assert!(normalize_glossary_entries(&entries)
+            .expect_err("1001 entries rejected")
+            .to_string()
+            .contains("1000"));
+    }
+
+    #[test]
+    fn glossary_csv_export_keeps_bom_and_guards_formula_cells() {
+        let record = GlossaryRecord {
+            glossary_id: "glossary-injection".to_string(),
+            name: "formula".to_string(),
+            description: String::new(),
+            source_lang: "en".to_string(),
+            target_lang: "zh-CN".to_string(),
+            enabled: true,
+            entries: vec![
+                entry("=CMD()", "ok"),
+                entry("+1", "ok"),
+                entry("-1", "ok"),
+                entry("@SUM(A1)", "ok"),
+            ],
+            created_at: now_iso(),
+            updated_at: now_iso(),
+        };
+        let csv_text = glossary_to_csv_export(&record).csv_text;
+        assert!(csv_text.starts_with("\u{feff}source,target"));
+        for guarded in ["'=CMD()", "'+1", "'-1", "'@SUM(A1)"] {
+            assert!(csv_text.contains(guarded), "missing {guarded}: {csv_text}");
+        }
     }
 
     #[test]
@@ -769,7 +1423,7 @@ mod tests {
 
         assert!(export
             .csv_text
-            .starts_with("source,target,note,level,match_mode,context\n"));
+            .starts_with("\u{feff}source,target,note,level,match_mode,context\n"));
         assert!(export.csv_text.contains("\"density, of states\""));
         assert!(export.csv_text.contains("\"态\"\"密度\""));
     }
@@ -794,11 +1448,15 @@ mod tests {
             &GlossaryUpsertInput {
                 glossary_id: String::new(),
                 name: "chemistry".to_string(),
-                description: "chemistry terms".to_string(),
-                source_lang: "en".to_string(),
-                target_lang: "zh-CN".to_string(),
-                enabled: true,
-                entries: vec![entry("DNA", "脱氧核糖核酸"), entry("abstract", "摘要")],
+                description: Some("chemistry terms".to_string()),
+                source_lang: Some("en".to_string()),
+                target_lang: Some("zh-CN".to_string()),
+                enabled: Some(true),
+                entries: vec![
+                    upsert_entry("DNA", "脱氧核糖核酸"),
+                    upsert_entry("abstract", "摘要"),
+                ],
+                expected_updated_at: None,
             },
         )
         .expect("create glossary");
@@ -816,6 +1474,61 @@ mod tests {
     }
 
     #[test]
+    fn glossary_rerun_reuses_inline_terms_and_resolves_current_resource_terms() {
+        let state = test_state();
+        let glossary = create_glossary(
+            state.db.as_ref(),
+            &GlossaryUpsertInput {
+                glossary_id: String::new(),
+                name: "materials".to_string(),
+                description: Some(String::new()),
+                source_lang: Some("en".to_string()),
+                target_lang: Some("zh-CN".to_string()),
+                enabled: Some(true),
+                entries: vec![upsert_entry("old resource term", "旧译法")],
+                expected_updated_at: None,
+            },
+        )
+        .expect("create glossary");
+        let mut initial_request = CreateJobInput::default();
+        initial_request.translation.glossary_id = glossary.glossary_id.clone();
+        initial_request.translation.glossary_entries = vec![entry("inline term", "内联译法")];
+        let initial = resolve_task_glossary_request(state.db.as_ref(), &initial_request)
+            .expect("resolve initial glossary");
+        assert_eq!(initial.translation.glossary_inline_entries.len(), 1);
+
+        update_glossary(
+            state.db.as_ref(),
+            &glossary.glossary_id,
+            &GlossaryUpsertInput {
+                glossary_id: glossary.glossary_id.clone(),
+                name: "materials".to_string(),
+                description: None,
+                source_lang: None,
+                target_lang: None,
+                enabled: None,
+                entries: vec![upsert_entry("current resource term", "新译法")],
+                expected_updated_at: None,
+            },
+        )
+        .expect("update current glossary");
+
+        // Rerun request construction restores only the user's inline terms before
+        // the normal resolver merges the current resource glossary.
+        let mut rerun_request = initial;
+        rerun_request.translation.glossary_entries =
+            rerun_request.translation.glossary_inline_entries.clone();
+        let rerun = resolve_task_glossary_request(state.db.as_ref(), &rerun_request)
+            .expect("resolve current glossary for rerun");
+        let terms = rerun.translation.glossary_entries;
+        assert_eq!(terms.len(), 2);
+        assert_eq!(terms[0].source, "current resource term");
+        assert_eq!(terms[0].target, "新译法");
+        assert_eq!(terms[1].source, "inline term");
+        assert!(!terms.iter().any(|term| term.source == "old resource term"));
+    }
+
+    #[test]
     fn glossary_crud_round_trip() {
         let state = test_state();
         let created = create_glossary(
@@ -823,11 +1536,12 @@ mod tests {
             &GlossaryUpsertInput {
                 glossary_id: String::new(),
                 name: "semiconductor".to_string(),
-                description: "physics glossary".to_string(),
-                source_lang: "en".to_string(),
-                target_lang: "zh-CN".to_string(),
-                enabled: true,
-                entries: vec![entry("band gap", "带隙")],
+                description: Some("physics glossary".to_string()),
+                source_lang: Some("en".to_string()),
+                target_lang: Some("zh-CN".to_string()),
+                enabled: Some(true),
+                entries: vec![upsert_entry("band gap", "带隙")],
+                expected_updated_at: None,
             },
         )
         .expect("create glossary");
@@ -847,11 +1561,15 @@ mod tests {
             &GlossaryUpsertInput {
                 glossary_id: String::new(),
                 name: "physics".to_string(),
-                description: "updated".to_string(),
-                source_lang: "en".to_string(),
-                target_lang: "zh-CN".to_string(),
-                enabled: false,
-                entries: vec![entry("band gap", "带隙"), entry("exciton", "激子")],
+                description: Some("updated".to_string()),
+                source_lang: Some("en".to_string()),
+                target_lang: Some("zh-CN".to_string()),
+                enabled: Some(false),
+                entries: vec![
+                    upsert_entry("band gap", "带隙"),
+                    upsert_entry("exciton", "激子"),
+                ],
+                expected_updated_at: None,
             },
         )
         .expect("update glossary");
@@ -866,6 +1584,75 @@ mod tests {
     }
 
     #[test]
+    fn update_glossary_preserves_omitted_entry_fields_and_checks_timestamp() {
+        let state = test_state();
+        let mut original_entry = upsert_entry("bond", "键");
+        original_entry.note = Some("chemistry note".to_string());
+        original_entry.level = Some("canonical".to_string());
+        original_entry.match_mode = Some("case_insensitive".to_string());
+        original_entry.context = Some("chemistry".to_string());
+        let created = create_glossary(
+            state.db.as_ref(),
+            &GlossaryUpsertInput {
+                glossary_id: String::new(),
+                name: "science".to_string(),
+                description: Some(String::new()),
+                source_lang: Some("en".to_string()),
+                target_lang: Some("zh-CN".to_string()),
+                enabled: Some(true),
+                entries: vec![original_entry],
+                expected_updated_at: None,
+            },
+        )
+        .expect("create");
+        let updated = update_glossary(
+            state.db.as_ref(),
+            &created.glossary_id,
+            &GlossaryUpsertInput {
+                glossary_id: String::new(),
+                name: "science".to_string(),
+                description: None,
+                source_lang: None,
+                target_lang: None,
+                enabled: None,
+                entries: vec![GlossaryEntryUpsertInput {
+                    source: "bond".to_string(),
+                    target: Some("键合".to_string()),
+                    note: None,
+                    level: None,
+                    match_mode: None,
+                    context: None,
+                }],
+                expected_updated_at: Some(created.updated_at.clone()),
+            },
+        )
+        .expect("update");
+        assert_eq!(updated.entries[0].target, "键合");
+        assert_eq!(updated.entries[0].note, "chemistry note");
+        assert_eq!(updated.entries[0].level, "canonical");
+        assert_eq!(updated.entries[0].match_mode, "case_insensitive");
+        assert_eq!(updated.entries[0].context, "chemistry");
+        assert_eq!(updated.description, created.description);
+
+        let stale = update_glossary(
+            state.db.as_ref(),
+            &created.glossary_id,
+            &GlossaryUpsertInput {
+                glossary_id: String::new(),
+                name: "stale".to_string(),
+                description: None,
+                source_lang: None,
+                target_lang: None,
+                enabled: None,
+                entries: vec![],
+                expected_updated_at: Some(created.updated_at),
+            },
+        )
+        .expect_err("stale timestamp returns conflict");
+        assert!(matches!(stale, AppError::Conflict(_)));
+    }
+
+    #[test]
     fn import_glossary_payload_can_update_existing_record() {
         let state = test_state();
         let created = create_glossary(
@@ -873,11 +1660,12 @@ mod tests {
             &GlossaryUpsertInput {
                 glossary_id: String::new(),
                 name: "initial".to_string(),
-                description: String::new(),
-                source_lang: "en".to_string(),
-                target_lang: "zh-CN".to_string(),
-                enabled: true,
-                entries: vec![entry("band gap", "带隙")],
+                description: Some(String::new()),
+                source_lang: Some("en".to_string()),
+                target_lang: Some("zh-CN".to_string()),
+                enabled: Some(true),
+                entries: vec![upsert_entry("band gap", "带隙")],
+                expected_updated_at: None,
             },
         )
         .expect("create glossary");
@@ -888,11 +1676,12 @@ mod tests {
             &GlossaryUpsertInput {
                 glossary_id: created.glossary_id.clone(),
                 name: "imported".to_string(),
-                description: "imported glossary".to_string(),
-                source_lang: "en".to_string(),
-                target_lang: "zh-CN".to_string(),
-                enabled: false,
-                entries: vec![entry("exciton", "激子")],
+                description: Some("imported glossary".to_string()),
+                source_lang: Some("en".to_string()),
+                target_lang: Some("zh-CN".to_string()),
+                enabled: Some(false),
+                entries: vec![upsert_entry("exciton", "激子")],
+                expected_updated_at: None,
             },
         )
         .expect("import update");
@@ -948,18 +1737,19 @@ mod tests {
     fn resolve_task_glossary_request_rejects_merged_entries_over_limit() {
         let state = test_state();
         let resource_entries = (0..MAX_GLOSSARY_ENTRIES)
-            .map(|index| entry(&format!("term-{index}"), &format!("词-{index}")))
+            .map(|index| upsert_entry(&format!("term-{index}"), &format!("词-{index}")))
             .collect();
         let glossary = create_glossary(
             state.db.as_ref(),
             &GlossaryUpsertInput {
                 glossary_id: String::new(),
                 name: "large".to_string(),
-                description: String::new(),
-                source_lang: "en".to_string(),
-                target_lang: "zh-CN".to_string(),
-                enabled: true,
+                description: Some(String::new()),
+                source_lang: Some("en".to_string()),
+                target_lang: Some("zh-CN".to_string()),
+                enabled: Some(true),
                 entries: resource_entries,
+                expected_updated_at: None,
             },
         )
         .expect("create glossary");

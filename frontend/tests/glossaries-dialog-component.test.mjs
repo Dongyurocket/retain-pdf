@@ -92,6 +92,7 @@ function mockGlossaryApi(overrides = {}) {
     deleteGlossary: [],
     exportGlossaryCsv: [],
     parseGlossaryCsv: [],
+    parseGlossaryXlsx: [],
     refreshWorkflowGlossaries: [],
   };
   const state = {
@@ -144,6 +145,13 @@ function mockGlossaryApi(overrides = {}) {
         entries: [{ source: "parsed-term", target: "解析术语", level: "canonical", match_mode: "case_insensitive", context: "", note: "" }],
       };
     },
+    parseGlossaryXlsx: async (_apiPrefix, fileName, contentBase64) => {
+      calls.parseGlossaryXlsx.push({ fileName, contentBase64 });
+      return {
+        entry_count: 1,
+        entries: [{ source: "xlsx-term", target: "工作簿术语", level: "canonical", match_mode: "exact", context: "", note: "" }],
+      };
+    },
     refreshWorkflowGlossaries: async (options) => {
       calls.refreshWorkflowGlossaries.push(options);
     },
@@ -162,6 +170,7 @@ function createServices({ glossaryOverrides = {} } = {}) {
     deleteGlossary: api.deleteGlossary,
     exportGlossaryCsv: api.exportGlossaryCsv,
     parseGlossaryCsv: api.parseGlossaryCsv,
+    parseGlossaryXlsx: api.parseGlossaryXlsx,
     loadPersistedDeveloperConfig: () => ({}),
     loadPersistedBrowserConfig: () => ({}),
   });
@@ -330,7 +339,36 @@ test("GlossariesDialog：CSV 导入解析替换草稿词条", async () => {
   await waitFor(() => byId("glossary-entries").querySelectorAll(".glossary-entry-row").length === 1, "词条替换为解析结果");
   assert.equal(byId("glossary-entries").querySelector(".glossary-entry-source").value, "parsed-term");
   assert.equal(byId("glossary-csv-text").value, "", "解析成功后清空 CSV 文本框");
-  assert.match(byId("glossary-status").textContent, /已解析 1 条/);
+  assert.match(byId("glossary-status").textContent, /已导入 1 条/);
+
+  root.unmount();
+  services.dispose();
+  host.remove();
+});
+
+test("GlossariesDialog：追加导入与实时词条搜索", async () => {
+  const { services, calls } = createServices();
+  const { host, root, glossariesBaseline } = await settle(services, calls);
+
+  await openGlossariesDialog();
+  await waitFor(() => calls.fetchGlossaries.length === glossariesBaseline + 1, "打开对话框触发一次列表加载");
+  await waitFor(() => byId("glossary-name").value === "量子化学术语", "自动选中首条");
+
+  const search = dom.window.document.querySelector('[aria-label="搜索术语词条"]');
+  typeInput(search, "density");
+  assert.equal(byId("glossary-entries").querySelectorAll(".glossary-entry-row").length, 1);
+  assert.equal(byId("glossary-entries").querySelector(".glossary-entry-source").value, "density functional theory");
+  typeInput(search, "");
+  assert.equal(byId("glossary-entries").querySelectorAll(".glossary-entry-row").length, 2);
+
+  click(byId("glossary-import-btn"));
+  const importMode = dom.window.document.querySelector(".glossary-import-mode select");
+  selectOption(importMode, "append");
+  typeInput(byId("glossary-csv-text"), "parsed-term,解析术语,canonical,case_insensitive,");
+  click(byId("glossary-import-apply-btn"));
+  await waitFor(() => calls.parseGlossaryCsv.length === 1, "触发 CSV 解析");
+  await waitFor(() => byId("glossary-entries").querySelectorAll(".glossary-entry-row").length === 3, "追加词条合并完成");
+  assert.match(byId("glossary-status").textContent, /合并后共 3 条/);
 
   root.unmount();
   services.dispose();

@@ -3,11 +3,11 @@ use crate::error::AppError;
 use crate::models::api::{
     glossary_to_csv_export, glossary_to_detail, glossary_to_summary, GlossaryCsvExportView,
     GlossaryCsvParseInput, GlossaryCsvParseView, GlossaryDetailView, GlossaryListView,
-    GlossaryUpsertInput, ListGlossariesQuery,
+    GlossaryUpsertInput, GlossaryXlsxParseInput, ListGlossariesQuery,
 };
 use crate::services::glossaries::{
     create_glossary, delete_glossary, filter_glossaries, list_glossaries, load_glossary_or_404,
-    parse_glossary_csv, update_glossary,
+    parse_glossary_csv, parse_glossary_xlsx, update_glossary,
 };
 
 pub fn create_glossary_view(
@@ -71,6 +71,16 @@ pub fn parse_glossary_csv_view(
     payload: &GlossaryCsvParseInput,
 ) -> Result<GlossaryCsvParseView, AppError> {
     let entries = parse_glossary_csv(payload)?;
+    Ok(GlossaryCsvParseView {
+        entry_count: entries.len(),
+        entries,
+    })
+}
+
+pub fn parse_glossary_xlsx_view(
+    payload: &GlossaryXlsxParseInput,
+) -> Result<GlossaryCsvParseView, AppError> {
+    let entries = parse_glossary_xlsx(payload)?;
     Ok(GlossaryCsvParseView {
         entry_count: entries.len(),
         entries,

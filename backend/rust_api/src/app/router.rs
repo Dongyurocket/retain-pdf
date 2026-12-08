@@ -7,11 +7,11 @@ use tower_http::trace::TraceLayer;
 
 use crate::app::AppState;
 use crate::auth;
+use crate::routes::ai_proxy;
+use crate::routes::collections;
 use crate::routes::glossaries;
 use crate::routes::health;
 use crate::routes::jobs;
-use crate::routes::ai_proxy;
-use crate::routes::collections;
 use crate::routes::library;
 use crate::routes::library_data;
 use crate::routes::library_extras;
@@ -64,6 +64,10 @@ pub fn build_app(state: AppState) -> Router {
             post(glossaries::parse_glossary_csv_route),
         )
         .route(
+            "/api/v1/glossaries/parse-xlsx",
+            post(glossaries::parse_glossary_xlsx_route),
+        )
+        .route(
             "/api/v1/glossaries/import",
             post(glossaries::import_glossary_route),
         )
@@ -81,10 +85,7 @@ pub fn build_app(state: AppState) -> Router {
             "/api/v1/glossaries/:glossary_id/export.csv",
             get(glossaries::export_glossary_csv_route),
         )
-        .route(
-            "/api/v1/documents",
-            get(library_data::list_documents_route),
-        )
+        .route("/api/v1/documents", get(library_data::list_documents_route))
         .route(
             "/api/v1/documents/:document_id",
             get(library_data::get_document_route)
