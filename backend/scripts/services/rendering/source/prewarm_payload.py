@@ -35,9 +35,9 @@ from services.rendering.visual_profile import build_document_visual_profile
 from services.rendering.visual_profile import visual_profile_path_from_prewarm_manifest
 from services.rendering.visual_profile import write_document_visual_profile
 
-PIXMAP_INDENT_DEFAULT_MAX_CANDIDATES_PER_PAGE = 10
-PIXMAP_INDENT_DEFAULT_MAX_SECONDS = 8.0
-PIXMAP_INDENT_AUTO_ENABLE_MAX_PAGES = 2
+PIXMAP_INDENT_DEFAULT_MAX_CANDIDATES_PER_PAGE = 40
+PIXMAP_INDENT_MIN_SECONDS = 8.0
+PIXMAP_INDENT_SECONDS_PER_PAGE = 0.1
 
 
 def build_payload_prewarm(
@@ -63,13 +63,16 @@ def build_payload_prewarm(
         "pixmap_disabled_candidates": 0,
     }
     geometry_started = time.perf_counter()
-    pixmap_indent_deadline = geometry_started + _pixmap_first_line_indent_max_seconds()
     page_widths = page_widths_by_index(source_pdf_path)
     with fitz.open(source_pdf_path) as source_doc:
         pixmap_policy = _pixmap_first_line_indent_policy(page_count=len(source_doc))
+        pixmap_max_seconds = _pixmap_first_line_indent_max_seconds(
+            page_count=len(translated_pages)
+        )
+        pixmap_indent_deadline = geometry_started + pixmap_max_seconds
         indent_stats["pixmap_enabled"] = pixmap_policy["enabled"]
         indent_stats["pixmap_reason"] = pixmap_policy["reason"]
-        indent_stats["pixmap_auto_max_pages"] = PIXMAP_INDENT_AUTO_ENABLE_MAX_PAGES
+        indent_stats["pixmap_max_seconds"] = round(pixmap_max_seconds, 1)
         for page_idx, items in prepared_pages.items():
             page_width = page_widths.get(page_idx)
             try:
@@ -402,9 +405,7 @@ def _pixmap_first_line_indent_policy(*, page_count: int) -> dict[str, Any]:
         return {"enabled": True, "reason": "env_enabled"}
     if value in {"0", "false", "no", "off"}:
         return {"enabled": False, "reason": "env_disabled"}
-    if 0 <= int(page_count) <= PIXMAP_INDENT_AUTO_ENABLE_MAX_PAGES:
-        return {"enabled": True, "reason": "small_document_auto_enabled"}
-    return {"enabled": False, "reason": "default_disabled"}
+    return {"enabled": True, "reason": "default_enabled"}
 
 
 def _pixmap_first_line_indent_max_candidates_per_page() -> int:
@@ -415,12 +416,16 @@ def _pixmap_first_line_indent_max_candidates_per_page() -> int:
         return PIXMAP_INDENT_DEFAULT_MAX_CANDIDATES_PER_PAGE
 
 
-def _pixmap_first_line_indent_max_seconds() -> float:
+def _pixmap_first_line_indent_max_seconds(*, page_count: int = 0) -> float:
+    default = max(
+        PIXMAP_INDENT_MIN_SECONDS,
+        PIXMAP_INDENT_SECONDS_PER_PAGE * max(0, int(page_count)),
+    )
     raw = str(os.environ.get("RETAIN_RENDER_PIXMAP_INDENT_MAX_SECONDS", "") or "").strip()
     try:
-        return max(0.0, float(raw)) if raw else PIXMAP_INDENT_DEFAULT_MAX_SECONDS
+        return max(0.0, float(raw)) if raw else default
     except ValueError:
-        return PIXMAP_INDENT_DEFAULT_MAX_SECONDS
+        return default
 
 
 __all__ = [

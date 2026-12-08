@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from services.rendering.layout.inline_content.core.cjk_text import normalize_cjk_markdown
 from services.rendering.layout.inline_content.core.markdown import build_direct_typst_passthrough_text
 from services.rendering.layout.inline_content.fallback.placeholder_markdown import build_markdown_from_parts
 
@@ -36,8 +37,10 @@ def build_item_render_markdown(
     protected_text: str,
     formula_map: list[dict],
 ) -> str:
-    return build_render_markdown(
-        protected_text,
-        formula_map,
-        math_mode=item_render_math_mode(item),
+    return normalize_cjk_markdown(
+        build_render_markdown(
+            protected_text,
+            formula_map,
+            math_mode=item_render_math_mode(item),
+        )
     )

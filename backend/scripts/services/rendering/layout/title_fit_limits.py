@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from services.rendering.layout.font_roles import is_title_like_block
+from services.rendering.layout.title_source_size import title_source_font_size_pt
 from services.rendering.layout.typography.geometry import inner_bbox
 
 
@@ -13,6 +14,9 @@ TITLE_FILL_MAX_FONT_SCALE = 3.0
 def resolve_title_fill_max_font_size_pt(item: dict, base_font_size_pt: float) -> float:
     if not is_title_like_block(item):
         return round(base_font_size_pt, 2)
+    source_size = title_source_font_size_pt(item)
+    if source_size is not None:
+        return round(source_size, 2)
     scaled_cap = max(base_font_size_pt, base_font_size_pt * TITLE_FILL_MAX_FONT_SCALE)
     inner = inner_bbox(item)
     if len(inner) != 4:

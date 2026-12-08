@@ -18,6 +18,9 @@ MARKDOWN_EMPHASIS_RE = re.compile(
     r"(?P=marker)"
     r"(?!\*)"
 )
+_PURE_SUPERSCRIPT_RE = re.compile(
+    r"^\$\s*(?:\{\})?\^\s*(?:\{[0-9a-z,\-–*†‡§\\dagger\\ddagger\s]+\}|[0-9a-z*]|\\dagger|\\ddagger)\s*\$$"
+)
 TEXT_HEAVY_INLINE_MATH_MIN_TEXT_CHARS = 10
 TEXT_HEAVY_INLINE_MATH_MIN_TEXT_BLOCKS = 2
 ANGLE_EXPECTATION_RE = re.compile(
@@ -45,6 +48,11 @@ def replace_circled_commands(text: str) -> str:
     value = CIRCLED_SPECIAL_RE.sub(lambda match: "⊗" if r"\times" in match.group(0) else "∘", text or "")
     value = CIRCLED_MATH_TOKEN_RE.sub(lambda match: _circled_glyph(match.group(1)), value)
     return CIRCLED_COMMAND_RE.sub(lambda match: _circled_glyph(match.group(1)), value)
+
+
+def is_pure_superscript(expr: str) -> bool:
+    """True for citation and footnote markers represented as a superscript formula."""
+    return bool(_PURE_SUPERSCRIPT_RE.match(str(expr or "").strip()))
 
 
 def _circled_glyph(content: str) -> str:
@@ -196,6 +204,9 @@ def surround_inline_math_with_spaces(markdown: str) -> str:
         next_char = text[token.end] if token.end < len(text) else ""
         prefix = ""
         suffix = ""
+        if is_pure_superscript(expr):
+            chunks.append(expr)
+            continue
         if prev_char and not prev_char.isspace() and prev_char not in left_no_space:
             prefix = " "
         if next_char and not next_char.isspace() and next_char not in right_no_space:

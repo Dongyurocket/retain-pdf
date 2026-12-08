@@ -83,7 +83,7 @@ def _pixmap_indent_metrics() -> SimpleNamespace:
     return SimpleNamespace(base_metrics={0: (10.0, 1.2)}, page_text_width_med=160.0)
 
 
-def test_pixmap_first_line_indent_defaults_disabled_for_larger_prewarm(monkeypatch) -> None:
+def test_pixmap_first_line_indent_defaults_enabled_for_documents_over_two_pages(monkeypatch) -> None:
     monkeypatch.delenv("RETAIN_RENDER_PIXMAP_INDENT", raising=False)
     doc = fitz.open()
     for _ in range(3):
@@ -98,8 +98,8 @@ def test_pixmap_first_line_indent_defaults_disabled_for_larger_prewarm(monkeypat
 
     with mock.patch(
         "services.rendering.source.prewarm_payload.detect_first_line_indent_pt_with_displaylist",
-        side_effect=AssertionError("pixmap indent should be opt-in for larger documents"),
-    ):
+        return_value=12.5,
+    ) as detector:
         collect_first_line_indent_lookup(
             source_doc=doc,
             page_idx=0,
@@ -110,12 +110,13 @@ def test_pixmap_first_line_indent_defaults_disabled_for_larger_prewarm(monkeypat
         )
     doc.close()
 
-    assert sink == {}
+    assert sink == {"p001-b001": 12.5}
+    assert detector.call_count == 1
     assert stats["pixmap_candidates"] == 1
-    assert stats["pixmap_disabled_candidates"] == 1
-    assert stats["pixmap_checked"] == 0
-    assert stats["pixmap_enabled"] is False
-    assert stats["pixmap_reason"] == "default_disabled"
+    assert stats["pixmap_disabled_candidates"] == 0
+    assert stats["pixmap_checked"] == 1
+    assert stats["pixmap_enabled"] is True
+    assert stats["pixmap_reason"] == "default_enabled"
 
 
 def test_pixmap_first_line_indent_env_opt_in_runs_detector(monkeypatch) -> None:
@@ -155,6 +156,40 @@ def test_pixmap_first_line_indent_env_opt_in_runs_detector(monkeypatch) -> None:
     assert stats["pixmap_reason"] == "env_enabled"
 
 
+def test_pixmap_first_line_indent_env_opt_out_skips_detector(monkeypatch) -> None:
+    monkeypatch.setenv("RETAIN_RENDER_PIXMAP_INDENT", "0")
+    doc = fitz.open()
+    for _ in range(3):
+        doc.new_page(width=240, height=180)
+    stats: dict[str, object] = {
+        "pixmap_candidates": 0,
+        "pixmap_checked": 0,
+        "pixmap_hits": 0,
+        "pixmap_disabled_candidates": 0,
+    }
+    sink: dict[str, float] = {}
+
+    with mock.patch(
+        "services.rendering.source.prewarm_payload.detect_first_line_indent_pt_with_displaylist",
+        side_effect=AssertionError("RETAIN_RENDER_PIXMAP_INDENT=0 disables ink measurement"),
+    ):
+        collect_first_line_indent_lookup(
+            source_doc=doc,
+            page_idx=0,
+            items=[_pixmap_indent_candidate_item()],
+            metrics=_pixmap_indent_metrics(),
+            sink=sink,
+            stats=stats,
+        )
+    doc.close()
+
+    assert sink == {}
+    assert stats["pixmap_enabled"] is False
+    assert stats["pixmap_reason"] == "env_disabled"
+    assert stats["pixmap_disabled_candidates"] == 1
+    assert stats["pixmap_checked"] == 0
+
+
 def test_pixmap_first_line_indent_auto_enabled_for_tiny_documents(monkeypatch) -> None:
     monkeypatch.delenv("RETAIN_RENDER_PIXMAP_INDENT", raising=False)
     doc = fitz.open()
@@ -183,7 +218,7 @@ def test_pixmap_first_line_indent_auto_enabled_for_tiny_documents(monkeypatch) -
 
     assert sink == {"p001-b001": 9.25}
     assert stats["pixmap_enabled"] is True
-    assert stats["pixmap_reason"] == "small_document_auto_enabled"
+    assert stats["pixmap_reason"] == "default_enabled"
 
 
 def test_render_source_prewarm_manifest_is_reused_without_temp_cleanup() -> None:
@@ -711,11 +746,11 @@ def test_payload_prewarm_records_default_pixmap_indent_diagnostics(monkeypatch) 
         )
 
     diagnostics = payload["first_line_indent_diagnostics"]
-    assert diagnostics["pixmap_enabled"] is False
-    assert diagnostics["pixmap_reason"] == "default_disabled"
+    assert diagnostics["pixmap_enabled"] is True
+    assert diagnostics["pixmap_reason"] == "default_enabled"
     assert diagnostics["pixmap_candidates"] == 1
-    assert diagnostics["pixmap_disabled_candidates"] == 1
-    assert diagnostics["pixmap_checked"] == 0
+    assert diagnostics["pixmap_disabled_candidates"] == 0
+    assert diagnostics["pixmap_checked"] == 1
 
 
 def test_payload_prewarm_loads_visual_profile_path_from_manifest() -> None:

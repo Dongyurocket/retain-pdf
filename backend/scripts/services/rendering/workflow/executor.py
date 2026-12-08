@@ -28,6 +28,8 @@ from services.rendering.source.prewarm import try_load_prewarmed_render_source_p
 from services.rendering.source.prewarm import try_load_render_payload_prewarm
 from services.rendering.source.prewarm_manifest_io import render_payload_prewarm_from_manifest_payload
 from services.rendering.source.prewarm_payload import ensure_pdf_structure_profile
+from services.rendering.document.link_relocation import relocate_translated_links
+from services.rendering.layout.title_source_size import annotate_title_source_font_sizes
 
 
 def render_no_cache_enabled() -> bool:
@@ -55,6 +57,12 @@ def execute_render_plan(
     source_cleanup_strategy: str | None = None,
     render_prewarm_manifest_path: Path | None = None,
 ) -> int:
+    title_font_stats = annotate_title_source_font_sizes(
+        render_plan.selected_pages,
+        render_plan.render_inputs.source_pdf_path,
+    )
+    if any(title_font_stats.values()):
+        print(f"title source font sizes: {title_font_stats}", flush=True)
     start = max(0, start_page)
     stop = max(render_plan.selected_pages) if end_page < 0 else end_page
     cleanup_strategy = layout.normalize_source_cleanup_strategy(source_cleanup_strategy)
@@ -308,6 +316,16 @@ def execute_render_plan(
             context=context,
             extract_selected_pages=extract_selected_pages,
         )
+        try:
+            link_diagnostics = relocate_translated_links(
+                output_pdf_path,
+                render_plan.render_inputs.source_pdf_path,
+                cover_fallback_plan.apply_to_translated_pages(render_plan.selected_pages),
+            )
+        except Exception as exc:  # noqa: BLE001 - a link failure must not fail the rendered PDF
+            link_diagnostics = {"error": f"{type(exc).__name__}: {exc}"}
+        render_diagnostics["link_relocation"] = link_diagnostics
+        print(f"link relocation: {link_diagnostics}", flush=True)
         return pages_rendered
     finally:
         execute_render_plan.last_render_diagnostics = {
