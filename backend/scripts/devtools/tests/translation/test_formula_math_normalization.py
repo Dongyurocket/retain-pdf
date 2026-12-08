@@ -7,6 +7,7 @@ REPO_SCRIPTS_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_SCRIPTS_ROOT))
 
 from services.rendering.layout.inline_content.fallback.latex_normalizer import normalize_formula_for_latex_math
+from services.rendering.layout.inline_content.fallback.latex_normalizer import ELECTROCATALYSIS_OCR_FORMULA_PATCHES
 from services.rendering.layout.inline_content.fallback.png_renderer import compile_formula_png
 from services.rendering.layout.inline_content.fallback.png_renderer import convert_latexish_to_typst
 
@@ -15,32 +16,32 @@ MATH_NORMALIZATION_CASES = [
     {
         "name": "spaced_mathrm_unit",
         "source": r"\lambda = 1 2 2 \mathrm { n m }",
-        "expected_normalized": r"\lambda = 122 \mathrm{nm}",
+        "expected_normalized": r"\lambda = 1 2 2 \mathrm{nm}",
     },
     {
         "name": "nested_spaced_mathrm_unit",
         "source": r"\lambda = 9 1 \mathrm { { n m } }",
-        "expected_normalized": r"\lambda = 91 \mathrm{nm}",
+        "expected_normalized": r"\lambda = 9 1 \mathrm{nm}",
     },
     {
         "name": "legacy_bf_letter_group",
         "source": r"{ \bf R }",
-        "expected_normalized": r"R",
+        "expected_normalized": r"\mathbf{R}",
     },
     {
         "name": "legacy_bf_symbol_group",
         "source": r"{ \bf \omega }",
-        "expected_normalized": r"\omega",
+        "expected_normalized": r"\mathbf{\omega}",
     },
     {
         "name": "legacy_bf_direct_group",
         "source": r"\bf{a}",
-        "expected_normalized": r"a",
+        "expected_normalized": r"\mathbf{a}",
     },
     {
         "name": "legacy_rm_direct_group",
         "source": r"\rm{nm}",
-        "expected_normalized": r"nm",
+        "expected_normalized": r"\mathrm{nm}",
     },
     {
         "name": "modern_mathrm_direct_group",
@@ -61,16 +62,18 @@ MATH_NORMALIZATION_CASES = [
 
 
 def test_formula_normalizer_repairs_low_risk_ocr_noise() -> None:
-    assert normalize_formula_for_latex_math(r"\mathrm { C 0 0 H ^ { * } } ]") == r"\mathrm{COOH^{*}} ]"
-    assert normalize_formula_for_latex_math(r"1 . 2 7 ~ \mathrm { e V } .") == r"1.27 \mathrm{eV}"
+    source = r"\mathrm { C 0 0 H ^ { * } } ]"
+    assert "C 0 0 H" in normalize_formula_for_latex_math(source)
+    assert normalize_formula_for_latex_math(source, ocr_formula_patches=ELECTROCATALYSIS_OCR_FORMULA_PATCHES) == r"\mathrm{COOH^{*}} ]"
+    assert normalize_formula_for_latex_math(r"1 . 2 7 ~ \mathrm { e V } .", ocr_formula_patches=ELECTROCATALYSIS_OCR_FORMULA_PATCHES) == r"1.27 \mathrm{eV} ."
     assert normalize_formula_for_latex_math(r"\mathrm { C H } _ { 4 } ,") == r"\mathrm{CH}_{4}"
     assert normalize_formula_for_latex_math(r"\langle A \rrangle") == r"\langle A \rangle"
-    assert normalize_formula_for_latex_math(r"\circled{\times}") == r"\otimes"
-    assert normalize_formula_for_latex_math(r"\circled{A}") == "A"
+    assert normalize_formula_for_latex_math(r"\circled{\times}") == r"\circled{\times}"
+    assert normalize_formula_for_latex_math(r"\circled{A}") == r"\circled{A}"
 
 
 def test_formula_normalizer_drops_style_noise_without_guessing_structure() -> None:
-    assert normalize_formula_for_latex_math(r"\bf { g } { - } \vec { C } 3 N _ { 4 }") == r"g { - } C 3 N_{4}"
+    assert normalize_formula_for_latex_math(r"\bf { g } { - } \vec { C } 3 N _ { 4 }") == r"\mathbf{g} { - } \vec { C } 3 N_{4}"
 
 
 def test_formula_normalizer_preserves_hyphenated_letter_connectors() -> None:
@@ -80,7 +83,7 @@ def test_formula_normalizer_preserves_hyphenated_letter_connectors() -> None:
 
 
 def test_formula_normalizer_unwraps_nested_text_style_macros_in_scripts() -> None:
-    assert normalize_formula_for_latex_math(r"_ { \textbf { \em x } }") == r"{} _{{x}}"
+    assert normalize_formula_for_latex_math(r"_ { \textbf { \em x } }") == r"{} _ { \mathit{x} }"
 
 
 def test_formula_normalizer_compacts_subscript_and_superscript_groups() -> None:

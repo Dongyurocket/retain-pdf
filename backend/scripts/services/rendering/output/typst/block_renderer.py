@@ -4,6 +4,7 @@ import re
 
 from services.rendering.layout.model.models import RenderBlock
 from services.rendering.layout.inline_content.core.markdown import build_direct_typst_passthrough_text
+from services.rendering.layout.inline_content.core.inline_math import replace_circled_commands
 from services.rendering.layout.payload.formula_safety import formula_safety_insets_pt
 from services.rendering.layout.payload.formula_safety import has_long_inline_math_layout_risk
 from services.rendering.output.typst.block_fit import fit_dimensions
@@ -26,6 +27,7 @@ TOC_PAGE_COLUMN_MIN_PT = 20.0
 TOC_PAGE_COLUMN_MAX_PT = 36.0
 TOC_TITLE_PAGE_GAP_PT = 4.0
 TOC_LEADER_DOT_WIDTH_RATIO = 0.26
+BRACKETED_AT_RE = re.compile(r"(?<!\\)\[(\s*)@")
 
 
 def _toc_text_units(text: str) -> float:
@@ -68,12 +70,23 @@ def sanitize_typst_markdown_for_compile(markdown: str) -> str:
     text = re.sub(r"\$\s*\^\s*\{\s*®\s*\}\s*\$", "®", text)
     text = text.replace("$^®$", "®").replace("$^{®}$", "®")
     text = text.replace(r"$^\circled{R}$", "®").replace(r"$^\textcircled{R}$", "®")
-    text = re.sub(r"\\langlen\b", r"\\langle n", text)
-    text = text.replace(r"\circled{\times}", r"\otimes")
-    text = text.replace(r"\circled{\parallel}", r"\circ")
-    text = text.replace(r"\textcircled{\times}", r"\otimes")
-    text = text.replace(r"\textcircled{\parallel}", r"\circ")
+    text = replace_circled_commands(text)
+    text = BRACKETED_AT_RE.sub(r"[\1\\@", text)
     return text
+
+
+def _clipped_fill_rect_typst(rect_name: str, block: RenderBlock, *, x_pt: float, y_pt: float,
+                             width_pt: float, height_pt: float, fill: str) -> str:
+    x0, y0 = float(x_pt), float(y_pt)
+    x1, y1 = x0 + float(width_pt), y0 + float(height_pt)
+    if len(block.cover_bbox) == 4:
+        cx0, cy0, cx1, cy1 = (float(value) for value in block.cover_bbox)
+        if cx1 > cx0 and cy1 > cy0:
+            x0, y0, x1, y1 = max(x0, cx0), max(y0, cy0), min(x1, cx1), min(y1, cy1)
+    if x1 <= x0 or y1 <= y0:
+        return ""
+    return (f"#let {rect_name} = rect(width: {x1-x0:.3f}pt, height: {y1-y0:.3f}pt, fill: {fill}, stroke: none)\n"
+            + typst_place_context(x_pt=x0, y_pt=y0, body_name=rect_name))
 
 
 def _typst_string_array(values: list[str]) -> str:
@@ -181,11 +194,14 @@ def build_typst_block(block_id: str, block: RenderBlock, *, include_fill: bool =
         font_weight=block.font_weight,
     )
     text_fill = typst_rgb(block.text_color)
-    block_fill = typst_config.cover_fill_arg(
-        include_fill=include_fill,
-        use_cover_fill=block.use_cover_fill,
-        cover_fill=typst_rgb(block.cover_fill),
-    )
+    fill_color = typst_rgb(block.cover_fill) if (include_fill or block.use_cover_fill) else ""
+    def fill_rect(x_pt: float, y_pt: float, width_pt: float, height_pt: float) -> str:
+        if not fill_color:
+            return ""
+        return _clipped_fill_rect_typst(f"{block_id.replace('-', '_')}_fill", block,
+                                        x_pt=x_pt, y_pt=y_pt, width_pt=width_pt,
+                                        height_pt=height_pt, fill=fill_color).rstrip()
+    block_fill = ""
 
     if block.render_kind in {"plain", "plain_line"}:
         plain_text = block.plain_text
@@ -202,6 +218,7 @@ def build_typst_block(block_id: str, block: RenderBlock, *, include_fill: bool =
                 justify_text=typst_config.typst_bool(block.justify_text),
             )
             parts = [
+                fill_rect(fields.x0, fields.y0, fields.width, fields.height),
                 f'#let {text_name} = "{escape_typst_string(plain_text)}"',
                 typst_markdown_block(
                     body_name,
@@ -212,11 +229,12 @@ def build_typst_block(block_id: str, block: RenderBlock, *, include_fill: bool =
                 ),
                 typst_place_context(x_pt=fields.x0, y_pt=fields.y0, body_name=body_name),
             ]
-            return "\n".join(parts) + "\n"
+            return "\n".join(part for part in parts if part) + "\n"
         text_name = f"{fields.var_prefix}_txt"
         base_name = f"{fields.var_prefix}_base"
         scaled_name = f"{fields.var_prefix}_scaled"
         parts = [
+            fill_rect(fields.x0, fields.y0, fields.width, fields.height),
             f'#let {text_name} = "{escape_typst_string(plain_text)}"',
             f'#let {base_name} = box[#{{ set text(size: {fields.font_size}pt, weight: "{fields.font_weight}", fill: {text_fill}); {text_name} }}]',
             "#context {",
@@ -226,7 +244,7 @@ def build_typst_block(block_id: str, block: RenderBlock, *, include_fill: bool =
             f"  place(top + left, dx: {fields.x0}pt, dy: {fields.y0}pt, {scaled_name})",
             "}",
         ]
-        return "\n".join(parts) + "\n"
+        return "\n".join(part for part in parts if part) + "\n"
 
     markdown_name = f"{fields.var_prefix}_md"
     body_name = f"{fields.var_prefix}_body"
@@ -262,6 +280,7 @@ def build_typst_block(block_id: str, block: RenderBlock, *, include_fill: bool =
             justify_text="false",
         )
         parts = [
+            fill_rect(fields.x0, fields.y0, fields.width, fields.height),
             f"#let {lines_name} = {_typst_string_array(line_values)}",
             typst_markdown_block(
                 body_name,
@@ -295,6 +314,8 @@ def build_typst_block(block_id: str, block: RenderBlock, *, include_fill: bool =
                 justify_text=justify_text,
             )
             parts = [
+                fill_rect(fields.x0, fields.y0 - single_line_fit.shift_up_pt,
+                          single_line_fit.width_pt, fields.height),
                 f'#let {markdown_name} = "{escape_typst_string(markdown)}"',
                 typst_markdown_block(
                     body_name,
@@ -307,7 +328,7 @@ def build_typst_block(block_id: str, block: RenderBlock, *, include_fill: bool =
                 ),
                 typst_place_context(x_pt=fields.x0, y_pt=fields.y0 - single_line_fit.shift_up_pt, body_name=body_name),
             ]
-            return "\n".join(parts) + "\n"
+            return "\n".join(part for part in parts if part) + "\n"
         fit = fit_dimensions(
             width=fields.width,
             height=content_fit_height,
@@ -337,6 +358,7 @@ def build_typst_block(block_id: str, block: RenderBlock, *, include_fill: bool =
             justify_text=justify_text,
         )
         parts = [
+            fill_rect(fields.x0, fields.y0, fields.width, fields.height),
             f'#let {markdown_name} = "{escape_typst_string(markdown)}"',
             typst_markdown_block(
                 body_name,
@@ -349,7 +371,7 @@ def build_typst_block(block_id: str, block: RenderBlock, *, include_fill: bool =
             ),
             typst_place_context(x_pt=fields.x0, y_pt=fields.y0, body_name=body_name),
         ]
-        return "\n".join(parts) + "\n"
+        return "\n".join(part for part in parts if part) + "\n"
     body_expr = typst_plain_markdown_expr(
         markdown_name,
         font_size_pt=fields.font_size,
@@ -360,6 +382,7 @@ def build_typst_block(block_id: str, block: RenderBlock, *, include_fill: bool =
         justify_text=justify_text,
     )
     parts = [
+        fill_rect(fields.x0, fields.y0, fields.width, fields.height),
         f'#let {markdown_name} = "{escape_typst_string(markdown)}"',
         typst_markdown_block(
             body_name,
@@ -372,7 +395,7 @@ def build_typst_block(block_id: str, block: RenderBlock, *, include_fill: bool =
         ),
         typst_place_context(x_pt=fields.x0, y_pt=fields.y0, body_name=body_name),
     ]
-    return "\n".join(parts) + "\n"
+    return "\n".join(part for part in parts if part) + "\n"
 
 
 def build_typst_cover_rect(block_id: str, block: RenderBlock) -> str:

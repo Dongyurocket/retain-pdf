@@ -232,7 +232,7 @@ def test_direct_typst_passthrough_normalizes_display_math_delimiters() -> None:
         r"$$ \delta E _{ \mathrm{c} }^{ \mathrm{MP2} }/ \delta\phi_{k}^{\dagger}(\boldsymbol{r}) $$ 的衰减速度"
     )
     assert "$ $" not in markdown
-    assert r"$\delta E _{ \mathrm{c} }^{ \mathrm{MP2} } / \delta\phi_{k}^{\dagger}(\boldsymbol{r})$ 的衰减速度" == markdown
+    assert r"$$\delta E _{ \mathrm{c} }^{ \mathrm{MP2} } / \delta\phi_{k}^{\dagger}(\boldsymbol{r})$$ 的衰减速度" == markdown
 
 
 def test_convert_latexish_to_typst_splits_attached_angle_command() -> None:
@@ -256,7 +256,7 @@ def test_direct_typst_sanitizer_normalizes_double_backslash_math_commands() -> N
 
 def test_direct_typst_sanitizer_rewrites_unsupported_circled_command() -> None:
     markdown = sanitize_direct_typst_inline_math(r"路径 $\circled{\times}$ 与 $\circled{A}$ 保持")
-    assert markdown == r"路径 $\otimes$ 与 $A$ 保持"
+    assert markdown == r"路径 $⊗$ 与 $Ⓐ$ 保持"
 
 
 def test_direct_typst_sanitizer_rewrites_hbar_for_mitex_compatibility() -> None:

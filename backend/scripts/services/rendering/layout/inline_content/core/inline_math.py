@@ -29,10 +29,137 @@ BARE_ANGLE_EXPECTATION_RE = re.compile(
 LATEX_SIZED_DELIMITER_RE = re.compile(
     r"\\(?:left|right)\s*(?P<delimiter>\\langle|\\rangle|[⟨⟩|()\[\]{}.]|\\[{}])"
 )
+LINEBREAK_ENV_RE = re.compile(r"\\(?:begin|end)\s*\{[^}]*(?:matrix|cases|array|align|gather|split|multline|eqnarray)[^}]*\}|\\(?:substack|atop)\b")
+DOUBLED_SLASH_COMMAND_RE = re.compile(r"\\{2,}(?=[A-Za-z]{2,})")
+LEFT_RIGHT_RE = re.compile(r"\\(left|right)(?![A-Za-z])")
+CIRCLED_COMMAND_RE = re.compile(r"\\(?:textcircled|circled)\s*\{\s*([^{}]+?)\s*\}")
+CIRCLED_SPECIAL_RE = re.compile(
+    r"\\(?:textcircled|circled)\s*\{\s*\\times\s*\}"
+    r"|\\(?:textcircled|circled)\s*\{\s*\\parallel\s*\}"
+    r"|\\textcircled\s*\{\s*\\scriptsize\s*\{\s*\\parallel\s*\}\s*\}"
+)
+CIRCLED_MATH_TOKEN_RE = re.compile(r"\$\s*\\(?:textcircled|circled)\s*\{\s*([^{}$]{1,3}?)\s*\}\s*\$")
+
+
+def replace_circled_commands(text: str) -> str:
+    value = CIRCLED_SPECIAL_RE.sub(lambda match: "⊗" if r"\times" in match.group(0) else "∘", text or "")
+    value = CIRCLED_MATH_TOKEN_RE.sub(lambda match: _circled_glyph(match.group(1)), value)
+    return CIRCLED_COMMAND_RE.sub(lambda match: _circled_glyph(match.group(1)), value)
+
+
+def _circled_glyph(content: str) -> str:
+    value = content.strip()
+    if value.isdigit():
+        number = int(value)
+        if number == 0:
+            return "⓪"
+        if 1 <= number <= 20:
+            return chr(0x2460 + number - 1)
+    if len(value) == 1 and value.isalpha():
+        base = 0x24D0 if value.islower() else 0x24B6
+        return chr(base + ord(value.lower()) - ord("a"))
+    return f"({value})"
+
+
+def collapse_doubled_command_backslashes(expr: str) -> str:
+    text = str(expr or "")
+    if LINEBREAK_ENV_RE.search(text):
+        return text
+    return DOUBLED_SLASH_COMMAND_RE.sub(r"\\", text)
+
+
+def balance_latex_left_right(expr: str) -> str:
+    left = right = missing_left = 0
+    for match in LEFT_RIGHT_RE.finditer(expr):
+        if match.group(1) == "left":
+            left += 1
+        elif left:
+            left -= 1
+        else:
+            missing_left += 1
+    return r"\left. " * missing_left + expr + r" \right." * left
+
+
+def restore_truncated_inline_math(text: str) -> str:
+    source = str(text or "")
+    delimiters: list[tuple[int, int]] = []
+    index = 0
+    while index < len(source):
+        if source[index] != "$" or _is_escaped(source, index):
+            index += 1
+        elif index + 1 < len(source) and source[index + 1] == "$" and not _is_escaped(source, index + 1):
+            delimiters.append((index, 2))
+            index += 2
+        else:
+            delimiters.append((index, 1))
+            index += 1
+    state: int | None = None
+    opening_index = -1
+    for position, width in delimiters:
+        if state == 2 and width == 1:
+            continue
+        if state is None:
+            state, opening_index = width, position
+        elif state == width:
+            state, opening_index = None, -1
+    if state is None or opening_index < 0:
+        return source
+    tail = source[opening_index + state:]
+    if not tail or len(tail) > 500 or "\n" in tail or "\r" in tail or re.search(r"[\u3400-\u9fff]", tail):
+        return source
+    tail_pattern = r"[A-Za-z]|\\[A-Za-z]+|[_^=+*/<>]" if state == 2 else r"\\[A-Za-z]+|[_^=+*/<>]"
+    if not re.search(tail_pattern, tail):
+        return source
+    return source + ("$$" if state == 2 else "$")
+
+
+def separate_double_scripts(expr: str) -> str:
+    text = str(expr or "")
+    out: list[str] = []
+    seen: set[str] = set()
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char in "_^":
+            if char in seen:
+                out.append("{}")
+                seen.clear()
+            end = index + 1
+            while end < len(text) and text[end].isspace():
+                end += 1
+            if end < len(text) and text[end] == "{":
+                depth = 1
+                end += 1
+                while end < len(text) and depth:
+                    if text[end] == "{": depth += 1
+                    elif text[end] == "}": depth -= 1
+                    end += 1
+            elif end < len(text) and text[end] == "\\":
+                end += 1
+                while end < len(text) and text[end].isalpha(): end += 1
+            elif end < len(text):
+                end += 1
+            out.append(text[index:end])
+            seen.add(char)
+            index = end
+            continue
+        out.append(char)
+        if char not in " \t": seen.clear()
+        index += 1
+    return "".join(out)
 
 
 def apply_to_non_math_segments(text: str, replacer) -> str:
     return replace_non_formula_segments(text, replacer)
+
+
+def _is_escaped(text: str, index: int) -> bool:
+    backslashes = 0
+    index -= 1
+    while index >= 0 and text[index] == "\\":
+        backslashes += 1
+        index -= 1
+    return backslashes % 2 == 1
 
 
 def escape_markdown_literal_asterisks(text: str) -> str:
@@ -88,7 +215,7 @@ def normalize_direct_typst_inline_math_whitespace(text: str) -> str:
         char = source[index]
         prev_char = source[index - 1] if index > 0 else ""
         next_char = source[index + 1] if index + 1 < len(source) else ""
-        if char == "$" and prev_char != "\\":
+        if char == "$" and not _is_escaped(source, index):
             if next_char == "$":
                 chunks.append("$$")
                 index += 2
@@ -113,7 +240,19 @@ def _scan_latex_text_blocks(expr: str) -> list[tuple[str, str]]:
     parts: list[tuple[str, str]] = []
     index = 0
     while index < len(expr):
-        start = expr.find(r"\text{", index)
+        start = -1
+        depth = 0
+        cursor = index
+        while cursor < len(expr):
+            if expr[cursor] == "\\":
+                if depth == 0 and expr.startswith(r"\text{", cursor):
+                    start = cursor
+                    break
+                cursor += 2
+                continue
+            if expr[cursor] == "{": depth += 1
+            elif expr[cursor] == "}": depth = max(0, depth - 1)
+            cursor += 1
         if start < 0:
             if index < len(expr):
                 parts.append(("math", expr[index:]))
@@ -201,7 +340,7 @@ def _demote_text_heavy_inline_math_expr(expr: str) -> str | None:
     parts = _scan_latex_text_blocks(expr)
     text_parts = [_plain_text_from_latex_text(value) for kind, value in parts if kind == "text"]
     text_char_count = sum(len(value) for value in text_parts)
-    if text_char_count < TEXT_HEAVY_INLINE_MATH_MIN_TEXT_CHARS:
+    if text_char_count < TEXT_HEAVY_INLINE_MATH_MIN_TEXT_CHARS or len(text_parts) < TEXT_HEAVY_INLINE_MATH_MIN_TEXT_BLOCKS:
         return None
 
     chunks: list[str] = []
@@ -251,7 +390,7 @@ def normalize_sized_delimiters_for_mitex(expr: str) -> str:
         if delimiter == ".":
             return ""
         if delimiter in {r"\{", r"\}"}:
-            return delimiter[-1]
+            return delimiter
         return delimiter
 
     return LATEX_SIZED_DELIMITER_RE.sub(_replacement, expr or "")
@@ -272,33 +411,36 @@ def sanitize_direct_typst_inline_math(text: str) -> str:
         spreadsheet_cell = re.fullmatch(r"\\([A-Za-z]{1,3})\\([0-9]{1,7})", expr)
         if spreadsheet_cell:
             return f"{spreadsheet_cell.group(1)}{spreadsheet_cell.group(2)}"
-        expr = re.sub(r"\\{2,}(?=[A-Za-z])", r"\\", expr)
-        expr = re.sub(r"\\langlen\b", r"\\langle n", expr)
+        expr = collapse_doubled_command_backslashes(expr)
+        expr = replace_circled_commands(expr)
         expr = re.sub(r"\\angle(?=[A-Za-z])", r"\\angle ", expr)
         expr = re.sub(r"\\mathscr\b", r"\\mathcal", expr)
         expr = re.sub(r"\\varPhi(?=[^A-Za-z]|$)", r"\\Phi", expr)
         expr = re.sub(r"\\hbar\b", "ℏ", expr)
         expr = re.sub(r"\\partial\b", "∂", expr)
         expr = re.sub(r"\\otimes\b", "⊗", expr)
+        expr = separate_double_scripts(expr)
+        expr = balance_latex_left_right(expr)
+        # Mitex accepts the balanced \\left/\\right pair. Retain it after balancing.
+        # This pass removes only size decorations whose delimiters Mitex handles natively.
+        expr = re.sub(r"\\left\s+(?=[|()\[\]])", "", expr)
+        expr = re.sub(r"\\right\s+(?=[|()\[\]])", "", expr)
+        expr = re.sub(r"\\(?:left|right)\s*\.(?![A-Za-z])", "", expr)
         expr = normalize_sized_delimiters_for_mitex(expr)
         expr = normalize_angle_bracket_expectation_for_mitex(expr)
         expr = re.sub(r"\\langle\b", "⟨", expr)
         expr = re.sub(r"\\rangle\b", "⟩", expr)
-        expr = normalize_sized_delimiters_for_mitex(expr)
         # Do not rewrite prefix scripts (e.g. ⟨^{N} → ⟨{}^{N}).
         # That regex treated LaTeX "\ " (backslash-space) as a delimiter and
         # corrupted temperatures like -78\ ^{\circ}\mathrm{C} into -78\{}^{\circ}...
         # Prefix-script form is owned by translation (protect / match-then-translate);
         # rendering only does light mitex-compatible delimiter/symbol cleanup.
-        expr = re.sub(r"\\circled\s*\{\s*\\times\s*\}", r"\\otimes", expr)
-        expr = re.sub(r"\\circled\s*\{\s*\\parallel\s*\}", r"\\circ", expr)
-        expr = re.sub(r"\\circled\s*\{\s*([^{}]+?)\s*\}", r"\1", expr)
         if is_display:
             expr = normalize_formula_for_latex_math(expr)
-        return f"${expr}$"
+        return f"$${expr}$$" if is_display else f"${expr}$"
 
     chunks: list[str] = []
-    for token in analyze_text(text or "").tokens:
+    for token in analyze_text(restore_truncated_inline_math(text or "")).tokens:
         if token.kind in RAW_MATH_TOKEN_KINDS:
             chunks.append(_sanitize_token(token))
         else:

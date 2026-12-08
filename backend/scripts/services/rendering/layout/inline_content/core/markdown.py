@@ -5,6 +5,7 @@ from services.rendering.layout.inline_content.core.inline_math import build_dire
 from services.rendering.layout.inline_content.core.inline_math import demote_text_heavy_inline_math
 from services.rendering.layout.inline_content.core.inline_math import escape_markdown_literal_asterisks
 from services.rendering.layout.inline_content.core.inline_math import surround_inline_math_with_spaces
+from services.rendering.layout.inline_content.core.inline_math import restore_truncated_inline_math
 from services.rendering.layout.inline_content.fallback.latex_normalizer import normalize_formula_for_latex_math
 from services.rendering.layout.text_analysis import analyze_text
 
@@ -37,7 +38,7 @@ def build_markdown_from_direct_text(
     *,
     normalize_existing_inline_math: bool = False,
 ) -> str:
-    markdown = _normalize_text_chunk(text)
+    markdown = restore_truncated_inline_math(_normalize_text_chunk(text))
     markdown = demote_text_heavy_inline_math(markdown)
     markdown = apply_to_non_math_segments(markdown, escape_markdown_literal_asterisks)
     if normalize_existing_inline_math:

@@ -11,6 +11,10 @@ FormulaPredicate = Callable[[dict], bool]
 
 LATIN_WORD_RE = re.compile(r"[A-Za-z]{3,}")
 TEX_COMMAND_RE = re.compile(r"\\[A-Za-z]+")
+ENVIRONMENT_RE = re.compile(r"\\(?:begin|end)\s*\{[^{}]*\}")
+SCRIPT_RE = re.compile(r"[_^]\s*\{[^{}]*\}")
+ENGLISH_PHRASE_RE = re.compile(r"(?<![A-Za-z])(?P<phrase>[A-Za-z]{3,}(?:[ \t]+|,\s+)[A-Za-z]{3,})(?![A-Za-z])")
+MATH_OPERATORS = frozenset("max min inf sup exp log ln sin cos tan csc sec cot sinh cosh tanh arcsin arccos arctan det lim limsup liminf arg argmin argmax dim ker deg gcd mod sgn diag rank span std var cov rms avg eff const".split())
 
 
 @dataclass(frozen=True)
@@ -45,8 +49,13 @@ def formula_text_has_latin_words(item: dict) -> bool:
     text = formula_source_text(item)
     if not text:
         return False
-    normalized = TEX_COMMAND_RE.sub(" ", text)
-    return bool(LATIN_WORD_RE.search(normalized))
+    normalized = SCRIPT_RE.sub(" ", ENVIRONMENT_RE.sub(" ", text))
+    normalized = TEX_COMMAND_RE.sub(" ", normalized)
+    for match in ENGLISH_PHRASE_RE.finditer(normalized):
+        words = re.findall(r"[A-Za-z]+", match.group("phrase"))
+        if len(words) >= 2 and all(any(char.islower() for char in word) and word.lower() not in MATH_OPERATORS for word in words):
+            return True
+    return False
 
 
 def formula_source_text(item: dict) -> str:
