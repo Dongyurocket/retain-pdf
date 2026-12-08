@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from services.translation.core.reading_order import continuation_reading_order
 from services.translation.services.continuation.rules import eligible
 from services.translation.services.continuation.rules import normalize_text
 from services.translation.services.continuation.rules import pair_decision
@@ -127,7 +128,11 @@ def _provider_cross_page_zone_is_usable(prev_item: dict, next_item: dict) -> boo
     return True
 
 
-def _cross_page_body_transition_is_usable(prev_item: dict, next_item: dict) -> bool:
+def _cross_page_body_transition_is_usable(
+    prev_item: dict,
+    next_item: dict,
+    body_roles: dict[str, str] | None = None,
+) -> bool:
     """Cross-page continuation joins body blocks only: tail -> head.
 
     The previous item must close its page (tail/single) and the next item
@@ -138,8 +143,9 @@ def _cross_page_body_transition_is_usable(prev_item: dict, next_item: dict) -> b
     """
     if _item_int(prev_item, "page_idx", -1) == _item_int(next_item, "page_idx", -1):
         return True
-    prev_role = _boundary_role(prev_item)
-    next_role = _boundary_role(next_item)
+    roles = body_roles or {}
+    prev_role = roles.get(str(prev_item.get("item_id", ""))) or _boundary_role(prev_item)
+    next_role = roles.get(str(next_item.get("item_id", ""))) or _boundary_role(next_item)
     if prev_role and prev_role not in BOUNDARY_TAIL_ROLES:
         return False
     if next_role and next_role not in BOUNDARY_HEAD_ROLES:
@@ -147,14 +153,21 @@ def _cross_page_body_transition_is_usable(prev_item: dict, next_item: dict) -> b
     return True
 
 
-def _provider_cross_page_transition_is_usable(prev_item: dict, next_item: dict) -> bool:
+def _provider_cross_page_transition_is_usable(
+    prev_item: dict,
+    next_item: dict,
+    body_roles: dict[str, str] | None = None,
+) -> bool:
     prev_page_idx = _item_int(prev_item, "page_idx", -1)
     next_page_idx = _item_int(next_item, "page_idx", -1)
     if next_page_idx != prev_page_idx + 1:
         return False
-    if _boundary_role(prev_item) not in BOUNDARY_TAIL_ROLES:
+    roles = body_roles or {}
+    prev_role = roles.get(str(prev_item.get("item_id", ""))) or _boundary_role(prev_item)
+    next_role = roles.get(str(next_item.get("item_id", ""))) or _boundary_role(next_item)
+    if prev_role not in BOUNDARY_TAIL_ROLES:
         return False
-    if _boundary_role(next_item) not in BOUNDARY_HEAD_ROLES:
+    if next_role not in BOUNDARY_HEAD_ROLES:
         return False
     if not _provider_cross_page_zone_is_usable(prev_item, next_item):
         return False
@@ -163,7 +176,7 @@ def _provider_cross_page_transition_is_usable(prev_item: dict, next_item: dict) 
     return True
 
 
-def _provider_cross_page_group_is_usable(items: list[dict]) -> bool:
+def _provider_cross_page_group_is_usable(items: list[dict], body_roles: dict[str, str] | None = None) -> bool:
     if not _provider_group_reading_order_is_usable(items):
         return False
     ordered = _provider_group_ordered_items(items)
@@ -180,7 +193,7 @@ def _provider_cross_page_group_is_usable(items: list[dict]) -> bool:
             return False
         if next_page_idx > prev_page_idx:
             page_transition_count += 1
-            if not _provider_cross_page_transition_is_usable(prev_item, next_item):
+            if not _provider_cross_page_transition_is_usable(prev_item, next_item, body_roles):
                 return False
     return page_transition_count == 1
 
@@ -198,17 +211,49 @@ def _annotate_provider_group(ordered: list[dict], group_id: str) -> int:
     return annotated
 
 
-def _annotate_provider_continuation_context(payload: list[dict]) -> int:
+def _annotate_provider_continuation_context(payload: list[dict], body_roles: dict[str, str]) -> int:
     annotated = 0
     for group_id, items in _provider_groups_by_scope(payload, "intra_page").items():
         if not _provider_intra_page_group_is_usable(items):
             continue
         annotated += _annotate_provider_group(_provider_group_ordered_items(items), group_id)
     for group_id, items in _provider_groups_by_scope(payload, "cross_page").items():
-        if not _provider_cross_page_group_is_usable(items):
+        if not _provider_cross_page_group_is_usable(items, body_roles):
             continue
         annotated += _annotate_provider_group(_provider_group_ordered_items(items), group_id)
     return annotated
+
+
+def _body_boundary_roles(payload: list[dict]) -> dict[str, str]:
+    """Recompute page-zone head/tail roles over eligible body blocks only."""
+    zones: dict[tuple[int, str], list[dict]] = {}
+    for item in payload:
+        if _boundary_role(item):
+            zones.setdefault((_item_int(item, "page_idx", -1), _layout_zone(item)), []).append(item)
+
+    roles: dict[str, str] = {}
+    for items in zones.values():
+        items.sort(key=lambda item: _item_int(item, "layout_zone_rank", -1))
+        complete = (
+            [_item_int(item, "layout_zone_rank", -1) for item in items] == list(range(len(items)))
+            and all(_item_int(item, "layout_zone_size", -1) == len(items) for item in items)
+        )
+        if not complete:
+            # Partial or hand-built ranks cannot prove which body blocks are at
+            # the boundary; retain their existing layout_boundary_role values.
+            continue
+        body_items = [item for item in items if eligible(item)]
+        for index, item in enumerate(body_items):
+            if len(body_items) == 1:
+                role = "single"
+            elif index == 0:
+                role = "head"
+            elif index == len(body_items) - 1:
+                role = "tail"
+            else:
+                role = "middle"
+            roles[str(item.get("item_id", ""))] = role
+    return roles
 
 
 def _next_candidate_index(payload: list[dict], start: int) -> int | None:
@@ -233,11 +278,21 @@ def _next_candidate_index(payload: list[dict], start: int) -> int | None:
     return None
 
 
+def _mark_candidate(prev_item: dict, next_item: dict) -> None:
+    prev_item["continuation_candidate_next_id"] = next_item.get("item_id", "")
+    next_item["continuation_candidate_prev_id"] = prev_item.get("item_id", "")
+    for item in (prev_item, next_item):
+        if not item.get("continuation_group"):
+            item["continuation_decision"] = "candidate_break"
+
+
 def annotate_continuation_context(payload: list[dict]) -> int:
+    payload = continuation_reading_order(payload)
     for item in payload:
         clear_continuation_state(item)
 
-    annotated = _annotate_provider_continuation_context(payload)
+    body_roles = _body_boundary_roles(payload)
+    annotated = _annotate_provider_continuation_context(payload, body_roles)
     group_index = 0
     i = 0
 
@@ -254,17 +309,14 @@ def annotate_continuation_context(payload: list[dict]) -> int:
             continue
         nxt = payload[next_idx]
         decision = pair_decision(current, nxt)
-        if decision == "join" and not _cross_page_body_transition_is_usable(current, nxt):
+        if decision == "join" and not _cross_page_body_transition_is_usable(current, nxt, body_roles):
             # Score says join but the boundary roles disagree (e.g. a page tail
             # paired with a non-head block such as a caption that slipped past
             # tagging). Do not join silently — leave it to LLM review.
             decision = "candidate"
         if decision != "join":
             if decision == "candidate":
-                current["continuation_decision"] = "candidate_break"
-                current["continuation_candidate_next_id"] = nxt.get("item_id", "")
-                nxt["continuation_decision"] = "candidate_break"
-                nxt["continuation_candidate_prev_id"] = current.get("item_id", "")
+                _mark_candidate(current, nxt)
             i += 1
             continue
 
@@ -276,7 +328,8 @@ def annotate_continuation_context(payload: list[dict]) -> int:
             probe_idx = _next_candidate_index(payload, j + 1)
             if probe_idx is None or pair_decision(payload[j], payload[probe_idx]) != "join":
                 break
-            if not _cross_page_body_transition_is_usable(payload[j], payload[probe_idx]):
+            if not _cross_page_body_transition_is_usable(payload[j], payload[probe_idx], body_roles):
+                _mark_candidate(payload[j], payload[probe_idx])
                 break
             chain.append(payload[probe_idx])
             j = probe_idx

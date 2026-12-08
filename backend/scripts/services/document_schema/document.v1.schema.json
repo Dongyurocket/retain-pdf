@@ -219,6 +219,53 @@
         "asset_id": {
           "type": "string",
           "minLength": 1
+        },
+        "formula_number": {
+          "$ref": "#/$defs/formula_number"
+        },
+        "number_of_block_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "related_block_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "formula_number": {
+      "type": "object",
+      "required": [
+        "text",
+        "label",
+        "source"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "type": "string",
+          "enum": [
+            "layout_block",
+            "latex_tag",
+            "pdf_text_layer"
+          ]
+        },
+        "in_latex": {
+          "type": "boolean"
+        },
+        "block_id": {
+          "type": "string",
+          "minLength": 1
         }
       }
     },

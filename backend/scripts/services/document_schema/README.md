@@ -668,6 +668,16 @@ adapter 产出的当前版 `document.v1.json` 在进入主线前，会统一补�
 - 如果本地规则或后续 LLM 已经对某块做出更强结论，再写进 `derived.role`
 - `author/date/affiliation/doi` 这类 OCR 经常分不稳、provider 差异又大的内容，默认不要扩成新的稳定 `sub_type`
 
+## 行间公式编号
+
+`display_formula` 的编号归一化不改公式原文，按以下顺序补入公式块的 `content.formula_number`：
+
+1. 同页、同一水平带内的 `formula_number` 块几何配对；
+2. 公式文本中的单一且无冲突 `\tag{...}` / `\tag*{...}`；
+3. 坐标缩放到 PDF 点后，从原 PDF 文字层的公式同行查找括号编号。
+
+候选距离含糊、编号跨栏或文字层编号落在无关正文中时不挂接。公式块记录 `text`、`label`、`source` 和 `in_latex`；几何配对还记录编号块 `block_id`，并在编号块的 `content.number_of_block_id` 与 `related_block_ids` 中保留反向关系。`validator.py` 校验编号字段及同页双向关系。
+
 ## `tags / markers / derived` 分层
 
 这是当前 schema 最重要的设计约定。

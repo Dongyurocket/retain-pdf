@@ -1,5 +1,7 @@
 import re
 
+from services.translation.core.reading_order import continuation_reading_order
+
 from ..formula_protection import restore_inline_formulas
 from ..formula_protection import restore_protected_tokens
 from .common import (
@@ -260,6 +262,10 @@ def apply_translated_text_map(payload: list[dict], translated: dict) -> None:
         unit_id = effective_translation_unit_id(item)
         if is_group_unit_id(unit_id):
             group_items.setdefault(unit_id, []).append(item)
+    group_items = {
+        unit_id: continuation_reading_order(items)
+        for unit_id, items in group_items.items()
+    }
 
     for item_id, raw_result in translated.items():
         if not is_group_unit_id(item_id):

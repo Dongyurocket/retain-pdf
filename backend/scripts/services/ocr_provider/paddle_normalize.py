@@ -6,6 +6,7 @@ from typing import Callable
 from services.document_schema import DocumentSchemaValidationError
 from services.document_schema import adapt_path_to_document_v1_with_report
 from services.document_schema import build_validation_report
+from services.document_schema.formula_numbers import attach_formula_numbers_from_pdf_text
 from services.document_schema.provider_adapters.paddle.content_extract import build_lines as build_paddle_lines
 from services.document_schema.provider_adapters.paddle.content_extract import tighten_text_bbox as tighten_paddle_text_bbox
 from services.document_schema.reporting import build_normalization_summary
@@ -62,6 +63,9 @@ def save_normalized_document_for_paddle(
             f"normalized document schema validation failed: path={normalized_json_path} error={exc}"
         ) from exc
     normalization_report["validation"] = report
+    formula_numbers = (normalized_document.get("derived") or {}).get("formula_numbers")
+    if isinstance(formula_numbers, dict):
+        normalization_report["formula_numbers"] = formula_numbers
     save_json_file(normalized_json_path, normalized_document, compact=True)
     save_json_file(normalized_report_json_path, normalization_report)
     normalization_summary = build_normalization_summary(normalization_report)
@@ -133,6 +137,7 @@ def rescale_document_geometry_to_pdf(document: dict, source_pdf_path: Path) -> d
                         scale_x,
                         scale_y,
                     )
+        attach_formula_numbers_from_pdf_text(document, pdf)
     finally:
         pdf.close()
     return document

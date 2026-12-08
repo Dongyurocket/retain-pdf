@@ -63,6 +63,9 @@ def _refresh_report_for_final_document(report: dict, document: dict) -> dict:
     defaults_report["blocks_seen"] = sum(len(page.get("blocks", []) or []) for page in pages)
     refreshed["defaults"] = defaults_report
     refreshed["validation"] = build_validation_report(document)
+    formula_numbers = (document.get("derived") or {}).get("formula_numbers")
+    if isinstance(formula_numbers, dict):
+        refreshed["formula_numbers"] = formula_numbers
     return refreshed
 
 
