@@ -192,10 +192,22 @@ jobs:
         shell: pwsh
         run: npm --prefix desktop run smoke:frontend-bundle
 
+      - name: Extract release notes from CHANGELOG
+        id: release_notes
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          $notesPath = Join-Path $env:RUNNER_TEMP "release-notes-$($env:RELEASE_TAG).md"
+          python .github/scripts/extract_release_notes.py --changelog CHANGELOG.md --tag "$($env:RELEASE_TAG)" --output "$notesPath" --repo "${{ github.repository }}"
+          "path=$notesPath" >> $env:GITHUB_OUTPUT
+
       - name: Upload release assets
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag }}
+          name: RetainPDF ${{ steps.version.outputs.tag }}
+          body_path: ${{ steps.release_notes.outputs.path }}
           files: |
             desktop/win/RetainPDF-Windows-${{ steps.version.outputs.version }}-Setup.exe
 
