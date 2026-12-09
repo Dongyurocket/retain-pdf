@@ -31,6 +31,7 @@ ALLOWED_APPSTATE_FILES = {
     Path("src/services/jobs/facade.rs"),
     Path("src/services/jobs/creation/tests.rs"),
     Path("src/services/jobs/support.rs"),
+    Path("src/job_runner/ocr_flow/failure_regression_tests.rs"),
 }
 
 APPSTATE_GUARDED_DIRS = [
@@ -357,6 +358,7 @@ def check_process_runtime_deps_usage(errors: list[str]) -> None:
         Path("src/app/jobs.rs"),
         Path("src/job_runner/process_runner.rs"),
         Path("src/services/jobs/creation/tests.rs"),
+        Path("src/job_runner/ocr_flow/failure_regression_tests.rs"),
     }
     for path in scan_rs_files(SRC_ROOT):
         rel_path = rel(path)
@@ -450,7 +452,7 @@ def check_provider_markdown_fallback(errors: list[str]) -> None:
         rel_path = rel(path)
         if rel_path in allowed:
             continue
-        text = path.read_text(encoding="utf-8")
+        text = route_source_without_tests(path)
         if "provider_raw_dir" not in text:
             continue
         if '.join("full.md")' in text or '.join("images")' in text:
@@ -644,6 +646,8 @@ def check_summary_loaders_boundary(errors: list[str]) -> None:
 def check_ocr_flow_boundaries(errors: list[str]) -> None:
     for path in scan_rs_files(OCR_FLOW_ROOT):
         rel_path = rel(path)
+        if rel_path.name.endswith("_tests.rs"):
+            continue
         text = path.read_text(encoding="utf-8")
 
         if rel_path != OCR_FLOW_ORCHESTRATOR_FILE:

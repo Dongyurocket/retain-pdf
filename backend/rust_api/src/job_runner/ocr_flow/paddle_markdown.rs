@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -13,6 +14,100 @@ static PADDLE_IMAGE_SRC_REWRITE_RE: OnceLock<Regex> = OnceLock::new();
 static PADDLE_CENTERED_IMG_DIV_RE: OnceLock<Regex> = OnceLock::new();
 static PADDLE_IMG_TAG_RE: OnceLock<Regex> = OnceLock::new();
 static PADDLE_IMG_ATTR_RE: OnceLock<Regex> = OnceLock::new();
+
+const PADDLE_BLOCK_ID_STRIDE_PER_PAGE: i64 = 1000;
+
+pub(super) fn merge_paddle_chunk_payloads(
+    chunks: Vec<(u32, serde_json::Value)>,
+) -> serde_json::Value {
+    let mut layout = Vec::new();
+    let mut page_metadata = Vec::new();
+    let mut chunk_metadata = Vec::new();
+    let mut data_info = serde_json::Map::new();
+    for (start_page, mut payload) in chunks {
+        if data_info.is_empty() {
+            data_info = payload
+                .get("dataInfo")
+                .and_then(serde_json::Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+        }
+        let chunk_pages = payload
+            .get_mut("layoutParsingResults")
+            .and_then(serde_json::Value::as_array_mut)
+            .map(std::mem::take)
+            .unwrap_or_default();
+        for (local_index, mut page) in chunk_pages.into_iter().enumerate() {
+            let global_index = start_page as usize + local_index;
+            if let Some(object) = page.as_object_mut() {
+                for key in ["pageIndex", "page_index", "page_idx"] {
+                    if object.contains_key(key) {
+                        object.insert(key.to_string(), serde_json::json!(global_index));
+                    }
+                }
+                for key in ["pageNo", "page_no", "pageNumber"] {
+                    if object.contains_key(key) {
+                        object.insert(key.to_string(), serde_json::json!(global_index + 1));
+                    }
+                }
+                if let Some(blocks) = object
+                    .get_mut("prunedResult")
+                    .and_then(serde_json::Value::as_object_mut)
+                    .and_then(|result| result.get_mut("parsing_res_list"))
+                    .and_then(serde_json::Value::as_array_mut)
+                {
+                    let offset = i64::from(start_page) * PADDLE_BLOCK_ID_STRIDE_PER_PAGE;
+                    for block in blocks {
+                        if let Some(block) = block.as_object_mut() {
+                            for key in ["global_block_id", "global_group_id"] {
+                                if let Some(id) = block.get(key).and_then(serde_json::Value::as_i64)
+                                {
+                                    block.insert(key.to_string(), serde_json::json!(id + offset));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            layout.push(page);
+        }
+        if let Some(pages) = payload
+            .get("dataInfo")
+            .and_then(|info| info.get("pages"))
+            .and_then(serde_json::Value::as_array)
+        {
+            page_metadata.extend(pages.iter().cloned());
+        }
+        if let Some(meta) = payload.get("_meta").and_then(serde_json::Value::as_object) {
+            chunk_metadata.push(serde_json::Value::Object(meta.clone()));
+        }
+    }
+    data_info.remove("pages");
+    data_info.insert("numPages".to_string(), serde_json::json!(layout.len()));
+    data_info.insert("pages".to_string(), serde_json::Value::Array(page_metadata));
+    let mut meta = BTreeMap::new();
+    meta.insert("source".to_string(), serde_json::json!("paddle_jsonl"));
+    meta.insert(
+        "transport".to_string(),
+        serde_json::json!("chunked_local_upload"),
+    );
+    meta.insert(
+        "chunks".to_string(),
+        serde_json::Value::Array(chunk_metadata),
+    );
+    meta.insert(
+        "dataInfoComplete".to_string(),
+        serde_json::json!(data_info
+            .get("pages")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|pages| pages.len() == layout.len())),
+    );
+    serde_json::json!({
+        "layoutParsingResults": layout,
+        "dataInfo": serde_json::Value::Object(data_info),
+        "_meta": meta,
+    })
+}
 
 pub(super) async fn materialize_paddle_markdown_artifacts(
     payload: &Value,

@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
 use crate::models::domain::{JobSnapshot, JobStatusKind};
-use crate::storage_paths::{resolve_data_path, resolve_output_pdf};
+use crate::storage_paths::{published_markdown_path, resolve_data_path, resolve_output_pdf};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct IntermediatesPruned {
@@ -50,7 +50,7 @@ pub(crate) fn prune_succeeded_job_intermediates(
             .and_then(|raw| resolve_data_path(data_root, raw).ok());
         if let Some(raw_dir) = raw_dir {
             let expected_raw_dir = job_root.join("ocr").join("unpacked");
-            let published_markdown = job_root.join("md").join("full.md");
+            let published_markdown = published_markdown_path(&job_root);
             let metadata = raw_dir.symlink_metadata().ok();
             if raw_dir == expected_raw_dir
                 && !has_symlink_component(&job_root, &raw_dir)

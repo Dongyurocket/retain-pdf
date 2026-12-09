@@ -135,9 +135,9 @@ RetainPDF 从设计之初就致力于解决各类 PDF 的保留排版翻译问�
 
 ### 桌面端下载（推荐日常使用）
 
-前往 [GitHub Releases](https://github.com/Dongyurocket/retain-pdf/releases/latest) 下载最新安装包（当前版本 **v4.3.13**）：
+前往 [GitHub Releases](https://github.com/Dongyurocket/retain-pdf/releases/latest) 下载最新安装包（当前版本 **v4.4.0**）：
 
-- **Windows**：`RetainPDF-Windows-4.3.13-Setup.exe`（NSIS 安装包，Windows 10/11 x64）
+- **Windows**：`RetainPDF-Windows-4.4.0-Setup.exe`（NSIS 安装包，Windows 10/11 x64）
 
 本项目只发布 Windows 桌面端，不提供 macOS / Linux 安装包。
 

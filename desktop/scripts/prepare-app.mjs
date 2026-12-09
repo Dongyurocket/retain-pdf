@@ -714,6 +714,27 @@ if (!frontendOnly) {
   if (!fs.existsSync(path.join(aiServiceDst, "retainpdf_ai", "__main__.py"))) {
     throw new Error(`bundled ai_service missing retainpdf_ai/__main__.py under ${aiServiceDst}`);
   }
+  const backendConfigSrc = path.join(backendRoot, "config");
+  if (fs.existsSync(backendConfigSrc)) {
+    fs.cpSync(backendConfigSrc, path.join(outputBackendRoot, "config"), {
+      recursive: true,
+      force: true,
+    });
+  }
+  for (const agentDirName of ["table-agent", "toc-agent", "translation-agent"]) {
+    const agentSrc = path.join(backendRoot, agentDirName);
+    if (!fs.existsSync(agentSrc)) {
+      continue;
+    }
+    fs.cpSync(agentSrc, path.join(outputBackendRoot, agentDirName), {
+      recursive: true,
+      force: true,
+      filter: (sourcePath) => {
+        const base = path.basename(sourcePath);
+        return base !== "__pycache__" && base !== ".pytest_cache" && base !== "tests";
+      },
+    });
+  }
 }
 
 if (!frontendOnly && fs.existsSync(rustApiBinary.path)) {

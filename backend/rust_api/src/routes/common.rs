@@ -110,6 +110,18 @@ pub fn build_glossary_route_deps(state: &AppState) -> GlossaryRouteDeps<'_> {
     }
 }
 
+pub struct RuntimeAssetsRouteDeps<'a> {
+    pub data_root: &'a Path,
+    pub project_root: &'a Path,
+}
+
+pub fn build_runtime_assets_route_deps(state: &AppState) -> RuntimeAssetsRouteDeps<'_> {
+    RuntimeAssetsRouteDeps {
+        data_root: &state.config.data_root,
+        project_root: &state.config.project_root,
+    }
+}
+
 pub struct LibraryRouteDeps<'a> {
     pub library: LibraryDeps<'a>,
     /// Jobs creation path for document translate-from-library (and future library→job flows).

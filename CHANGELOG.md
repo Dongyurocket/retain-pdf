@@ -7,12 +7,41 @@
 
 ## [Unreleased]
 
+## [v4.4.0] - 2026-12-09
+
 ### 变更
 
 - 桌面端只发布 Windows 版本（Windows 10/11 x64）：Release Desktop 移除 Linux 与 macOS 构建 job，`desktop/package.json` 移除 `dist:mac` / `dist:linux` 脚本与 electron-builder 的 `mac` / `linux` 配置；文档同步说明只提供 Windows 安装包。Docker 容器部署保留，定位为 Linux 服务器部署方式，与桌面客户端的平台支持无关。
 - 不再发布 Docker 镜像：删除 `.github/workflows/release-docker.yml` 与 `.github/workflows/publish-current-web.yml`（构建并推送 Docker Hub 的 CI），以及推送脚本 `docker/release-images.sh`、`docker/build-arm64.sh`。
 - `docker/delivery/docker-compose.yml` 默认改为本地构建（镜像名 `retainpdf-app:latest` / `retainpdf-web:latest`），不再指向上游 `wxyhgk/retainpdf-*` 镜像；新增 `docker/build-images.sh`，只构建不推送，支持自定义 tag 与 `PLATFORMS` 交叉构建。
 - `README.md` 与 `docker/delivery/README.md` 的容器部署说明改为自行构建，移除 `docker compose pull` 与切换上游镜像版本的步骤；`docker/delivery/README.md` 的 clone 地址改为本 Fork。
+
+### 新增
+
+- **PaddleOCR-VL-1.8 可选接入**：保留 `PaddleOCR-VL-1.6` 为默认模型及别名指向，新增可选模型 `PaddleOCR-VL-1.8`、共享 `backend/config/paddle_optional_payload.json`、V4 选项门控、4 个未映射 `block_label`（`inline_formula`、`reference`、`seal`、`vertical_text`）、`quad`/`warp_params` 透传与 CJK Ext B–I 覆盖。
+- **目录与论文符号表原位矢量替换**：新增 `toc_pages` 与 `symbol_pages` 拆分及矢量替换引擎（`toc_replace/`）；保留 `RETAIN_TOC_MODE=reflow` 默认行为，可通过 `RETAIN_TOC_MODE=replace` 与 `RETAIN_SYMBOL_REPLACE=1` 显式启用。
+- **Paddle 分片上传与 1000 条术语表**：大文件 / 超 10 页本地 PDF 支持确定性子 PDF（`no_new_id=True`）分片上传并保留 `no_cache` 尾注绕过；术语表上限提升至 1000 条，支持 CSV/TSV/TXT/XLSX 导入（GB18030/UTF-16 解码、无表头 TSV 分隔符评分、UTF-8 BOM 与公式注入转义、PUT 字段保留与 `expected_updated_at` 乐观锁）。
+- **全栈防重复提交与阅读器体验**：新增 `Idempotency-Key` 幂等提交与 `409 derived_job_active` 并发派生任务自动切转；阅读器 `textLayer` 仅对近视口页懒挂载；浏览器端纯 TS 无依赖打包下载双语 Markdown `.zip`（原文/译文/双语三份 `.md` + 共享 `images/`）。
+- **可选 P2 架构扩展（默认不改变既有主链路）**：
+  - 扫描件行间公式编号 CPU 截图小模型 `ocr_crop`（`retainpdf-core[scan-ocr]` 可选 extra，零联网、固定 SHA-256 校验、未安装时静默回退）。
+  - 按需字体与 Typst 下载校验缓存 `runtime_assets`（默认关闭，`RETAIN_PDF_RUNTIME_ASSETS=download` 开启；优先本地环境变量与内置资源）。
+  - 零第三方依赖独立包 `backend/table-agent/`、`backend/toc-agent/`、`backend/translation-agent/`，通过 `translation.options`（`tables`/`toc`/`engine`）显式启用。
+  - 引入自研 `backend/rendering-engine/`（`rpr_fit`）JS 排版引擎及 `render.engine` 可选切换（默认保持 `typst`，缺 Node ≥ 22.8 / 依赖或遇不支持模式自动非致命回退 Typst）。
+
+### 修复与优化
+
+- **P0 稳定性、公式与安全加固**：安全 JSON 解析与公式保护、Paddle caption/relation 规则、Typst 防崩溃与 cover fill 裁切、OCR/LLM 失败分类与熔断器、服务端 OCR 选项锁定、MinerU zip 与路径穿越/符号链接防护、重跑 `.previous.pdf` 备份、Win32 进程存活检测。
+- **OCR 几何恢复与排版质量**：PDF 文本层 `U+FFFD` 恢复、自纠/异文字译文守卫、跨栏跨页续流阅读顺序与公式桥接、3 来源行间公式编号、标题原文字号只缩不放、默认扫描墨迹缩进、链接重定位、CJK 文本规范化与 ≥2000 页自动分块编译。
+- **运维弹性与代码治理**：OpenAI/DeepSeek 接口探测 `max_completion_tokens` 回退（保留自定义端点余额检查豁免）、共享缓存 TTL、OCR 期间非阻塞领域预热与 Paddle ≥90% 1s 快速轮询、429/503 `upstream_wait` 进度提示、成功任务重复中间文件清理；正则去重预编译（新增规则治理门禁）并清理 26 个 0 调用死代码文件（净减 2,389 行）。
+- 修复 `backend/rust_api/scripts/check_architecture.py` 架构门禁并同步 `desktop/scripts/prepare-app.mjs` 打包 `backend/config/` 及 3 个纯 Python agent 包。
+
+### 验证
+
+- Python 主测试 `1365 passed`（基线环境失败由 19 降至 16，0 回归）+ 3 个 agent 包测试 `233 passed`（`table-agent` 30、`toc-agent` 63、`translation-agent` 140），总计 `1598 passed`。
+- Rust API 离线测试 `402 passed / 0 warnings`（4 项既有 Windows `python3` Store 别名基线失败），`backend/rust_api/scripts/check_architecture.py` 与 `check_pipeline_architecture.py` 均通过。
+- 前端 `npm run typecheck`、`npm run build`、`npm test` `789/789 passed`；桌面端 `npm test` `27/27 passed`、`verify-frontend-sync` 通过。
+
+[v4.4.0]: https://github.com/Dongyurocket/retain-pdf/releases/tag/v4.4.0
 
 ## [v4.3.13] - 2026-11-12
 

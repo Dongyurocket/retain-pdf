@@ -12,9 +12,13 @@ use super::path_ops::resolve_data_path;
 const PIPELINE_EVENTS_JSONL_FILE_NAME: &str = "pipeline_events.jsonl";
 const LEGACY_EVENTS_JSONL_FILE_NAME: &str = "events.jsonl";
 
+pub fn published_markdown_path(job_root: &Path) -> PathBuf {
+    job_root.join(OUTPUT_MARKDOWN_DIR_NAME).join("full.md")
+}
+
 pub fn resolve_markdown_path(job: &JobSnapshot, data_root: &Path) -> Option<PathBuf> {
     let root = resolve_job_root(job, data_root)?;
-    let published = root.join(OUTPUT_MARKDOWN_DIR_NAME).join("full.md");
+    let published = published_markdown_path(&root);
     published.exists().then_some(published)
 }
 
