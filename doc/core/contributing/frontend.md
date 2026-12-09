@@ -2,12 +2,14 @@
 
 ## 目录边界
 
-- `frontend/`：当前生产使用的静态前端源码，也是桌面端 bundle 的输入。
+- `frontend/`：生产前端，index / reader / detail 三页 React SPA（`src/pages/`），esbuild + Tailwind 4 构建；也是桌面 bundle 的输入。
 - `frontend-react/`：新 React 前端迁移区，当前不直接替代 `frontend/`。
 - `desktop/`：Electron 桌面端打包。
 - `desktop/app/frontend/**`：桌面端实际读取的前端 bundle，不应该作为主要编辑入口。
 
 ## 本地启动
+
+初次启动或修改源码后先运行 `npm --prefix frontend run build`。
 
 ```bash
 cd frontend
@@ -43,6 +45,11 @@ npm --prefix desktop run verify-frontend-sync
 
 ## 改动规则
 
+- 设置中心 Tab 为 `api`、`translation`、`rendering`、`runtime`、`glossary`、`appearance`、`update`；保留既有 DOM ID、data 属性与 `forceMount + hidden` 契约。
+- 新参数应贯通持久化、桌面配置、新建任务、书架翻译和阶段重试；渲染表单仅提交差异 overrides，原地重渲染使用 `stage=render`、`create_new_job=false`；按当前翻译设置重试时显式覆盖当前翻译配置。
+- 引擎可用性和 OCR 限额优先读 `/api/v1/capabilities`，提交前检查实际使用的引擎；服务端负责最终校验。
+- 首页与阅读器收藏共同使用服务端 favorites CRUD；AI 问答走 `/api/v1/ai/ask`，新代码不消费已废弃的 `fetchReaderAiChat`。
+
 - 不要只改 `desktop/app/frontend/**`，应改 `frontend/**` 源文件后同步。
 - UI 逻辑优先放到现有 feature/controller/view 模块，不要把新流程塞回一个大入口文件。
 - 新增下载、reader、状态卡、术语表能力时，确认桌面端 bundle 也能通过 `npm --prefix desktop run verify-frontend-sync`。
@@ -52,9 +59,15 @@ npm --prefix desktop run verify-frontend-sync
 ## 常用检查
 
 ```bash
+npm --prefix frontend run typecheck
+npm --prefix frontend test
+npm --prefix frontend run visual:check
 npm --prefix frontend run build
+npm --prefix desktop test
 npm --prefix desktop run verify-frontend-sync
 ```
+
+以上构建 / 同步会改写 bundle、CSS 和版本文件；纯文档改动无需运行。能力与参数契约、组件和视觉基线由 `frontend/tests/phase*-*.test.mjs` 与 `visual:check` 覆盖。实现入口与桌面运行设置见 [前端文档](../frontend/README.md)。
 
 前端端到端状态 smoke 会真实提交任务，通常需要本地 Rust API、OCR token、模型 key 和样本 PDF；具备这些条件时再跑：
 

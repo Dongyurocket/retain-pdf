@@ -10,6 +10,6 @@
 
 - [本地启动与配置](./local-dev.md)
 - [存储结构](./storage.md)
-- [Reader AI Chat](./reader-ai-chat.md)
+- [Reader AI API（当前问答与旧 Chat 兼容说明）](./reader-ai-chat.md)
 - [错误排查](./troubleshooting.md)
 - [Rust API 架构边界](../rust_api/README.md)

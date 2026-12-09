@@ -29,7 +29,7 @@ run_translate_only.py --spec <job_root>/specs/translate.spec.json
   "params": {
     "start_page": 0,
     "end_page": -1,
-    "batch_size": 1,
+    "batch_size": 8,
     "workers": 100,
     "mode": "sci",
     "math_mode": "direct_typst",
@@ -43,12 +43,24 @@ run_translate_only.py --spec <job_root>/specs/translate.spec.json
     "context_mode": "needed",
     "glossary_mode": "matched",
     "memory_mode": "matched",
+    "options": {
+      "engine": "classic",
+      "tables": "off",
+      "toc": "off",
+      "toc_context": "off",
+      "agent_structure": "section",
+      "read_first": true,
+      "review": true,
+      "repair_profile": "fast"
+    },
     "model": "deepseek-v4-flash",
     "base_url": "https://api.deepseek.com/v1",
     "credential_ref": "env:RETAIN_TRANSLATION_API_KEY"
   }
 }
 ```
+
+`params.mode` 也支持 `precise`；`params.options` 透传翻译编排选项，由 workflow 消费并与模型 `extra_body` 分离。`repair_profile` 缺省时保留环境回退，示例显式采用前端默认值；完整语义见 [翻译参数](./01-翻译参数.md)。
 
 ## 安全约定
 

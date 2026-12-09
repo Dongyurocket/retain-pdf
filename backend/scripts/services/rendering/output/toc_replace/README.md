@@ -7,7 +7,15 @@ page copy, draws visible Chinese glyph outlines from the bundled Source Han
 Serif SC regular font, and retains a hidden Unicode text layer for search and
 copy.
 
-Set `RETAIN_TOC_MODE=replace` in both normalization/translation and rendering
+For HTTP jobs, set `render.toc_mode="replace"` and use
+`render.symbol_replace=false` to disable symbol-table replacement. These
+optional fields travel through stage specs and are applied at the isolated
+worker boundary before source preparation. Missing fields preserve the
+environment fallback described below. Existing translations can be reused
+with `stage="render"`, `create_new_job=false`, and `overrides.render` on
+`retry-stage`; see the [render parameter contract](../../../../../rust_api/RENDER_OPTIONS_CONTRACT.md).
+
+For manual environment-based runs, set `RETAIN_TOC_MODE=replace` in both normalization/translation and rendering
 workers to enable in-place TOC replacement. The default remains `reflow`,
 preserving the fork's existing `stream_engine` dot-leader cleanup path and
 legacy TOC overlay behavior.

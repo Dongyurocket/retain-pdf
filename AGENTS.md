@@ -12,11 +12,11 @@ PDF 保留排版翻译全栈项目：扫描/图片型 PDF、行内公式渲染�
 ## 架构与目录
 
 - `backend/rust_api/`：Rust API 服务（Cargo），负责任务状态、stage spec、事件流、artifact 引用、图书馆与进程编排。契约文档见该目录根：`API_SPEC.md`、`RUST_API_ARCHITECTURE.md`、`STAGE_EXECUTION_CONTRACT.md`、`OCR_PROVIDER_CONTRACT.md`。
-- `backend/scripts/`：Python 流水线，分层 `runtime/`（pipeline 编排）、`services/`（OCR/翻译/渲染实现）、`foundation/`（配置/共享工具）、`entrypoints/`（人工入口）、`devtools/`（测试探针、诊断、架构检查）。主链路 `PDF -> OCR provider -> document.v1.json -> translation -> rendering -> PDF`；stage 为 `normalize.stage.v1` -> `translate.stage.v1` -> `render.stage.v1`，整书由 `book.stage.v1` 编排。
+- `backend/scripts/`：Python 流水线；`runtime/` 编排，`services/` 实现，`foundation/` 共享配置，`entrypoints/` 人工入口，`devtools/` 诊断测试。主链 `PDF -> OCR -> document.v1.json -> translation -> rendering -> PDF`；stage 为 `normalize.stage.v1` -> `translate.stage.v1` -> `render.stage.v1`，由 `book.stage.v1` 编排。
 - `backend/packages/`：可编辑安装包 `retainpdf-core`、`retainpdf-devtools`（测试正向 `backend/python-tests/` 迁移）；`backend/fonts/`：发布字体资源（非缓存）。
 - `frontend/`：生产前端，三页 React SPA（index/reader/detail，esbuild + Tailwind 4）；`frontend-react/` 是另一条技术栈的迁移区，不替代 `frontend/`。
-- `desktop/`：Electron 打包与运行壳；只发布 Windows 10/11 x64，不构建 macOS/Linux 产物。`docker/`：Dockerfile、本地构建脚本（`docker/build-images.sh`）与交付 compose（`docker/delivery/`），不再发布官方镜像，仅供 Linux 服务器部署；`mcp/`：stdio MCP 桥。
-- `doc/`：文档库（入口 `doc/README.md`）；`experiments/`：独立实验与 POC；`data/`：本地运行输出与样本（不入库）。
+- `desktop/`：Electron 壳，仅 Windows 10/11 x64；`docker/`：Linux 服务器部署，构建脚本 `docker/build-images.sh`、compose `docker/delivery/`，不发布官方镜像；`mcp/`：stdio MCP 桥。
+- `doc/`：统一文档库；前端与 AI 专题为 `doc/core/frontend/`、`doc/core/ai-runtime/`。`experiments/`：实验；`data/`：本地输出（不入库）。
 
 ## 常用命令
 
@@ -39,6 +39,7 @@ PDF 保留排版翻译全栈项目：扫描/图片型 PDF、行内公式渲染�
 - 总入口：`README.md`、`CHANGELOG.md`（Fork 相对上游的变更与发布记录）、`CONTRIBUTING.md`、`doc/README.md`
 - 后端：`backend/README.md`（目录边界）、`backend/scripts/README.md`（流水线契约）、`backend/rust_api/`（API 契约族）
 - 测试：`backend/python-tests/README.md`；MCP：`mcp/README.md`
+- API 接入见 `doc/core/api/index.md`；七个设置 Tab、能力联动与持久化见 `doc/core/frontend/README.md`。
 <!-- proma:project-map:end -->
 
 <!-- proma:knowledge-maintenance:start -->

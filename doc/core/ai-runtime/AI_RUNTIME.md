@@ -1,6 +1,6 @@
 # RetainPDF AI Runtime 设计
 
-**状态：** 设计草案 v0.1  
+**状态：** 扩展架构设计草案 v0.1；下文“现状”为设计时快照。B1/B2 已实现，`v5.0.0` 产品已支持独立模型、`llm_url` 与 `force_compress`，现行契约见 [Reader AI API](../api/reader-ai-chat.md)。
 **日期：** 2026-07-21  
 **范围：** `backend/ai_service`（retainpdf-ai）及与 Rust / 前端的契约  
 **非范围：** OCR/翻译流水线；具体 LLM 供应商锁定

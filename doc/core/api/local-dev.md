@@ -4,13 +4,17 @@
 
 从仓库根目录启动：
 
-```bash
-cd /path/to/retain-pdf/backend/rust_api
-RUST_API_BIND_HOST=0.0.0.0 \
-RUST_API_DATA_ROOT=../../data \
-RUST_API_SCRIPTS_DIR=../scripts \
+Windows 使用 PowerShell / VS Developer PowerShell（Git Bash 的 `link.exe` 可能覆盖 MSVC 链接器）：
+
+```powershell
+cd backend/rust_api
+$env:RUST_API_BIND_HOST = "0.0.0.0"
+$env:RUST_API_DATA_ROOT = [IO.Path]::GetFullPath("../../data")
+$env:RUST_API_SCRIPTS_DIR = [IO.Path]::GetFullPath("../scripts")
 cargo run
 ```
+
+Linux 服务器可使用 shell 环境变量前缀启动同一服务；`RUST_API_DATA_ROOT` 与 `RUST_API_SCRIPTS_DIR` 建议用绝对路径。
 
 默认监听：
 
@@ -20,8 +24,9 @@ cargo run
 ## 前端
 
 ```bash
-cd /path/to/retain-pdf/frontend
-python3 -m http.server 40001 --bind 0.0.0.0
+npm --prefix frontend run build
+cd frontend
+python -m http.server 40001 --bind 0.0.0.0
 ```
 
 前端 API base 规则：
@@ -70,6 +75,19 @@ Docker 中 `docker/delivery/docker/auth.local.json` 的 `api_keys` 必须和 `do
 - `RUST_API_UPLOAD_MAX_BYTES`：普通上传大小限制，`0` 表示不限制。
 - `RUST_API_UPLOAD_MAX_PAGES`：普通上传页数限制，`0` 表示不限制。
 - `RUST_API_MAX_RUNNING_JOBS`：最大并发任务数。
+- `RUST_API_MINERU_MAX_BYTES` / `RUST_API_MINERU_MAX_PAGES`：默认 209715200 字节 / 600 页。
+- `RUST_API_PADDLE_MAX_BYTES` / `RUST_API_PADDLE_MAX_PAGES`：默认 104857600 字节 / 999 页；符合条件的 Paddle 本地上传可自动分片，豁免整文件字节限制。
+- `RETAIN_PDF_RUNTIME_ASSETS=download`：显式允许按清单下载缺失字体 / Typst；未开启时不因能力查询、启动或渲染等待发起下载。
+
+### v5.0.0 设置与生效范围
+
+客户端先查询 `GET /api/v1/capabilities` 取得 `rpr_fit`、扫描 OCR 依赖、Provider 生效限额和运行资产状态。字体 / Typst 资产通过 `/runtime-assets` 查询，只有 `downloads_enabled=true` 时才允许 `/runtime-assets/download` 触发后台下载。
+
+「渲染与排版」中的 `toc_mode`、`symbol_replace`、`rpr_font_weight` 支持每任务覆写，缺省继承 `RETAIN_TOC_MODE`、`RETAIN_SYMBOL_REPLACE`、`RETAIN_RPR_PDF_FONT_WEIGHT`；`translation.options.repair_profile` 缺省继承 `RETAIN_TRANSLATION_REPAIR_PROFILE`。这些请求参数可在新任务或阶段重试生效。
+
+「运行与存储」的六项桌面设置保存后需要重启本地服务：信任环境代理、DeepSeek 流式、允许私网 Provider、最大并发任务、派生缓存天数、翻译相关缓存 TTL。它们保存在桌面配置顶层，通过固定环境变量白名单注入；Web 不显示桌面控件，`restart_backend` 只重启本实例持有的服务，不能重启复用的外部后端。完整范围见 [前端设置说明](../frontend/README.md)。
+
+首页和阅读器问答使用 Rust `/api/v1/ai/ask` 代理；独立 AI 模型与 Full URL 可按请求覆盖，`force_compress` 控制本轮记忆压缩。详见 [Reader AI API](./reader-ai-chat.md)。
 
 ## Docker 配置位置
 

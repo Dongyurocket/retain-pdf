@@ -1,5 +1,9 @@
 # RetainPDF 后端能力前端补全与配置链路治理计划方案
 
+> **实施状态归档（2026-12-10）**：Phase 0–3 已于 `v5.0.0` 全部实施并合入 `main`，完成基线为 `55afe210d`。本文以下保留 2026-12-09 的审计发现、原始基线和实施建议，属于历史计划，不表示当前仍缺少这些能力；当前契约见 [API 总入口](../core/api/index.md)，产品入口见 [前端文档](../core/frontend/README.md)。
+>
+> **验收报告**：[Phase 0](./2026-12-09-phase0-verification.md) · [Phase 1](./2026-12-09-phase1-verification.md) · [Phase 2](./2026-12-10-phase2-verification.md) · [Phase 3](./2026-12-10-phase3-verification.md)。报告中的测试数字和环境限制为各阶段验收时的记录。
+
 > **文档性质**：全栈只读审计与可执行实施计划（未修改仓库源码、未切换分支、未改动既有契约测试）。  
 > **审计日期**：2026-12-09  
 > **目标仓库**：`Dongyurocket/retain-pdf`（`c:/Users/yusen/Downloads/retain-pdf`）  

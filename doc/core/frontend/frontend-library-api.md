@@ -1,9 +1,9 @@
 # 前端对接说明:图书馆数据层 API
 
-> 后端提交:`9b22e26`(图书馆数据层:documents 一等公民 + 锚点收藏 + FTS5 全文检索)
+> 当前契约按 `v5.0.0` / `main` `55afe210d` 核查；图书馆数据层最初引入于 `9b22e26`。
 >
 > 现有 `/api/v1/library/books` 接口**原样保留**,图书馆页面可以按节奏迁移,不迁移也不会坏。
-> 所有新接口和现有接口一样走 `X-API-Key` 认证,响应统一 `{code, message, data}` 包装。
+> 所有新接口和现有接口一样走 `X-API-Key` 认证；普通 JSON 响应使用 `{code, message, data}` 包装，文件与 SSE 流除外。
 
 ## 核心概念(前端需要理解的唯一模型变化)
 
@@ -56,9 +56,11 @@ DELETE /api/v1/favorites/:favorite_id
 
 - **只给 `job_id`(含历史 run)时后端自动解析所属文档并锚定该 run 的块空间**——
   阅读器里收藏直接传当前 job_id 即可,打开历史 job 也能正确入库;
-- 只给 `document_id` 时锚定其 `active_job_id`;
+- 只给 `document_id` 时锚定其 `active_job_id`；source-only 文档尚无 job 时也可保存，job 锚点为空，文档与页码可用于定位。
 - `quote_text` 是引文快照,必填(选中的原文文本);`translated_quote_text` 建议一起传——
   锚点将来失效时快照保证内容不丢;
+- `page_idx` 为零基页码；无法匹配 block 时可传空 `block_id`，保留页码与选区快照。
+- `PATCH` 只更新 `note`；传空字符串清空备注，保留引文、锚点与收藏 ID。首页和阅读器均已接入创建 / 查询 / 编辑 / 删除闭环，本地批注独立保存。
 - `kind`: `sentence | data | figure`,默认 `sentence`;
 - `char_start / char_end` 是块内选区(可选,不传表示整块)。
 
@@ -83,12 +85,15 @@ GET /api/v1/search?q=光学光谱&limit=20
 POST /api/v1/ai/ask
      body: { question: string, document_id?: string, job_id?: string, stream?: boolean,
              conversation_id?: string,             ← 多轮对话,见第 6 节
-             llm_api_key?: string, llm_base_url?: string, llm_model?: string }
+             llm_api_key?: string, llm_base_url?: string, llm_url?: string, llm_model?: string,
+             force_compress?: boolean }
 ```
 
 - `job_id`(含历史 run)可替代 `document_id`:服务端解析所属文档后限定检索范围;
-- `llm_*` 三个字段来自前端凭据设置,按请求覆盖服务端 env 配置;缺 key 返回
-  400「请在前端凭据设置中填写模型 API Key」。
+- `llm_*` 按请求覆盖服务端启动配置；`llm_url` 为 Full URL，非空时直接使用；显式传 Base URL 且 Full URL 为空时，清除该请求继承的服务端 Full URL。缺少有效 Key 返回 400。
+- 设置中心支持独立 AI 模型，关闭时复用翻译配置；启用后独立 Key / Full URL 不继承翻译值。
+- `force_compress=true` 在本轮回答前尝试压缩会话历史，仍需非空问题；首页与阅读器均有「压缩历史记忆」入口。详见 [Reader AI API](../api/reader-ai-chat.md)。
+- 旧 `/jobs/{job_id}/reader/ai/chat` 保留兼容，前端 `fetchReaderAiChat` 已废弃且无生产消费者。
 
 **非流式**(`stream` 缺省 false):等待完整回答(agent 多轮检索,通常 10-30 秒)
 ```json
@@ -107,7 +112,8 @@ POST /api/v1/ai/ask
 |---|---|---|
 | `tool` | round, tool, arguments | agent 每次调用工具时实时推送——渲染成"正在检索:xxx"的过程提示 |
 | `answer_delta` | text | 最终回答的逐 token 增量,边到边渲染 |
-| `done` | answer, citations, tool_trace, rounds | 最终结果(结构同非流式 data) |
+| `compress` | policy, window_turns, dropped_turns, summary_chars, kept_evidence | 产生历史摘要时返回的压缩信息 |
+| `done` | answer, citations, tool_trace, rounds, conversation_id, memory, persisted | 最终结果；`persisted=false` 表示历史回写失败 |
 | `error` | message | 失败 |
 
 前端渲染要点:
@@ -150,7 +156,7 @@ POST   /api/v1/ai/conversations/:id/messages         body: { role, content, cita
   时同样可点击跳转;
 - **软锚点语义**:问答引用不阻止 job 删除(与收藏的 409 保护不同),job 删除后跳转
   失效但 snippet 文字仍在——渲染时跳转失败请优雅降级为仅展示文字;
-- 会话标题自动取首问前 40 字,可通过创建时的 `title` 覆盖。
+- 服务端自动创建会话时，标题取首问并截断为 48 字符；前端主动创建时可自定 `title`。
 
 ### 7. 分类(合集):建文件夹给 PDF 分组
 

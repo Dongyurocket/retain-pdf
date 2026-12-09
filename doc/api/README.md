@@ -9,7 +9,7 @@
 - Base URL: `/api/v1`
 - 健康检查: `GET /health`
 - 除 `/health` 外，接口默认需要 `X-API-Key`
-- 除文件下载接口外，接口默认返回 JSON 包装对象
+- 除文件下载和 AI 问答 SSE 流外，接口默认返回 JSON 包装对象
 
 ## 快速入口
 
@@ -24,6 +24,8 @@
 - [OCR-only 任务](03-OCR/02-OCR-only任务.md)
 - [local_command 插件](03-OCR/04-local-command插件.md)
 - [remote_command 插件](03-OCR/05-remote-command插件.md)
+- [运行能力与资产](../core/api/index.md#能力与运行资产)
+- [AI 问答与兼容接口](../core/api/reader-ai-chat.md)
 - [翻译参数](04-翻译/01-翻译参数.md)
 - [翻译并发与批次](04-翻译/02-并发与批次.md)
 - [术语表](04-翻译/03-术语表.md)
@@ -31,6 +33,8 @@
 - [translate.stage.v1](04-翻译/05-translate-stage-spec.md)
 - [翻译工作流](04-翻译/06-翻译工作流.md)
 - [翻译事件](04-翻译/07-翻译事件.md)
+- [渲染参数](05-渲染/01-渲染参数.md)
+- [source_cleanup 策略](05-渲染/02-source-cleanup策略.md)
 - [阶段操作总览](06-阶段操作/01-stage-actions.md)
 - [阶段重试](06-阶段操作/02-retry-stage.md)
 - [下载总览](07-产物下载/01-下载总览.md)
@@ -38,6 +42,19 @@
 - [Translation Debug API](08-调试诊断/02-translation-debug.md)
 
 ## 当前 API 分区
+
+### 能力与运行资产
+
+- `GET /api/v1/capabilities`
+- `GET /api/v1/runtime-assets`
+- `POST /api/v1/runtime-assets/download`
+
+### 阅读与 AI
+
+- `GET` / `POST /api/v1/favorites`
+- `PATCH` / `DELETE /api/v1/favorites/{favorite_id}`
+- `POST /api/v1/ai/ask`（JSON 或 SSE）
+- 会话与图书馆接口见 [数据层 API](../core/frontend/frontend-library-api.md)。
 
 ### 任务
 

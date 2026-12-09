@@ -59,6 +59,17 @@ GET /api/v1/providers/ocr
 - `local_command`: 配置型本地命令 provider。
 - `remote_command`: 配置型远程命令 provider。
 
+## 生效限额与可选依赖
+
+`GET /api/v1/providers/ocr` 描述 Provider 定义；运行时限制和依赖就绪状态另读 `GET /api/v1/capabilities`：
+
+- `ocr.providers.{provider}` 包含 `max_bytes`、`max_pages`、`supports_auto_chunking`，取服务端当前配置；`0` 表示未配置限额。
+- 默认 MinerU 为 200 MiB / 600 页，Paddle 为 100 MiB / 999 页。Paddle 支持符合条件的本地上传自动分片，整文件字节限制可豁免，页数限制保留；无统一 50 MB 拦截。
+- 分片适用于 `book` / `translate` 本地上传，无选页、自定义 Paddle API URL，且 `options.transport` 不为 `official_cli`；其它请求由服务端按普通限额校验。
+- `ocr.scan_ocr_installed` 检查 `rapidocr` 与 `onnxruntime` 是否可发现，供依赖该能力的选项提示使用，不保证模型下载完成。
+
+完整响应见 [能力与运行资产](../../core/api/index.md#能力与运行资产)。
+
 ## 前端规则
 
 - 不要硬编码 provider 参数表。

@@ -3,13 +3,13 @@
 `rust_api` is the new external service layer for the PDF translation pipeline.
 
 Doc index:
-[`README.md`](/home/wxyhgk/tmp/Code/backend/rust_api/README.md)
+[`README.md`](./README.md)
 
 If you only need the current active runtime path, read
-[`CURRENT_API_MAP.md`](/home/wxyhgk/tmp/Code/backend/rust_api/CURRENT_API_MAP.md) first.
+[`CURRENT_API_MAP.md`](./CURRENT_API_MAP.md) first.
 
 If you need the current team-facing module boundaries and refactor rules, read
-[`RUST_API_ARCHITECTURE.md`](/home/wxyhgk/tmp/Code/backend/rust_api/RUST_API_ARCHITECTURE.md).
+[`RUST_API_ARCHITECTURE.md`](./RUST_API_ARCHITECTURE.md).
 
 Its backend is now split into two layers:
 
@@ -110,11 +110,11 @@ Planned but not fully implemented in this first pass:
 ## Reading Guide
 
 - Want to know how requests actually run through Rust + Python:
-  [`CURRENT_API_MAP.md`](/home/wxyhgk/tmp/Code/backend/rust_api/CURRENT_API_MAP.md)
+  [`CURRENT_API_MAP.md`](./CURRENT_API_MAP.md)
 - Want to know team-facing refactor boundaries:
-  [`RUST_API_ARCHITECTURE.md`](/home/wxyhgk/tmp/Code/backend/rust_api/RUST_API_ARCHITECTURE.md)
+  [`RUST_API_ARCHITECTURE.md`](./RUST_API_ARCHITECTURE.md)
 - Want to know worker/stage spec contracts:
-  [`STAGE_EXECUTION_CONTRACT.md`](/home/wxyhgk/tmp/Code/backend/rust_api/STAGE_EXECUTION_CONTRACT.md)
+  [`STAGE_EXECUTION_CONTRACT.md`](./STAGE_EXECUTION_CONTRACT.md)
 
 ## Frontend Library Contract
 
@@ -214,6 +214,7 @@ dependencies, loads OCR models, or starts asset downloads.
   "ocr": {
     "scan_ocr_installed": false,
     "providers": {
+      "mineru": { "max_bytes": 209715200, "max_pages": 600, "supports_auto_chunking": false },
       "paddle": { "max_bytes": 104857600, "max_pages": 999, "supports_auto_chunking": true }
     }
   },
@@ -229,6 +230,40 @@ Provider limits reflect the server's effective configuration; zero means no
 configured limit. Auto-chunking capability remains subject to provider/request
 conditions. Runtime assets use the same view as `/runtime-assets`.
 
+The example above is the envelope's `data` object. `scan_ocr_installed` checks
+whether both `rapidocr` and `onnxruntime` are discoverable; it does not certify
+that OCR models are downloaded or a crop request will succeed. Probe failure
+returns explicit unavailable/false flags while retaining effective provider
+limits and runtime asset status. Provider keys come from the current provider
+catalog (including configured providers); non-built-in providers report zero
+limits and no automatic chunking.
+
+Paddle automatic chunking applies to local uploads in `book`/`translate`,
+without page ranges, a custom Paddle API URL, or `transport="official_cli"`.
+It can waive the whole-file byte limit, but not the page limit. Clients must
+not replace this contract with a fixed 50 MB upload limit.
+
+## Library AI ask
+
+`POST /api/v1/ai/ask` is the authenticated Rust proxy to retainpdf-ai's
+`POST /v1/ask`. It accepts `question`, optional `document_id`/`job_id`,
+`conversation_id`, `stream`, `llm_api_key`, `llm_base_url`, `llm_url`,
+`llm_model`, and `force_compress` (default `false`).
+`llm_url` is a Full URL used directly; `llm_base_url` builds the chat-completions
+endpoint. A supplied base URL with an empty Full URL clears the inherited
+server Full URL for that request. Overrides never mutate global settings.
+Forced compression prepares conversation memory before answering; it is not a
+standalone compression endpoint and still requires `question`.
+
+Non-streaming responses use the JSON envelope; `stream=true` returns SSE
+`data: {json}` events (`tool`, `answer_delta`, optional `compress`, `done`,
+`error`). `done` includes `conversation_id` and `persisted`; clients should
+surface `persisted=false` when history could not be saved.
+
+The older `POST /api/v1/jobs/{job_id}/reader/ai/chat` remains for compatibility.
+Frontend `fetchReaderAiChat` and its data-port export are deprecated and have
+no production consumers. See [Reader AI API](../../doc/core/api/reader-ai-chat.md).
+
 ## Optional per-job rendering and translation controls
 
 The following fields are accepted for job creation, document translation and
@@ -240,6 +275,11 @@ The following fields are accepted for job creation, document translation and
 | `render.symbol_replace` | boolean (including explicit `false`) | `RETAIN_SYMBOL_REPLACE` |
 | `render.rpr_font_weight` | `300`, `400` | `RETAIN_RPR_PDF_FONT_WEIGHT` |
 | `translation.options.repair_profile` | `fast`, `quality` | `RETAIN_TRANSLATION_REPAIR_PROFILE` |
+
+Without environment overrides, the effective defaults are `reflow`, `true`,
+`300`, and `fast`. The frontend sends these defaults explicitly when reset.
+`render.engine` accepts `typst` (default) and `rpr_fit`; the complete field
+table is in [RENDER_OPTIONS_CONTRACT.md](./RENDER_OPTIONS_CONTRACT.md).
 
 Rendering overrides are applied once at the isolated worker boundary, before
 source preparation or rendering starts. Translation repair profiles are scoped
@@ -574,17 +614,33 @@ Canonical JSON request:
     "custom_rules_text": "",
     "glossary_id": "",
     "glossary_entries": [],
+    "context_mode": "needed",
+    "glossary_mode": "matched",
+    "memory_mode": "matched",
+    "options": {
+      "engine": "classic",
+      "tables": "off",
+      "toc": "off",
+      "toc_context": "off",
+      "agent_structure": "section",
+      "read_first": true,
+      "review": true,
+      "repair_profile": "fast"
+    },
     "model": "deepseek-v4-flash",
     "base_url": "https://api.deepseek.com/v1",
     "api_key": "sk-xxxx",
     "start_page": 0,
     "end_page": -1,
-    "batch_size": 1,
+    "batch_size": 8,
     "workers": 0
   },
   "render": {
     "render_mode": "auto",
     "engine": "typst",
+    "toc_mode": "reflow",
+    "symbol_replace": true,
+    "rpr_font_weight": 300,
     "compile_workers": 0,
     "typst_font_family": "Source Han Serif SC",
     "pdf_compress_dpi": 0,
@@ -630,14 +686,14 @@ Endpoint boundary:
 
 - `/api/v1/jobs` is for `book`, `translate`, and `render`
 - `/api/v1/ocr/jobs` is for OCR-only jobs
-- `/api/v1/translate/bundle` is the synchronous multipart helper for the same full flow; flat multipart fields remain supported here, including `provider=paddle|mineru`
+- `/api/v1/translate/bundle` is the asynchronous multipart submission helper (simple app, default port `42000`); it returns `JobSubmissionView` without waiting for the ZIP. Flat multipart fields remain supported here, including `provider=paddle|mineru`.
 - `GET /api/v1/providers/ocr` returns discoverable OCR provider metadata, credentials, options, capabilities, and artifact layout
 
 Required provider fields:
 
 - `ocr.mineru_token` when `ocr.provider=mineru`
 - `ocr.paddle_token` when `ocr.provider=paddle`
-- `translation.base_url`, `translation.api_key`, and `translation.model` when translation is required
+- `translation.api_key`, `translation.model`, and at least one of `translation.base_url` or `translation.url` when translation is required
 
 OCR provider options:
 
@@ -695,6 +751,13 @@ OCR provider options:
 
 Translation options:
 
+- `translation.mode` accepts `fast`, `sci` (default), and `precise`; `precise` enables LLM classification of suspicious OCR blocks.
+- `translation.options.engine` selects `classic` (default) or `agent`; `tables` and `toc` each accept `off` (frontend default) or `agent`.
+- `toc_context` accepts `off`, `rules`, or `model`; `agent_structure` accepts `section` or `page`; `read_first` and `review` default to `true` in the agent path.
+- `review` also supports `off`, `split`, `rewrite`, and `tickets`; `repair_profile` accepts only `fast` or `quality` at the API boundary.
+- These orchestration options (plus compatibility `split_review` and `bypass_cache`) are excluded from provider `extra_body`; other model extensions are preserved.
+- Full option semantics and frontend defaults are in [translation parameters](../../doc/api/04-翻译/01-翻译参数.md).
+- `translation.batch_size` defaults to `8` in the API and frontend; `1` requests per-item translation instead of batching.
 - `translation.math_mode` is optional
 - `direct_typst` is the default
 - `direct_typst` is an experimental mode that asks the model to output translated prose with inline `$...$` math directly
@@ -702,6 +765,7 @@ Translation options:
 Render options:
 
 - The normative render parameter contract is maintained in `RENDER_OPTIONS_CONTRACT.md`
+- `render.render_mode` defaults to `typst` at the API boundary; the frontend explicitly sends `auto`.
 - `render.pdf_compress_dpi` defaults to `0`; `0` disables the extra PDF image compression pass
 - `render.body_font_size_factor` defaults to `0.95`
 - `render.body_leading_factor` defaults to `1.08`
@@ -719,9 +783,9 @@ Render options:
 Validation:
 
 - `ocr.mineru_token` must not be a URL-like string
-- `translation.base_url` must start with `http://` or `https://`
+- At least one of `translation.base_url` or `translation.url` is required; each nonempty value must start with `http://` or `https://`. `url` is the Full URL override.
 - `translation.api_key` must not be a URL-like string
-- render enum-like options are validated in Rust; unknown `render_mode`, `engine`, `font_unify_mode`, or `source_cleanup_strategy` values return `400`
+- render enum-like options are validated in Rust; unknown `render_mode`, `engine`, `font_unify_mode`, `source_cleanup_strategy`, `toc_mode`, or `rpr_font_weight` values return `400`
 - provider-specific upstream limits apply only to the selected OCR provider, not to the shared `workflow=book` protocol itself
 - Rust API no longer supplies default OCR provider / LLM credentials for `create_job`
 - legacy flat JSON fields such as `upload_id`, `model`, and `api_key` are rejected by `/api/v1/jobs`; flat field mapping only remains in selected multipart helper endpoints

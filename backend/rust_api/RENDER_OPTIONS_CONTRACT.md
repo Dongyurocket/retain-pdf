@@ -10,7 +10,8 @@
 
 | 字段 | 类型 | 默认值 | 允许值 / 范围 | 说明 |
 | --- | --- | --- | --- | --- |
-| `render.render_mode` | string | `auto` | `auto`, `overlay`, `typst`, `typst_visual`, `dual` | 渲染主路径。`auto` 会由 Python 根据 PDF 可编辑性和页面特征选择实际模式。 |
+| `render.engine` | string | `typst` | `typst`, `rpr_fit`；兼容 `rpr` 并归一化 | 排版引擎。`rpr_fit` 使用 rendering-engine 与 Node ≥22.8；前端先查能力探针，不可用时 worker 可回退 Typst。 |
+| `render.render_mode` | string | API 缺省 `typst`；前端显式 `auto` | `auto`, `overlay`, `typst`, `typst_visual`, `dual` | 渲染主路径。`auto` 会由 Python 根据 PDF 可编辑性和页面特征选择实际模式。 |
 | `render.compile_workers` | integer | `0` | `>= 0` | Typst 编译并发。`0` 表示使用 worker 默认策略。 |
 | `render.typst_font_family` | string | `Source Han Serif SC` | 非结构化字符串 | Typst 默认中文字体族。 |
 | `render.pdf_compress_dpi` | integer | `0` | `>= 0` | PDF 图片压缩 DPI。`0` 表示不做额外图片压缩。 |
@@ -19,6 +20,9 @@
 | `render.body_leading_factor` | number | `1.08` | `> 0` 且 finite | 正文行间距全局倍率。 |
 | `render.font_unify_mode` | string | `role_min` | `role_min`, `off` | 字体统一策略。`role_min` 按角色统一到稳定下界，`off` 关闭统一但不关闭 fit/碰撞/背景规则。 |
 | `render.source_cleanup_strategy` | string | `pikepdf_text_strip` | `typst_fill`, `pikepdf_text_strip`, `bbox_text_strip`, `legacy`, `redact_restore_formulas` | 原文处理策略。默认先做路径级 text-op 删除，再由 Typst 背景块做视觉覆盖；`typst_fill` 可显式关闭删除。 |
+| `render.toc_mode` | optional string | 继承环境；无覆盖时 `reflow` | `reflow`, `replace` | 目录重排或原位替换。 |
+| `render.symbol_replace` | optional boolean | 继承环境；无覆盖时 `true` | `true`, `false` | 符号表原位替换；保留显式 `false`。 |
+| `render.rpr_font_weight` | optional integer | 继承环境；无覆盖时 `300` | `300`, `400` | `rpr_fit` 正文 PDF 字重。 |
 | `render.inner_bbox_shrink_x` | number | `0.0` | `>= 0` 且 finite | 普通 bbox 横向内缩。 |
 | `render.inner_bbox_shrink_y` | number | `0.0` | `>= 0` 且 finite | 普通 bbox 纵向内缩。 |
 | `render.inner_bbox_dense_shrink_x` | number | `0.0` | `>= 0` 且 finite | 密集 bbox 横向内缩。 |
@@ -48,6 +52,8 @@
 
 ## Stage Spec 映射
 
+`engine` 和三个可选字段 `toc_mode`、`symbol_replace`、`rpr_font_weight` 随 `provider.spec.json.render`、`book.spec.json.render` 和 `render.spec.json.params` 传递。可选字段缺省/`null` 保持 worker 环境不变；显式值在独立 worker 边界、源预处理之前映射为 `RETAIN_TOC_MODE`、`RETAIN_SYMBOL_REPLACE`、`RETAIN_RPR_PDF_FONT_WEIGHT`。共享 API 进程不修改这些环境变量。
+
 Rust 写出的 stage spec 必须包含这些字段：
 
 - `provider.spec.json.render.source_cleanup_strategy`
@@ -67,6 +73,12 @@ DATA_ROOT/jobs/<job_id>/artifacts/render_config.json
 
 该文件是调试某个历史任务时的权威渲染配置快照，artifact key 为 `render_config_json`。
 Python 的 `pipeline_summary.json` 可以补充运行结果和诊断，但不应取代这个 Rust 侧配置快照。
+
+## 能力与阶段覆写
+
+`GET /api/v1/capabilities` 返回 `render_engines.rpr_fit.available`，并按探测结果提供 `reason` 或 `node_version`。这是有正常鉴权、四秒子进程超时的离线探针，不安装依赖或触发资产下载。
+
+创建任务、从文档翻译与 `retry-stage.overrides.render` 接收相同字段。原地重渲染发送 `stage="render"`、`create_new_job=false`，只提交修改项；与旧请求合并后校验，复用原 job 和译文。非法参数在替换旧 PDF 前拒绝。参见 [API 规格](./API_SPEC.md) 和 [渲染接入示例](../../doc/api/05-渲染/01-渲染参数.md)。
 
 ## 修改规则
 

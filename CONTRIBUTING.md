@@ -1,6 +1,6 @@
 # 贡献指南
 
-感谢你愿意参与 RetainPDF。这个项目包含 Rust API、数据库、Python OCR/翻译/渲染流水线、静态前端、桌面端和 Docker 交付。贡献时最重要的是：边界清楚、改动可验证、问题可复现。
+感谢你愿意参与 RetainPDF。这个项目包含 Rust API、数据库、Python OCR/翻译/渲染流水线、三页 React SPA、Windows 桌面端和 Linux 服务器 Docker 交付。贡献时最重要的是：边界清楚、改动可验证、问题可复现。
 
 ## 贡献方向
 
@@ -28,26 +28,29 @@
 - [本地启动与配置](doc/core/api/local-dev.md)
 - [运行时存储结构](doc/core/api/storage.md)
 - [主线文档](doc/core/README.md)
+- [API 总入口](doc/core/api/index.md) 与 [API Wiki](doc/api/README.md)
+- [前端能力与设置中心](doc/core/frontend/README.md)
+
+仓库文档统一放在 `doc/`；前端专题、主题、图标和 AI Runtime 文档已并入对应 `doc/core/` 子目录。新增链接使用仓库相对路径。
 
 ## 本地最小启动
 
-后端：
+后端（Windows 使用 PowerShell / VS Developer PowerShell，避免 Git Bash 的 `link.exe` 抢占 Rust 链接器）：
 
-```bash
+```powershell
 cd backend/rust_api
-# Prefer absolute DATA_ROOT/SCRIPTS_DIR so DB path storage never sees "../../data/...".
-# Relative values still work after startup absolutization, but absolute is clearest.
-RUST_API_BIND_HOST=0.0.0.0 \
-RUST_API_DATA_ROOT="$(cd ../../data && pwd)" \
-RUST_API_SCRIPTS_DIR="$(cd ../scripts && pwd)" \
+$env:RUST_API_BIND_HOST = "0.0.0.0"
+$env:RUST_API_DATA_ROOT = [IO.Path]::GetFullPath("../../data")
+$env:RUST_API_SCRIPTS_DIR = [IO.Path]::GetFullPath("../scripts")
 cargo run
 ```
 
 前端：
 
 ```bash
+npm --prefix frontend run build
 cd frontend
-python3 -m http.server 40001 --bind 0.0.0.0
+python -m http.server 40001 --bind 0.0.0.0
 ```
 
 默认端口：
@@ -65,5 +68,7 @@ Docker 交付也默认使用同一组端口。如果本机已经启动 Docker We
 - 如果有检查没跑，在 PR 描述里说明原因。
 - 不提交本地密钥、token、真实用户文件、`data/db/jobs.db`、`data/jobs/*`、`tmp/*` 或大体积实验输出。
 - 改动 API、事件、数据库 schema、产物结构、模块边界或部署方式时，同步更新文档。
+- 新增设置必须贯通 Web / Desktop 持久化和提交链路；能力探针、翻译 / 渲染参数、原地重试与服务端收藏的现行契约见上述专题入口。
+- 文档改动检查相对链接与 `git diff --check`；架构检查从仓库根运行 `python backend/rust_api/scripts/check_architecture.py` 和 `python backend/scripts/devtools/check_pipeline_architecture.py`。
 
 维护者发布、Docker 交付和线上运维流程不放在普通贡献者主线里，相关记录见 [运维与过程记录](doc/ops/README.md) 和 Docker 文档。

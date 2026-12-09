@@ -42,6 +42,13 @@ RetainPDF 从设计之初就致力于解决各类 PDF 的保留排版翻译问�
 
 相比上游版本，本 Fork 针对桌面端实用性、灵活性与稳定性做了大量功能扩充与体验修复：
 
+- **v5.0.0 设置中心与能力补全**
+  - 提供 API 设置、翻译与 Agent、渲染与排版、运行与存储、词表、外观、更新七个面板，配置贯通 Web / Windows 桌面端、新建任务、书架翻译与阶段重试。
+  - 翻译支持 `precise` 模式、translation / table / toc Agent 和修复档位；渲染支持 `typst` / `rpr_fit`、目录 / 符号表原位替换与字号 / 行距调整。`rpr_fit` 由能力探针检查，需 rendering-engine、npm 依赖和 Node ≥22.8，就绪后才可在前端选择。
+  - 已有译文可带参数原地重渲染；阅读器选区可保存服务端收藏，并在首页 / 阅读器编辑备注、删除和定位。
+  - AI 问答可独立配置模型与 Full URL，并手动压缩历史记忆；运行资产面板显示字体 / Typst 就绪状态，服务端允许下载时可补齐。
+  - 上传限制按服务端 Provider 能力响应生效，无统一 50 MB 硬限制；Paddle 本地大文件在符合条件时自动分片，页数仍由后端校验。字段和运行要求见 [前端能力说明](doc/core/frontend/README.md)。
+
 - **🤖 自定义翻译模型与全兼容端点（设置 → API 设置）**
   - 不仅支持官方 DeepSeek，还全面支持任意 **OpenAI 兼容端点**（如各类大模型 API、聚合中转网关、本地部署的 Ollama / vLLM 等）。
   - 支持基础地址（Base URL，自动补全 `/chat/completions`）与完整直连端点（Full URL）。
@@ -88,7 +95,7 @@ RetainPDF 从设计之初就致力于解决各类 PDF 的保留排版翻译问�
 - **🛡️ 桌面端优化与 Windows 兼容**
   - 修复 Windows 上传路径反斜杠安全检查。
   - **退出整树同步清理**：退出时同步清理整棵子进程树，Rust 端接入控制台信号走 Axum 优雅关机，彻底断绝 Python workers 与 AI 孤儿进程残留。
-  - **端口占用自愈**：启动时使用原生 `netstat` + `tasklist` 毫秒级识别占用进程，覆盖 41000/42000/41002 全端口，支持中文环境容错与 `/health` 接口认尸回退；NSIS 安装器在安装前主动结束残留进程，升级安装后不再报端口占用。
+  - **端口占用自愈**：主 API、multipart 与 AI 服务启动时做真实 bind 探测并动态选择可用端口，实际值写入 `runtime-ports.json`；保留 `netstat` / `tasklist` 与健康检查辅助诊断，NSIS 安装器在安装前主动结束残留进程。外部工具应读取实际端口，详见 [本地启动与配置](doc/core/api/local-dev.md)。
   - 客户端“检查更新”直通本 Fork Releases，方便及时获取最新发布包。
 
 ---
@@ -135,9 +142,9 @@ RetainPDF 从设计之初就致力于解决各类 PDF 的保留排版翻译问�
 
 ### 桌面端下载（推荐日常使用）
 
-前往 [GitHub Releases](https://github.com/Dongyurocket/retain-pdf/releases/latest) 下载最新安装包（当前版本 **v4.4.0**）：
+前往 [GitHub Releases](https://github.com/Dongyurocket/retain-pdf/releases/latest) 下载已发布的安装包；当前源码版本为 **v5.0.0**：
 
-- **Windows**：`RetainPDF-Windows-4.4.0-Setup.exe`（NSIS 安装包，Windows 10/11 x64）
+- **Windows**：`RetainPDF-Windows-5.0.0-Setup.exe`（v5.0.0 产物命名，NSIS 安装包，Windows 10/11 x64；可下载版本以 Releases 为准）
 
 本项目只发布 Windows 桌面端，不提供 macOS / Linux 安装包。
 
@@ -155,9 +162,12 @@ RetainPDF 从设计之初就致力于解决各类 PDF 的保留排版翻译问�
    - **翻译模型设置**：输入模型名称（如 `deepseek-chat` 或任意兼容模型名）、API Key 与接口地址（Base URL 或 Full URL）。可根据需要在高级参数区调节温度、并发、思考强度或自定义翻译规则。
 2. **导入术语表（可选）**：
    - 进入 **设置 → 词表**，可一键下载 CSV / TXT 模板，填充专业术语后拖入面板完成批量导入。
-3. **上传并翻译**：
+3. **按需调整翻译与排版**：
+   - 「API 设置 → 任务选项」选择翻译模式；「翻译与 Agent」配置 Agent、记忆和修复档位；「渲染与排版」设置引擎、字体与目录 / 符号表替换；「运行与存储」查看依赖与桌面运行设置。
+4. **上传并翻译**：
    - 返回首页，上传待处理的 PDF 文件，按需选择工作流模式（SCI 论文 / 图书），点击开始翻译。
    - 翻译完成后，可在图书馆中查看、翻阅或直接下载排版保留的 PDF 与 Markdown ZIP 产物包。
+   - 已有译文可从阶段重试入口调整排版并原地重渲染；阅读器选区可加入收藏 / 摘录。
 
 ---
 
@@ -203,7 +213,7 @@ cd docker/delivery
 APP_IMAGE=retainpdf-app:local WEB_IMAGE=retainpdf-web:local docker compose up -d
 ```
 
-脚本接受自定义 tag（如 `./docker/build-images.sh v4.3.12`），并透传 `http_proxy` / `https_proxy` 等构建参数；需要交叉构建时可用 `PLATFORMS=linux/arm64 ./docker/build-images.sh local`（走 buildx）。
+脚本接受自定义 tag（如 `./docker/build-images.sh v5.0.0`），并透传 `http_proxy` / `https_proxy` 等构建参数；需要交叉构建时可用 `PLATFORMS=linux/arm64 ./docker/build-images.sh local`（走 buildx）。
 
 #### 源码更新后重新构建
 
@@ -233,6 +243,9 @@ docker compose up -d --build
 - [贡献指南](CONTRIBUTING.md)
 - [文档目录](doc/README.md)
 - [主线文档](doc/core/README.md)
+- [API 总入口](doc/core/api/index.md) 与 [API Wiki](doc/api/README.md)
+- [前端设置与能力](doc/core/frontend/README.md)
+- [v5.0.0 能力补全归档与验收](doc/plans/2026-12-09-frontend-capability-completion-plan.md)
 - [参考资料](doc/reference/README.md)
 - [运维与过程记录](doc/ops/README.md)
 - [Pipeline 阶段契约](backend/scripts/runtime/pipeline/README.md)

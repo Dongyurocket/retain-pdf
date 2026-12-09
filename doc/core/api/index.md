@@ -1,6 +1,6 @@
 # RetainPDF 后端 API 总入口
 
-这份文档是前端接入、第三方调用和后端联调用的唯一入口。其它 API 文档只作为专题页或历史兼容入口。
+这份文档是前端接入、第三方调用和后端联调的总览入口。完整参数与专题说明见 [API Wiki](../../api/README.md)，工程契约见 [Rust API Spec](../../../backend/rust_api/API_SPEC.md)。
 
 ## 1. 基础约定
 
@@ -59,7 +59,39 @@
 3. `GET /api/v1/jobs/{job_id}`
 4. `GET /api/v1/jobs/{job_id}/events`
 5. 根据 `actions` / `artifacts` / `artifacts_display` 下载产物
-6. 已完成任务的阅读问答使用 `POST /api/v1/jobs/{job_id}/reader/ai/chat`
+6. 阅读器和首页问答使用 `POST /api/v1/ai/ask`，携带 `document_id` 或 `job_id` 限定文档；旧 `/jobs/{job_id}/reader/ai/chat` 仅作兼容。
+
+### 能力与运行资产
+
+`GET /api/v1/capabilities` 使用正常 `X-API-Key` 鉴权与响应包装。以下为 `data` 示例：
+
+```json
+{
+  "render_engines": {
+    "rpr_fit": { "available": true, "node_version": "22.8.0" }
+  },
+  "ocr": {
+    "scan_ocr_installed": false,
+    "providers": {
+      "mineru": { "max_bytes": 209715200, "max_pages": 600, "supports_auto_chunking": false },
+      "paddle": { "max_bytes": 104857600, "max_pages": 999, "supports_auto_chunking": true }
+    }
+  },
+  "runtime_assets": { "downloads_enabled": false, "assets": [] }
+}
+```
+
+- `rpr_fit.available=false` 时提供 `reason`；可用时提供 `node_version`。探针复用渲染运行时解析器，检查 rendering-engine、npm 依赖与 Node ≥22.8。
+- `scan_ocr_installed` 仅表示可发现 `rapidocr` 与 `onnxruntime`，不保证模型文件已下载。
+- `ocr.providers` 以当前 Provider 目录为键，限额来自生效配置；`0` 表示未配置限额，非内置 Provider 默认返回零限额且无自动分片。
+- Paddle 默认支持本地大文件自动分片，整文件字节限额可按请求条件豁免，页数限制仍生效。条件为 `book` / `translate` 本地上传、无选页、无自定义 Paddle API URL，且未选 `transport=official_cli`。前端按能力响应提示和校验，服务端作最终校验。
+- 探针只读、离线，子进程超时四秒；失败时返回不可用状态，并保留 Provider 限额与资产状态，不安装依赖或触发下载。
+
+运行资产独立接口：
+
+- `GET /api/v1/runtime-assets`：与 `capabilities.runtime_assets` 相同视图，含 `downloads_enabled` 和 `assets[]`。
+- `POST /api/v1/runtime-assets/download`：触发后台补齐，正常鉴权；只有服务端设置 `RETAIN_PDF_RUNTIME_ASSETS=download` 才允许下载。
+- 资产项含 `id`、`title`、`version`、`source`、`state`、`bytes_done`、`bytes_total`、`error`。状态为 `bundled` / `ready` / `missing` / `downloading` / `failed`。下载接口不接收客户端 URL 或文件路径。
 
 ## 3. 图书馆接口
 
@@ -182,10 +214,24 @@
     "model": "deepseek-v4-flash",
     "base_url": "https://api.deepseek.com/v1",
     "api_key": "sk-xxxx",
-    "batch_size": 1,
-    "workers": 50
+    "batch_size": 8,
+    "workers": 50,
+    "options": {
+      "engine": "classic",
+      "tables": "off",
+      "toc": "off",
+      "toc_context": "off",
+      "agent_structure": "section",
+      "read_first": true,
+      "review": true,
+      "repair_profile": "fast"
+    }
   },
   "render": {
+    "engine": "typst",
+    "toc_mode": "reflow",
+    "symbol_replace": true,
+    "rpr_font_weight": 300,
     "render_mode": "auto",
     "compile_workers": 8
   },
@@ -200,6 +246,10 @@
 - `book`：OCR -> Normalize -> Translate -> Render
 - `translate`：OCR -> Normalize -> Translate
 - `render`：基于已有任务 artifact 重跑渲染
+
+`translation.mode` 支持 `fast` / `sci` / `precise`，其中 `precise` 对可疑 OCR 块启用 LLM 分类；它与 `options.engine=classic|agent` 独立。`translation.url` 支持 Full URL，`base_url` 与 `url` 至少提供一个。完整选项见 [翻译参数](../../api/04-翻译/01-翻译参数.md)。
+
+`render.engine=typst|rpr_fit` 与 `render_mode` 分开配置，清理策略支持 `typst_fill`。`toc_mode`、`symbol_replace`、`rpr_font_weight` 缺省分别继承 worker 的 `RETAIN_TOC_MODE`、`RETAIN_SYMBOL_REPLACE`、`RETAIN_RPR_PDF_FONT_WEIGHT`，无环境覆盖时为 `reflow` / `true` / `300`；显式 `false` 保留。详见 [渲染参数](../../api/05-渲染/01-渲染参数.md) 与 [权威契约](../../../backend/rust_api/RENDER_OPTIONS_CONTRACT.md)。
 
 阶段恢复：
 
@@ -265,6 +315,8 @@
 
 返回新任务或原地任务的 `job_id`。前端拿到响应后直接按返回的 `job_id`
 进入 `GET /jobs/{job_id}` 和 `GET /jobs/{job_id}/events` 轮询。
+
+已有译文只调排版时，发送 `stage="render"`、`create_new_job=false` 和变更的 `overrides.render` 字段；与原任务参数合并校验后原地替换渲染产物。OCR / 翻译重试仍创建新任务。
 
 ## 6. 任务查询与事件
 
@@ -577,6 +629,23 @@ PDF 元数据：
 ```
 
 某一侧 PDF 尚未就绪时，该侧返回 `null`。
+
+### 服务端收藏与摘录
+
+- `POST /api/v1/favorites`：传 `document_id` 或 `job_id`，以及零基 `page_idx`、`block_id` 和 `quote_text`；无 block 匹配时保留页码与选区快照。
+- `GET /api/v1/favorites?document_id=...`：查询文档收藏；省略参数查询全部收藏。
+- `PATCH /api/v1/favorites/{favorite_id}`：仅更新 `{ "note": "..." }`，空字符串清空备注，保留 ID、引文与锚点。
+- `DELETE /api/v1/favorites/{favorite_id}`：删除收藏。
+
+只提供 `document_id` 时锚定其 active job；source-only 文档尚无任务时仍可按文档和页码收藏。首页和阅读器共同读写服务端收藏，本地批注另行保留。
+
+### AI 问答
+
+`POST /api/v1/ai/ask` 经 Rust 代理至 retainpdf-ai `/v1/ask`。请求支持 `question`、`document_id` / `job_id`、`conversation_id`、`stream`、`llm_api_key`、`llm_base_url`、`llm_url`、`llm_model`、`force_compress`。
+
+`llm_url` 是直接使用的 Full URL；显式提供 `llm_base_url` 且 Full URL 为空时，会清除该请求继承的服务端 Full URL。`force_compress=true` 在回答前尝试压缩历史记忆，仍需非空问题；流式返回可含 `compress`，`done` 回传 `conversation_id` 和 `persisted`。非流式使用 JSON 包装，流式为 SSE。
+
+前端 `fetchReaderAiChat` 及 data-port 旧出口已标记 deprecated，无生产消费者；旧 HTTP 路由仍保留兼容。详见 [Reader AI API](./reader-ai-chat.md) 和 [图书馆数据层 API](../frontend/frontend-library-api.md)。
 
 ## 9. OCR-only 接口
 

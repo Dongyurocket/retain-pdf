@@ -1,9 +1,15 @@
 # RetainPDF AI Runtime（设计文档索引）
 
-**状态：** 设计草案（C 架构 + B Session/压缩）  
-**日期：** 2026-07-21  
+**状态：** 扩展架构草案；B1 会话与 B2 压缩已实现。`v5.0.0` 已接入独立 AI 模型、Full URL 与前端手动压缩。当前 API 契约见 [Reader AI API](../api/reader-ai-chat.md)。
+**设计日期：** 2026-07-21；**实现核查：** 2026-12-10（`main` `55afe210d`）
 **代码现状：** `backend/ai_service` 为无状态薄循环（`RetrievalAgent` + `ToolRegistry`）  
 **产品入口：** 阅读器整本问答 → Rust 代理 `POST /api/v1/ai/ask` → retainpdf-ai `:41100`
+
+## 当前产品契约
+
+首页和阅读器通过 Rust `/api/v1/ai/ask` 调用，支持 `llm_api_key`、`llm_base_url`、`llm_url`、`llm_model` 的逐请求覆盖；Full URL 非空时直接使用，显式 Base URL 可清除继承 Full URL。`force_compress=true` 在回答前准备压缩记忆，仍需非空问题。流式返回可含 `compress`，`done` 携带会话与持久化结果。
+
+独立模型配置在「API 设置」，关闭时复用翻译模型；启用后不继承翻译 Key / Full URL。旧 `fetchReaderAiChat` 已废弃。设计页中的目标对象、`/v1/runs` 和后续 Skill / Orchestrator 均应按草案阅读。
 
 ---
 
@@ -26,8 +32,9 @@
 ## 与现状的关系
 
 ```
-现状（MVP）
-  POST /v1/ask → RetrievalAgent 裸循环 → 4 个 tools → answer + citations
+现状（已实现）
+  POST /v1/ask → Session/Memory → RetrievalAgent + ToolRegistry
+              → answer + citations + conversation_id + memory + persisted
 
 目标（可扩展 runtime）
   POST /v1/runs  → Orchestrator
