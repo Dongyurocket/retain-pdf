@@ -27,7 +27,7 @@ STATUS_FALLBACK_SOURCE = "fallback_source"
 
 @dataclass
 class BlockInput:
-    """一块。`cls` 用 RetainPDF 自己的块分类（见 docs/ops/planning/ocr-normalization/ 的分类草案）。"""
+    """一块。`cls` 用 RetainPDF 自己的块分类（见 doc/ops/planning/ocr-normalization/ 的分类草案）。"""
 
     id: str
     cls: str

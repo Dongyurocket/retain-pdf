@@ -5,7 +5,7 @@
 交卷后的自查不是工具：程序照旧逐块校验，有错就在同一段对话里把问题回给模型改（见 `agent.py`），不用模型记得去调。
 
 只接 Anthropic 的原生工具调用；OpenAI 协议的换算层还不认多轮工具，正式流程在那条路上不开（见方案
-docs/ops/planning/translation-agent/20261119-初译工具.md）。
+doc/ops/planning/translation-agent/20261119-初译工具.md）。
 
 `BookTools` 由调度（`DocumentRun`）建：拿着全书各页的原文、术语表（同一个对象，翻完一页登记的新术语下一页就查得到）、
 已经翻完的块的译文。条数和长度都有上限，免得一次搜索把上下文撑爆。

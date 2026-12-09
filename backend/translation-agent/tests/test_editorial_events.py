@@ -1,6 +1,6 @@
 """编辑部事件 `events.jsonl`（editorial.v1）：调度和台账同时写，前端只认这些事件画"编辑部"。
 
-格式和取值全集在 docs/ops/planning/translation-agent/20261030-编辑部可视化和事件格式.md，前端解析器
+格式和取值全集在 doc/ops/planning/translation-agent/20261030-编辑部可视化和事件格式.md，前端解析器
 `frontend/web/src/features/editorial-room/domain/events.ts` 按那份取值。这里钉住类型、字段和先后。假模型。
 """
 

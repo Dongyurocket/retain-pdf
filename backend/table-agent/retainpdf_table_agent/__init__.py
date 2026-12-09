@@ -1,7 +1,7 @@
 """表格 agent 包的核心（只用标准库）：一张表一个有上限的循环、术语记忆、整表译文。说明见 agent.py。
 
 2026-11-25 从普通翻译包的 ``services/tables``（T3）原样搬来，行为没变；模型调用由调用方传进来
-（接线包 ``retainpdf_table_agent_engine``）。同日加了定结构（G4 前半，``structure.py``）：结构不可信的表看截图用结构工具修。方案见 docs/ops/planning/table-translation/20261123-表格agent独立成包.md。
+（接线包 ``retainpdf_table_agent_engine``）。同日加了定结构（G4 前半，``structure.py``）：结构不可信的表看截图用结构工具修。方案见 doc/ops/planning/table-translation/20261123-表格agent独立成包.md。
 """
 from retainpdf_table_agent.agent import BLOCKING_ISSUES
 from retainpdf_table_agent.contract import ChatResult

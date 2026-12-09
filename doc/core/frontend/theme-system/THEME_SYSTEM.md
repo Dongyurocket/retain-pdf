@@ -108,7 +108,7 @@ setTheme("jiangnan"); // 写 storage + document.documentElement.dataset.theme
 ## 5. 文件布局
 
 ```
-docs/theme-system/
+doc/core/frontend/theme-system/
   THEME_SYSTEM.md          ← 本文
   skins/
     jiangnan.md            ← 江南色板说明（设计向）

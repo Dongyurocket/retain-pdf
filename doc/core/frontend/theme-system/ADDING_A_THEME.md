@@ -112,7 +112,7 @@ location.reload();
 
 ## 可选增强
 
-- 设计说明：`docs/theme-system/skins/<id>.md`
+- 设计说明：`doc/core/frontend/theme-system/skins/<id>.md`
 - 监听换肤：`window.addEventListener('retainpdf:theme-change', …)`
 - 深色特例：`html.theme-dark` 或 `[data-theme-group="dark"]`
 

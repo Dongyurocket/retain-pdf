@@ -1,6 +1,6 @@
 """符号表拆条目：Nomenclature / Notation / List of Symbols / Abbreviations 这类「符号 = 说明, 单位」的清单，
 有文字层时按行拆成一条条只框说明的小块（2026-11-29 用户定，
-docs/ops/planning/toc-agent/20261129-用户定：符号表原位替换和术语.md）。
+doc/ops/planning/toc-agent/20261129-用户定：符号表原位替换和术语.md）。
 
 和目录页一样走原位替换（``render/output/toc_replace``）：符号列、中间的「=」（或「—」「:」、只是空开）、
 行尾的单位（最后一个逗号后面的 m²、kg/m³、deg……）留在原图不动，只擦说明的字、在原位置原基线写译文；说明折行的照原文分行。

@@ -18,7 +18,7 @@
 | 颜色 | **单色**，用 `currentColor` / `#000` 描边即可，我们会在 CSS 里换色 |
 | 边距 | 图形四周留约 **2px** 安全边，避免贴边裁切 |
 | 命名 | 小写 kebab-case，见下方文件名 |
-| 放置 | 做好后放进本目录的 `deliverables/`（你建也行），例如：`docs/icon-design/deliverables/nav-library.svg` |
+| 放置 | 做好后放进本目录的 `deliverables/`（你建也行），例如：`doc/core/frontend/icon-design/deliverables/nav-library.svg` |
 
 ### 1.2 动态图标（可选加分）
 
@@ -187,7 +187,7 @@
 ## 8. 交付目录结构（请按此丢文件）
 
 ```
-docs/icon-design/
+doc/core/frontend/icon-design/
   ICON_BRIEF.md          ← 本说明
   deliverables/
     svg/

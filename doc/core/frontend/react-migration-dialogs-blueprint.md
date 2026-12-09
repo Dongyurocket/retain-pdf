@@ -1,7 +1,7 @@
 # Phase 3 对话框群施工蓝图(StatusDetail / Credentials / Glossaries / ReaderDialog / AppUpdate / developer / artifact-downloads)
 
-> 配合总计划 ~/.claude/plans/wondrous-baking-donut.md、docs/react-migration-recent-jobs-blueprint.md、
-> docs/react-migration-legacy-audit.md 使用。不重复 recent-jobs 蓝图范围。
+> 配合总计划 ~/.claude/plans/wondrous-baking-donut.md、doc/core/frontend/react-migration-recent-jobs-blueprint.md、
+> doc/core/frontend/react-migration-legacy-audit.md 使用。不重复 recent-jobs 蓝图范围。
 
 ## 0. 全局发现(七域共享,施工前必读)
 

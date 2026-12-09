@@ -9,9 +9,9 @@ OCR 把一页目录给成一整块、每行的框是估的，翻译后排成左�
 - 读出页码的条目后面跟一个页码小块（``structure_role = toc_page_label``，框就是页码在原图上的位置），
   定译就是页码本身（``metadata.fixed_translation``，不发模型请求），排版时擦掉原来的页码、在原处重画。
   不少书一行的标题、点线、页码是同一条绘字指令，擦标题会把页码一起擦掉（2026-11-25，
-  docs/ops/planning/toc-agent/20261125-目录页码补画.md）；点线引导不补，擦掉就没了。
+  doc/ops/planning/toc-agent/20261125-目录页码补画.md）；点线引导不补，擦掉就没了。
 
-一行怎么读（2026-11-25 按本机 13 本书修过一轮，见 docs/ops/planning/toc-agent/20261125-拆条目规则修正.md）：
+一行怎么读（2026-11-25 按本机 13 本书修过一轮，见 doc/ops/planning/toc-agent/20261125-拆条目规则修正.md）：
 
 - 页码：行尾的数字、罗马数字，以及「1-7」「5-35」「57.1」「S2」「A-3」这类；可以是单独的片段，也可以和标题、
   点线引导（``. . .``、``....``、``…``、``·``）写在同一个片段里（按字的位置切开）。
@@ -23,13 +23,13 @@ OCR 把一页目录给成一整块、每行的框是估的，翻译后排成左�
 - 新的一条从哪里开始：有章号的行、Appendix/Annexure/Chapter/Part（附录、Приложение 等）开头的行、
   比正在攒的没章号的那条起点往左缩出去的行；其余没碰到页码的行当成标题折行，接着攒。
 
-原位替换（2026-11-28 用户定，docs/ops/planning/toc-agent/20261128-用户定：目录页原位替换.md）要知道哪些字是标题：每条另记
+原位替换（2026-11-28 用户定，doc/ops/planning/toc-agent/20261128-用户定：目录页原位替换.md）要知道哪些字是标题：每条另记
 ``toc_entry_title_lines``（只框标题的字的每一行：框、基线、字号、文字）、章号的框、标签列（「Chapter 1」「Annexure I」，
 不翻、留原图）。条目的文字和框照旧（默认的重排不变）。标题自带的句号（「Summary. . . .」）不当点线。
 
-文字层读不出条目（扫描件、页码倒退、条目太少、大半条目没有页码）时什么都不改，照旧是一整块。方案见 docs/ops/planning/toc-agent/。
+文字层读不出条目（扫描件、页码倒退、条目太少、大半条目没有页码）时什么都不改，照旧是一整块。方案见 doc/ops/planning/toc-agent/。
 
-认上下文（R2，2026-11-28，docs/ops/planning/toc-agent/20261128-R2：认上下文的agent.md）：``page_draft`` 给出同一套规则的草稿
+认上下文（R2，2026-11-28，doc/ops/planning/toc-agent/20261128-R2：认上下文的agent.md）：``page_draft`` 给出同一套规则的草稿
 （每段字的角色 number / label / title / leader / page / header / other、归哪一条；规则不认的块也给候选），目录 agent 核对拿不准的页；
 ``apply_toc_context`` 按它改过的草稿重建条目块（字段和这里拆出来的一样，另加 ``toc_entry_keep_original`` 等）。拆出的条目另记
 原目录块的框 ``toc_split_parent_bbox``，重读时用。

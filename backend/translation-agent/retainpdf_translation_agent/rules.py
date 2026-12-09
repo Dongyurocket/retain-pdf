@@ -7,7 +7,7 @@
 - 译者（按节、逐页）用 `TRANSLATOR_RULES`；
 - 审校用 `REVIEW_KEEP_EXAMPLE`（意译不要改回字面）和 `REVIEW_TERM_OF_ART`。
 
-例子一律用不出自任何一本在译的书的通用说法。改规则的时候跑一遍固定评测样例（`docs/ops/planning/translation-agent/`）。
+例子一律用不出自任何一本在译的书的通用说法。改规则的时候跑一遍固定评测样例（`doc/ops/planning/translation-agent/`）。
 """
 
 from __future__ import annotations

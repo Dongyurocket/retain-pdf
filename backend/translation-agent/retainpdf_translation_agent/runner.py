@@ -9,7 +9,7 @@
 - `pages/NNNN.json`：每页的结果（`BlockResult.to_dict()`）和 agent 交卷时附带的东西（术语、例外、备注）。
 - `glossary.json`：术语表现在的样子；`glossary/vN.json`：每个版本的快照，写了就不改。
 - `ledger.jsonl`：台账，只追加。每次请求一行、术语表每次变动一行、每页做完一行、停下一行。
-- `events.jsonl`：编辑部事件（`editorial.v1`，格式见 docs/ops/planning/translation-agent/20261030-编辑部可视化和事件格式.md），
+- `events.jsonl`：编辑部事件（`editorial.v1`，格式见 doc/ops/planning/translation-agent/20261030-编辑部可视化和事件格式.md），
   只追加，给前端画"编辑部"。和台账同时写；续跑接着往后写（会再有一条 run_started）。`page` 是这次跑的第几页（1 起），通读是 0。
 
 开始前程序先扫一遍全文抓"全称 (缩写)"，所以缩写先用后定义也认得。每页翻完，把译者报上的术语交给术语表：
