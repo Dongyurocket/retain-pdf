@@ -103,4 +103,25 @@ mod tests {
         assert_eq!(overridden["useLayoutDeform"], true);
         assert_eq!(overridden["layoutSplitFormula"], true);
     }
+
+    #[test]
+    fn paddle_v4_preserves_every_explicit_option_and_numeric_threshold() {
+        let pairs = [
+            ("use_seal_recognition", "useSealRecognition", json!(true)),
+            ("restructure_pages", "restructurePages", json!(true)),
+            ("merge_tables", "mergeTables", json!(false)),
+            ("relevel_titles", "relevelTitles", json!(true)),
+            ("use_layout_deform", "useLayoutDeform", json!(true)),
+            ("layout_split_formula", "layoutSplitFormula", json!(false)),
+            ("layout_deform_conf_thresh", "layoutDeformConfThresh", json!(0.65)),
+            ("layout_deform_min_roll", "layoutDeformMinRoll", json!(1.5)),
+            ("layout_deform_min_shear", "layoutDeformMinShear", json!(2)),
+            ("layout_deform_min_keystone", "layoutDeformMinKeystone", json!(3)),
+        ];
+        let options = pairs.iter().map(|(option, _, value)| (option.to_string(), value.clone())).collect();
+        let payload = build_paddle_optional_payload("PaddleOCR-VL-1.8", 999, &options);
+        for (_, key, value) in pairs {
+            assert_eq!(payload[key], value, "{key}");
+        }
+    }
 }

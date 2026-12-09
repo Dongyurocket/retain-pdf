@@ -18,6 +18,7 @@ export async function ensureOcrCredentialValidationReady({
   credentialsStatePort = defaultCredentialsStatePort,
 }: any) {
   const definition = getOcrProviderDefinition(providerId);
+  if (!definition.tokenField) return { ok: true, status: "server_configured", definition, token: "", result: null };
   const token = credentialOcrToken(credentials, {
     providerId: definition.id,
     defaultPaddleToken,

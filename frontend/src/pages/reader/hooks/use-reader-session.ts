@@ -259,7 +259,7 @@ export function useReaderSession(): ReaderSessionState {
           return;
         }
 
-        const payload = await defaultReaderDataPort.loadReaderPayload(jobId);
+        const payload = await defaultReaderDataPort.loadReaderPayload(jobId, { includeMetadata: false });
         if (cancelled) return;
 
         const source = resolveReaderSourcePdf(payload.manifestPayload);

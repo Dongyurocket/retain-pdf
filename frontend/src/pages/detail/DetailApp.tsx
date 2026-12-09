@@ -23,6 +23,7 @@ import {
   StageHistoryTriggerCard,
 } from "./components/EventsTimeline.jsx";
 import { DownloadToastHost } from "../../shared/react/DownloadToastHost.jsx";
+import { DetailStageRetry, DetailTranslationDebug } from "./components/JobTools.jsx";
 import {
   normalizeJobPayload,
   getJobIdFromQuery,
@@ -41,6 +42,8 @@ import {
   failDownloadToast,
   showDownloadPreparing,
   updateDownloadProgress,
+  RenderDiagnosticsPanel,
+  ArtifactExportPanel,
 } from "./external.js";
 
 const JOB_EVENTS_PAGE_SIZE = 200;
@@ -63,6 +66,8 @@ export function DetailApp({
   const [texts, setTexts] = useState({});
   const [links, setLinks] = useState({});
   const [job, setJob] = useState(null);
+  const [diagnostics, setDiagnostics] = useState(null);
+  const [manifest, setManifest] = useState(null);
   const [stageHistoryOpen, setStageHistoryOpen] = useState(false);
   const [eventsOpen, setEventsOpen] = useState(false);
   const [eventsPayload, setEventsPayload] = useState(null);
@@ -128,6 +133,8 @@ export function DetailApp({
         state,
       });
       setJob(nextJob);
+      setDiagnostics(diagnosticsPayload);
+      setManifest(manifestPayload);
 
       await loadAndRenderMarkdownFlow({
         fetchProtected: dataPort.fetchProtected,
@@ -323,6 +330,12 @@ export function DetailApp({
           <ErrorNoticeCard t={t} />
           <ErrorDiagnostics />
           <ArtifactsSection />
+          <RenderDiagnosticsPanel diagnostics={diagnostics} />
+          {job?.job_id ? <>
+            <ArtifactExportPanel jobId={job.job_id} manifest={manifest} apiPrefix={dataPort.apiPrefix} />
+            <DetailStageRetry jobId={job.job_id} apiPrefix={dataPort.apiPrefix} />
+            <DetailTranslationDebug jobId={job.job_id} apiPrefix={dataPort.apiPrefix} />
+          </> : null}
           <MarkdownCard t={t} />
           <StageHistoryTriggerCard onOpen={() => setStageHistoryOpen(true)} />
           <EventsTriggerCard buttonText={openEventsText} onOpen={handleOpenEvents} />

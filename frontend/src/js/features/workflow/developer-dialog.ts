@@ -4,6 +4,7 @@ export function buildDeveloperConfigFromDialog({
   normalizeWorkflow,
 }: any) {
   return {
+    ...currentConfig,
     workflow: normalizeWorkflow(values.workflow),
     renderSourceJobId: values.renderSourceJobId,
     mathMode: currentConfig.mathMode,
@@ -15,6 +16,7 @@ export function buildDeveloperConfigFromDialog({
     classifyBatchSize: values.classifyBatchSize,
     compileWorkers: values.compileWorkers,
     timeoutSeconds: values.timeoutSeconds,
+    translationTimeoutSeconds: values.timeoutSeconds,
     translateTitles: currentConfig.translateTitles,
   };
 }

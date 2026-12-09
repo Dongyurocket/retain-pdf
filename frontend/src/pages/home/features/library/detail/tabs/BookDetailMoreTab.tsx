@@ -1,21 +1,18 @@
-// Tab「其他操作」——阅读状态 / 合集 / 占位 / 删除。
-// 后续导出、重命名等接在本组件内，不必动其他 tab。
+// Tab「其他操作」——阅读状态 / 合集 / 导出与产物 / 删除。
 
 import { ReadingStatusPanel } from "../panels/ReadingStatusPanel.jsx";
 import { CollectionsPanel } from "../panels/CollectionsPanel.jsx";
 import { DeleteFooterPanel } from "../panels/DeleteFooterPanel.jsx";
+import { ArtifactExportPanel } from "../../../../../../shared/react/ArtifactExportPanel.jsx";
 
-/** 占位：后续接导出 / 分享等。 */
-export function BookDetailMorePlaceholder() {
+/** 保留原有组件名和 DOM ID，接入共享导出面板。 */
+export function BookDetailMorePlaceholder({ jobId = "" } = {}) {
   return (
     <div
       id="book-detail-more-placeholder"
       className="rounded-lg border border-dashed border-border/70 bg-muted/20 px-4 py-6 text-center"
     >
-      <p className="text-sm font-medium text-foreground">其他操作</p>
-      <p className="mt-1 text-xs text-muted-foreground">
-        更多能力即将接入，这里先占位。
-      </p>
+      <ArtifactExportPanel jobId={jobId} />
     </div>
   );
 }
@@ -42,6 +39,7 @@ export function BookDetailMoreTab({
   error,
   confirmingDelete,
   onDelete,
+  jobId = "",
 }) {
   return (
     <div
@@ -58,7 +56,7 @@ export function BookDetailMoreTab({
         collectionsBusy={collectionsBusy}
         onToggle={onToggleCollection}
       />
-      <BookDetailMorePlaceholder />
+      <BookDetailMorePlaceholder jobId={jobId} />
       <DeleteFooterPanel
         error={error}
         confirmingDelete={confirmingDelete}

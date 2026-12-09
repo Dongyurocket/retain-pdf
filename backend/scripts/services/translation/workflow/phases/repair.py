@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+from contextlib import contextmanager
+from contextvars import ContextVar
 import time
 from pathlib import Path
 
@@ -22,6 +24,20 @@ from services.translation.services.finalization import recover_blocking_untransl
 from services.translation.services.postprocess import GarbledReconstructionRuntime
 from services.translation.services.postprocess import reconstruct_garbled_page_payloads
 from services.translation.workflow.pages import save_pages
+
+
+_REPAIR_PROFILE: ContextVar[str | None] = ContextVar("repair_profile", default=None)
+
+
+@contextmanager
+def repair_profile_scope(value: str | None):
+    if value is not None and value not in {"fast", "quality"}:
+        raise ValueError("translation.options.repair_profile must be fast or quality")
+    token = _REPAIR_PROFILE.set(value)
+    try:
+        yield
+    finally:
+        _REPAIR_PROFILE.reset(token)
 
 
 REPAIR_PROFILE_ENV = "RETAIN_TRANSLATION_REPAIR_PROFILE"
@@ -386,7 +402,9 @@ def _fast_agent_repair_limit(
 
 
 def _repair_profile() -> str:
-    value = str(os.environ.get(REPAIR_PROFILE_ENV, "") or "").strip().lower()
+    value = _REPAIR_PROFILE.get()
+    if value is None:
+        value = str(os.environ.get(REPAIR_PROFILE_ENV, "") or "").strip().lower()
     if value in {"quality", "strict", "full"}:
         return QUALITY_REPAIR_PROFILE
     return FAST_REPAIR_PROFILE

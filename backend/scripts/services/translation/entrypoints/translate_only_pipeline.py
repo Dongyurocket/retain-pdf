@@ -12,6 +12,7 @@ from foundation.shared.job_dirs import job_dirs_from_explicit_args
 from foundation.shared.stage_specs import build_stage_invocation_metadata
 from foundation.shared.stage_specs import resolve_credential_ref
 from foundation.shared.stage_specs import TranslateStageSpec
+from foundation.config.render_options import apply_worker_render_options
 from foundation.shared.tee_output import enable_job_log_capture
 from services.document_schema import build_normalization_summary
 from services.document_schema import build_validation_report_from_path
@@ -45,23 +46,7 @@ from runtime.pipeline.render_preprocess import run_post_translation_render_prewa
 from runtime.pipeline.translation_stage import translate_book_pipeline
 
 
-EXTRA_BODY_EXCLUDED_OPTION_KEYS = frozenset({
-    "tables",
-    "toc",
-    "toc_context",
-    "engine",
-    "agent_structure",
-    "read_first",
-    "review",
-    "split_review",
-    "bypass_cache",
-})
-
-
-def translation_options_extra_body(options: object) -> dict | None:
-    if not isinstance(options, dict):
-        return None
-    return {key: value for key, value in options.items() if key not in EXTRA_BODY_EXCLUDED_OPTION_KEYS}
+from services.translation.llm.shared.stage_options import translation_options_extra_body
 
 
 def parse_args() -> argparse.Namespace:
@@ -130,6 +115,7 @@ def parse_glossary_json_json(entries: list[dict]) -> str:
 def main() -> None:
     args = parse_args()
     spec = TranslateStageSpec.load(Path(args.spec))
+    apply_worker_render_options(spec.params)
     stage_spec_schema_version = spec.schema_version
     args = _args_from_spec(spec)
     job_dirs = job_dirs_from_explicit_args(args)

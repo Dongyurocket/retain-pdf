@@ -1,3 +1,4 @@
+import { activeDerivedJobId } from "../../api/http.js";
 import { withTimeout } from "../../utils/async-timeout.js";
 import { buildErrorDiagnostic } from "../../utils/error-diagnostics.js";
 import {
@@ -423,7 +424,7 @@ export async function runSubmitFlow({
     });
     return { status: "blocked", readiness };
   }
-  if (!validateBeforeSubmit?.()) {
+  if (!(await validateBeforeSubmit?.())) {
     return { status: "invalid_page_ranges" };
   }
   if (!(await ensureDeepSeekBudgetReady({
@@ -464,6 +465,12 @@ export async function runSubmitFlow({
     });
     return { status: "submitted", payload, mock: false };
   } catch (err) {
+    const activeJobId = activeDerivedJobId(err);
+    if (activeJobId && (err as { status?: number }).status === 409) {
+      const payload = { job_id: activeJobId };
+      publishSubmitSuccess({ payload, state, renderJob, syncCurrentJobSnapshot, startJobPolling, libraryEventPort, documentRef, windowRef, now });
+      return { status: "submitted", payload, mock: false };
+    }
     if (isMissingUploadError?.(err)) {
       handleMissingUploadError?.();
       return { status: "missing_upload", error: err };

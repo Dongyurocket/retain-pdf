@@ -38,6 +38,7 @@ export function loadBrowserStoredConfig() {
   }
   const fromSnap = normalizeBrowserStoredConfig(snapshot.browserConfig);
   return normalizeBrowserStoredConfig({
+    aiAskConfig: fromSnap.aiAskConfig ?? fromStorage.aiAskConfig,
     ocrProvider: fromSnap.ocrProvider || fromStorage.ocrProvider,
     paddleToken: preferNonEmpty(fromSnap.paddleToken, fromStorage.paddleToken),
     mineruToken: preferNonEmpty(fromSnap.mineruToken, fromStorage.mineruToken),
@@ -46,6 +47,11 @@ export function loadBrowserStoredConfig() {
       mineru: { ...fromStorage.ocrOptions?.mineru, ...fromSnap.ocrOptions?.mineru },
     },
     modelApiKey: preferNonEmpty(fromSnap.modelApiKey, fromStorage.modelApiKey),
+    model: preferNonEmpty(fromSnap.model, fromStorage.model),
+    baseUrl: preferNonEmpty(fromSnap.baseUrl, fromStorage.baseUrl),
+    url: preferNonEmpty(fromSnap.url, fromStorage.url),
+    translationOptions: { ...fromStorage.translationOptions, ...fromSnap.translationOptions },
+    renderConfig: { ...(fromStorage.renderConfig as object), ...(fromSnap.renderConfig as object) },
   });
 }
 

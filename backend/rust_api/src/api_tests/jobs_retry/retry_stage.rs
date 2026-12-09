@@ -40,7 +40,12 @@ async fn retry_stage_route_creates_translation_recovery_job_with_overrides() {
                                 "workers": 50
                             },
                             "render": {
-                                "compile_workers": 8
+                                "compile_workers": 8,
+                                "toc_mode": "replace",
+                                "symbol_replace": false,
+                                "rpr_font_weight": 400,
+                                "body_font_size_factor": 0.9,
+                                "body_leading_factor": 1.2
                             }
                         }
                     })
@@ -72,6 +77,11 @@ async fn retry_stage_route_creates_translation_recovery_job_with_overrides() {
     );
     assert_eq!(retry_job.request_payload.translation.workers, 50);
     assert_eq!(retry_job.request_payload.render.compile_workers, 8);
+    assert_eq!(retry_job.request_payload.render.toc_mode.as_deref(), Some("replace"));
+    assert_eq!(retry_job.request_payload.render.symbol_replace, Some(false));
+    assert_eq!(retry_job.request_payload.render.rpr_font_weight, Some(400));
+    assert_eq!(retry_job.request_payload.render.body_font_size_factor, 0.9);
+    assert_eq!(retry_job.request_payload.render.body_leading_factor, 1.2);
 }
 
 #[tokio::test]
@@ -202,7 +212,12 @@ async fn retry_stage_route_applies_overrides_for_in_place_render() {
                         "overrides": {
                             "render": {
                                 "render_mode": "typst",
-                                "compile_workers": 8
+                                "compile_workers": 8,
+                                "toc_mode": "replace",
+                                "symbol_replace": false,
+                                "rpr_font_weight": 400,
+                                "body_font_size_factor": 0.9,
+                                "body_leading_factor": 1.2
                             },
                             "runtime": {
                                 "timeout_seconds": 120
@@ -228,9 +243,50 @@ async fn retry_stage_route_applies_overrides_for_in_place_render() {
         .expect("retry job");
     assert_eq!(retry_job.request_payload.render.render_mode, "typst");
     assert_eq!(retry_job.request_payload.render.compile_workers, 8);
+    assert_eq!(retry_job.request_payload.render.toc_mode.as_deref(), Some("replace"));
+    assert_eq!(retry_job.request_payload.render.symbol_replace, Some(false));
+    assert_eq!(retry_job.request_payload.render.rpr_font_weight, Some(400));
+    assert_eq!(retry_job.request_payload.render.body_font_size_factor, 0.9);
+    assert_eq!(retry_job.request_payload.render.body_leading_factor, 1.2);
     assert_eq!(retry_job.request_payload.runtime.timeout_seconds, 120);
     assert_eq!(
         retry_job.request_payload.runtime.job_id,
         "job-retry-stage-render-in-place-overrides"
     );
+}
+
+#[tokio::test]
+async fn in_place_render_rejects_unsafe_overrides_and_restores_previous_pdf() {
+    for (index, overrides) in [
+        json!({"render": {"translated_pdf_name": "../escape.pdf"}}),
+        json!({"render": {"source_cleanup_strategy": "unknown"}}),
+        json!({"ocr": {"options": {"command": "forbidden"}}}),
+        json!({"runtime": {"timeout_seconds": 0}}),
+        json!({"render": {"toc_mode": "invalid"}}),
+        json!({"render": {"rpr_font_weight": 350}}),
+    ].into_iter().enumerate() {
+        let state = test_state(&format!("phase0-inplace-invalid-{index}"));
+        let output = "jobs/source/rendered/old.pdf";
+        let source_job = source_job_with_artifacts("phase0-render", JobArtifacts {
+            source_pdf: Some("jobs/source/source/input.pdf".into()),
+            normalized_document_json: Some("jobs/source/ocr/document.v1.json".into()),
+            translations_dir: Some("jobs/source/translated".into()),
+            output_pdf: Some(output.into()), ..Default::default()
+        });
+        let mut source_job = source_job;
+        source_job.status = JobStatusKind::Succeeded;
+        seed_ocr_checkpoint_files(&state, &source_job);
+        let path = state.config.data_root.join(output);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"original pdf").unwrap();
+        state.db.save_job(&source_job).unwrap();
+        let response = build_app(state.clone()).oneshot(Request::builder()
+            .method("POST").uri("/api/v1/jobs/phase0-render/retry-stage")
+            .header("X-API-Key", "test-key").header("Content-Type", "application/json")
+            .body(Body::from(json!({"stage": "render", "create_new_job": false, "overrides": overrides}).to_string())).unwrap()
+        ).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "overrides={overrides}");
+        assert_eq!(std::fs::read(path).unwrap(), b"original pdf");
+        assert_eq!(state.db.get_job("phase0-render").unwrap().status, JobStatusKind::Succeeded);
+    }
 }

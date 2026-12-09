@@ -308,7 +308,7 @@ export function mountJobRuntimeFeature({
     }
   }
 
-  async function retryStage(stage, options: { jobId?: string; forceFullReprocess?: boolean } = {}) {
+  async function retryStage(stage, options: { jobId?: string; forceFullReprocess?: boolean; createNewJob?: boolean; overrides?: Record<string, unknown> } = {}) {
     const normalizedStage = `${stage || ""}`.trim();
     // 优先事件带的 jobId → 当前轮询 → 上次 snapshot（详情卡上点重试时可能尚未 currentJobId）
     const jobId = `${
@@ -353,6 +353,8 @@ export function mountJobRuntimeFeature({
       const result = await retryJobStage(jobId, apiPrefix, normalizedStage, {
         ...bookMeta,
         force_full_reprocess: options.forceFullReprocess === true,
+        ...(typeof options.createNewJob === "boolean" ? { create_new_job: options.createNewJob } : {}),
+        ...(options.overrides ? { overrides: options.overrides } : {}),
       });
       const nextJobId = `${result?.job_id || jobId}`.trim();
       if (nextJobId) {

@@ -10,6 +10,7 @@ from services.translation.services.terms import GlossaryEntry
 from services.translation.workflow.execution_plan import build_translation_execution_plan
 from services.translation.workflow.execution_runner import run_translation_execution_plan
 from services.translation.workflow.execution_plan import TranslationExecutionPlan
+from services.translation.workflow.phases.repair import repair_profile_scope
 
 
 @dataclass(frozen=True)
@@ -45,5 +46,6 @@ class TranslationExecutionRequest:
 
 
 def execute_translation_request(request: TranslationExecutionRequest) -> dict:
-    plan = build_translation_execution_plan(request)
-    return run_translation_execution_plan(request, plan)
+    with repair_profile_scope((request.options or {}).get("repair_profile")):
+        plan = build_translation_execution_plan(request)
+        return run_translation_execution_plan(request, plan)

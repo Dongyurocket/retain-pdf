@@ -155,11 +155,21 @@ def apply_upload_url(
     file_name: str,
     model_version: str,
     data_id: str,
+    is_ocr: bool = False,
+    enable_formula: bool = True,
+    enable_table: bool = True,
+    language: str = "ch",
+    extra_formats: list[str] | None = None,
+    page_ranges: str = "",
 ) -> tuple[str, str]:
     payload: dict[str, Any] = {
         "files": [{"name": file_name, "data_id": data_id} if data_id else {"name": file_name}],
         "model_version": model_version,
     }
+    payload.update(enable_formula=enable_formula, enable_table=enable_table, language=language, extra_formats=list(extra_formats or []))
+    payload["files"][0]["is_ocr"] = is_ocr
+    if page_ranges.strip():
+        payload["files"][0]["page_ranges"] = page_ranges.strip()
     data = post_json(f"{MINERU_BASE_URL}/api/v4/file-urls/batch", build_headers(token), payload)
     batch_id = data["data"]["batch_id"]
     file_urls = data["data"]["file_urls"]
@@ -291,6 +301,8 @@ def main() -> None:
         batch_id, upload_url = apply_upload_url(
             token=token,
             file_name=file_path.name,
+            is_ocr=args.is_ocr, enable_formula=enable_formula, enable_table=enable_table,
+            language=args.language, extra_formats=extra_formats, page_ranges=args.page_ranges,
             model_version=args.model_version,
             data_id=args.data_id,
         )

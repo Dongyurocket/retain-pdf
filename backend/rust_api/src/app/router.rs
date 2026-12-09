@@ -9,6 +9,7 @@ use crate::app::idempotency;
 use crate::app::AppState;
 use crate::auth;
 use crate::routes::ai_proxy;
+use crate::routes::capabilities;
 use crate::routes::collections;
 use crate::routes::glossaries;
 use crate::routes::health;
@@ -22,6 +23,7 @@ use crate::routes::uploads;
 
 pub fn build_app(state: AppState) -> Router {
     let api_routes = Router::new()
+        .route("/api/v1/capabilities", get(capabilities::get_capabilities))
         .route(
             "/api/v1/ocr/jobs",
             post(jobs::create_ocr_job)

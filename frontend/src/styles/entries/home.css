@@ -42,12 +42,13 @@
 @import "../components.utilities.css";
 @import "../dialog-shell.css";
 @import "../core/download-toast.css";
+@import "../core/favorite-actions.css";
 
 /* —— home-only（主页领域；勿再塞 reader/detail）—— */
 @import "../pages/home/components.utilities.css";
 @import "../pages/home/translation-workflow.utilities.css";
 @import "../pages/home/collections.utilities.css";
-@import "../pages/home/status-detail-translation.utilities.css";
+@import "../core/translation-debug.utilities.css";
 @import "../pages/home/status-detail.utilities.css";
 @import "../pages/home/app-update.css";
 @import "../pages/home/ai-assistant.css";

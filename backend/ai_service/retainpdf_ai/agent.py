@@ -176,7 +176,7 @@ def build_deepseek_chat_fn(
     on_delta: Callable[[str], None] | None = None,
 ) -> ChatFn:
     http = client or httpx.Client(timeout=settings.llm_timeout_s)
-    url = f"{settings.llm_base_url}/chat/completions"
+    url = settings.llm_url or f"{settings.llm_base_url}/chat/completions"
     # 空 key 会变成非法 HTTP 头 `Bearer `（httpx LocalProtocolError）
     api_key = f"{settings.llm_api_key or ''}".strip()
     if not api_key:

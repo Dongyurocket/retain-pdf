@@ -13,6 +13,8 @@ import type {
   StatusCardStageRetryAction,
 } from "./status-card-store.js";
 import { APP_EVENTS } from "../../composition/external.js";
+import { StageRetryTools } from "./StageRetryTools.jsx";
+import { ArtifactExportPanel } from "../../../../shared/react/ArtifactExportPanel.jsx";
 
 function resolvePercent(
   renderOptions: ProgressRenderModelInput | null | undefined,
@@ -47,6 +49,7 @@ function dispatchRetryStage(stage: string, jobId = "", forceFullReprocess = fals
           stage,
           jobId: `${jobId || ""}`.trim() || undefined,
           forceFullReprocess,
+          ...(stage === "render" ? { createNewJob: false } : {}),
         },
       }),
     );
@@ -313,6 +316,7 @@ export function StatusCardEmbedded({
                 ) : (
                   <div id={ids.stageRetry} className="hidden" aria-hidden="true" />
                 )}
+                {retry ? <StageRetryTools stage={retry.dispatchStage} jobId={jobId} /> : null}
                 {forceRetry ? (
                   <button
                     type="button"
@@ -369,6 +373,7 @@ export function StatusCardEmbedded({
           >
             {showError ? display.errorState.errorText : "\u00a0"}
           </div>
+          {showResultActions && hasJob && succeeded ? <ArtifactExportPanel jobId={jobId} /> : null}
         </div>
       </div>
     </StatusCardIdsContext.Provider>

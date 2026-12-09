@@ -9,6 +9,7 @@ from types import SimpleNamespace
 sys.path.append(str(Path(__file__).resolve().parents[2]))
 
 from foundation.config import layout
+from foundation.config.render_options import apply_worker_render_options
 from foundation.shared.job_dirs import job_dirs_from_explicit_args
 from foundation.shared.stage_specs import build_stage_invocation_metadata
 from foundation.shared.stage_specs import RenderStageSpec
@@ -81,6 +82,7 @@ def _args_from_spec(spec: RenderStageSpec, render_engine_override: str | None = 
 def main() -> None:
     args = parse_args()
     spec = RenderStageSpec.load(Path(args.spec))
+    apply_worker_render_options(spec.params)
     stage_spec_schema_version = spec.schema_version
     args = _args_from_spec(spec, args.render_engine)
     layout.apply_layout_tuning(

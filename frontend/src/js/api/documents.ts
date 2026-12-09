@@ -12,7 +12,9 @@ import {
   type MockDocumentWithMedia,
 } from "../mock/documents.js";
 import type { JobSubmissionView } from "../../pages/home/features/library/types.js";
-import { buildApiEndpoint } from "./http.js";
+import { clearIdempotencyKey } from "./idempotency.js";
+import { ensureRenderEngineAvailable } from "./capabilities.js";
+import { submitJson, activeDerivedJobId, buildApiEndpoint } from "./http.js";
 
 /** Document record returned by documents API (media URLs included). */
 export type DocumentRecord = MockDocumentWithMedia;
@@ -175,20 +177,16 @@ export async function translateDocument(
   if (isMockMode()) {
     return translateMockDocument(normalized);
   }
-  const resp = await fetch(
-    buildApiEndpoint(apiPrefix, `documents/${encodeURIComponent(normalized)}/translate`),
-    {
-      method: "POST",
-      headers: {
-        ...buildApiHeaders(),
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(payload),
-    },
-  );
-  if (!resp.ok) {
-    const envelope = await resp.json().catch(() => null);
-    throw new Error(`${envelope?.message || "发起翻译失败，请稍后重试。"}(${resp.status})`);
+  const url = buildApiEndpoint(apiPrefix, `documents/${encodeURIComponent(normalized)}/translate`);
+  await ensureRenderEngineAvailable(payload.render);
+  try {
+    return await submitJson(url, payload, { idempotencyScope: `document-translate:${url}` }) as JobSubmissionView;
+  } catch (error) {
+    const jobId = activeDerivedJobId(error);
+    if (jobId && (error as { status?: number }).status === 409) {
+      clearIdempotencyKey(`document-translate:${url}`);
+      return { job_id: jobId, status: "running" } as JobSubmissionView;
+    }
+    throw error;
   }
-  return unwrapEnvelope<JobSubmissionView>(await resp.json());
 }

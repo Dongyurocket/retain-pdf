@@ -184,6 +184,69 @@ Notes:
 - `POST /api/v1/runtime-assets/download` retries missing or failed assets in the background.
 - Downloads require `RETAIN_PDF_RUNTIME_ASSETS=download`; without that exact opt-in, startup, the trigger route, and render-stage waits perform no network requests.
 - Verified files are cached under `<data_root>/runtime-assets/`; the Python pipeline reads `current.json` from that directory.
+- Asset entries include `id`, `title`, `version`, `source`, `state`,
+  `bytes_done`, `bytes_total`, and `error`. States are `bundled`, `ready`,
+  `missing`, `downloading`, and `failed`. Both routes require normal API authentication.
+- The download trigger accepts no client download URL or filesystem path. Clients
+  should poll status while downloading and briefly after triggering a download.
+
+## Persistent reading excerpts
+
+`POST /api/v1/favorites` accepts a `document_id` or an owning `job_id`,
+with `page_idx` (zero based), `block_id`, and a `quote_text` snapshot. For
+source-only library documents without an active job, the stored job anchor is
+empty; the document and page remain usable for reader navigation.
+`PATCH /api/v1/favorites/:id` updates `{ "note": "..." }` in place, including
+an empty string to clear the note. `DELETE` removes the favorite. Editing
+a note preserves its identifier, quote, and reading anchor.
+
+## Runtime capabilities
+
+`GET /api/v1/capabilities` uses the normal API envelope and authentication.
+This read-only, offline probe has a four-second worker timeout and never installs
+dependencies, loads OCR models, or starts asset downloads.
+
+```json
+{
+  "render_engines": {
+    "rpr_fit": { "available": false, "reason": "missing rendering-engine or Node >=22.8" }
+  },
+  "ocr": {
+    "scan_ocr_installed": false,
+    "providers": {
+      "paddle": { "max_bytes": 104857600, "max_pages": 999, "supports_auto_chunking": true }
+    }
+  },
+  "runtime_assets": { "downloads_enabled": false, "assets": [] }
+}
+```
+
+`rpr_fit` uses the same runtime resolver as rendering: engine entry and npm
+dependencies must exist, and Node must be at least 22.8. A ready engine reports
+`node_version`; an unavailable engine reports `reason`. On desktop, a supported
+Node on PATH can be used when bundled Electron's Node is too old.
+Provider limits reflect the server's effective configuration; zero means no
+configured limit. Auto-chunking capability remains subject to provider/request
+conditions. Runtime assets use the same view as `/runtime-assets`.
+
+## Optional per-job rendering and translation controls
+
+The following fields are accepted for job creation, document translation and
+`retry-stage.overrides`. Invalid enum values return 400.
+
+| Field | Values | Fallback when omitted |
+| --- | --- | --- |
+| `render.toc_mode` | `reflow`, `replace` | `RETAIN_TOC_MODE` |
+| `render.symbol_replace` | boolean (including explicit `false`) | `RETAIN_SYMBOL_REPLACE` |
+| `render.rpr_font_weight` | `300`, `400` | `RETAIN_RPR_PDF_FONT_WEIGHT` |
+| `translation.options.repair_profile` | `fast`, `quality` | `RETAIN_TRANSLATION_REPAIR_PROFILE` |
+
+Rendering overrides are applied once at the isolated worker boundary, before
+source preparation or rendering starts. Translation repair profiles are scoped
+to each workflow invocation. Other jobs and old requests retain their defaults.
+For in-place rendering, send `stage: "render"`, `create_new_job: false` and only
+the modified `overrides.render` keys. The server validates the merged options,
+preserves the previous PDF, and rejects invalid parameters without losing it.
 
 ## Config Precedence
 

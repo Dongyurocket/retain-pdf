@@ -74,6 +74,17 @@ def _int_field(parent: dict[str, Any], key: str, default: int) -> int:
     return int(value)
 
 
+def optional_render_fields(payload: dict[str, Any]) -> dict[str, Any]:
+    result = {key: payload.get(key) for key in ("toc_mode", "symbol_replace", "rpr_font_weight")}
+    if result["toc_mode"] is not None and result["toc_mode"] not in {"reflow", "replace"}:
+        raise ValueError("render.toc_mode must be reflow or replace")
+    if result["symbol_replace"] is not None and not isinstance(result["symbol_replace"], bool):
+        raise ValueError("render.symbol_replace must be a boolean")
+    if result["rpr_font_weight"] is not None and (type(result["rpr_font_weight"]) is not int or result["rpr_font_weight"] not in {300, 400}):
+        raise ValueError("render.rpr_font_weight must be 300 or 400")
+    return result
+
+
 @dataclass(frozen=True)
 class StageJobRef:
     job_id: str
@@ -220,6 +231,9 @@ class TranslateStageParams:
     render_prewarm_mode: str
     render_prewarm_pdf_compress_dpi: int
     render_prewarm_source_cleanup_strategy: str
+    toc_mode: str | None = None
+    symbol_replace: bool | None = None
+    rpr_font_weight: int | None = None
     url: str = ""
     temperature: float | None = None
     top_p: float | None = None
@@ -300,6 +314,7 @@ class TranslateStageSpec:
             render_prewarm_source_cleanup_strategy=str(
                 params_payload.get("render_prewarm_source_cleanup_strategy", "pikepdf_text_strip") or "pikepdf_text_strip"
             ).strip().lower(),
+            **optional_render_fields(params_payload),
             url=str(params_payload.get("url", "") or ""),
             temperature=_optional_float(params_payload.get("temperature")),
             top_p=_optional_float(params_payload.get("top_p")),
@@ -349,6 +364,9 @@ class RenderStageParams:
     model: str
     base_url: str
     credential_ref: str
+    toc_mode: str | None = None
+    symbol_replace: bool | None = None
+    rpr_font_weight: int | None = None
 
 
 @dataclass(frozen=True)
@@ -408,6 +426,7 @@ class RenderStageSpec:
             inner_bbox_dense_shrink_y=float(params_payload.get("inner_bbox_dense_shrink_y", 0.0) or 0.0),
             font_unify_mode=str(params_payload.get("font_unify_mode", "role_min") or "role_min").strip().lower(),
             source_cleanup_strategy=str(params_payload.get("source_cleanup_strategy", "pikepdf_text_strip") or "pikepdf_text_strip").strip().lower(),
+            **optional_render_fields(params_payload),
             model=str(params_payload.get("model", "") or ""),
             base_url=str(params_payload.get("base_url", "") or ""),
             credential_ref=str(params_payload.get("credential_ref", "") or ""),
@@ -501,6 +520,9 @@ class ProviderStageRenderParams:
     inner_bbox_dense_shrink_y: float
     font_unify_mode: str
     source_cleanup_strategy: str
+    toc_mode: str | None = None
+    symbol_replace: bool | None = None
+    rpr_font_weight: int | None = None
 
 
 @dataclass(frozen=True)
@@ -611,6 +633,7 @@ class ProviderStageSpec:
             inner_bbox_dense_shrink_y=float(render_payload.get("inner_bbox_dense_shrink_y", 0.0) or 0.0),
             font_unify_mode=str(render_payload.get("font_unify_mode", "role_min") or "role_min").strip().lower(),
             source_cleanup_strategy=str(render_payload.get("source_cleanup_strategy", "pikepdf_text_strip") or "pikepdf_text_strip").strip().lower(),
+            **optional_render_fields(render_payload),
         )
         return cls(
             schema_version=schema_version,
@@ -683,6 +706,9 @@ class BookStageRenderParams:
     inner_bbox_dense_shrink_y: float
     font_unify_mode: str
     source_cleanup_strategy: str
+    toc_mode: str | None = None
+    symbol_replace: bool | None = None
+    rpr_font_weight: int | None = None
 
 
 @dataclass(frozen=True)
@@ -774,6 +800,7 @@ class BookStageSpec:
             inner_bbox_dense_shrink_y=float(render_payload.get("inner_bbox_dense_shrink_y", 0.0) or 0.0),
             font_unify_mode=str(render_payload.get("font_unify_mode", "role_min") or "role_min").strip().lower(),
             source_cleanup_strategy=str(render_payload.get("source_cleanup_strategy", "pikepdf_text_strip") or "pikepdf_text_strip").strip().lower(),
+            **optional_render_fields(render_payload),
         )
         return cls(
             schema_version=schema_version,

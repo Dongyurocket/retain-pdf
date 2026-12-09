@@ -2,6 +2,9 @@
 
 import {
   API_PREFIX,
+  isMockMode,
+  ensureDeepSeekBudgetReady,
+  ensureOcrCredentialsForSubmit,
   APP_EVENTS,
   createStore,
   createRecentJobsStatePort,
@@ -150,6 +153,20 @@ export function createLibraryDomain({ features, documentRef, statusArea }: Creat
     },
     deleteJob: async (jobId: string) => {
       await recentJobActions.deleteJob(jobId);
+    },
+    beforeTranslate: async (payload, pageCount) => {
+      if (isMockMode()) return;
+      const credentials = features.browserCredentialsFeature;
+      if (!credentials.hasBrowserCredentials()) throw new Error("请先在设置中配置 OCR / 翻译凭据。");
+      let message = "";
+      const setText = (_id: string, value: unknown) => { message = String(value || ""); };
+      const ready = await ensureDeepSeekBudgetReady({
+        workflow: "book", workflowNeedsUpload: () => true,
+        currentBudgetState: () => features.workflowFeature.currentBudgetState("book", { pageRanges: String(payload.ocr?.page_ranges || ""), pageCount }),
+        refreshDeepSeekBalance: credentials.refreshDeepSeekBalance, setText,
+      });
+      if (!ready) throw new Error(message || "余额预检未通过");
+      if (!await ensureOcrCredentialsForSubmit({ workflow: "book", workflowNeedsCredentials: () => true, ensureOcrCredentialsReady: credentials.ensureOcrCredentialsReady, setText })) throw new Error(message || "OCR 凭据预检未通过");
     },
     buildTranslateConfig: (pageRanges?: string) => features.workflowFeature.buildTranslateJobConfig(pageRanges),
     startPolling: (jobId: string, options?: { silent?: boolean }) => {

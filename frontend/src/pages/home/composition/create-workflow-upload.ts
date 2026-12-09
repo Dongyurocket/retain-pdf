@@ -23,6 +23,8 @@ import {
   defaultWorkflowConfigPort,
   countPdfPages,
   collectUploadFormData,
+  fetchCapabilities,
+  resolveOcrUploadLimits,
 } from "./external.js";
 import {
   normalizeMathMode,
@@ -145,6 +147,10 @@ export function createWorkflowAndUpload({
     apiPrefix: API_PREFIX,
     frontMaxBytes: FRONT_MAX_BYTES,
     frontMaxPageCount: FRONT_MAX_PAGE_COUNT,
+    getUploadLimits: async () => resolveOcrUploadLimits(
+      credentialsStatePort.getCredentials()?.ocrProvider || defaultOcrProvider(),
+      await fetchCapabilities().catch(() => null),
+    ),
     countPdfPages,
     defaultFileLabel: DEFAULT_FILE_LABEL,
     collectUploadFormData,

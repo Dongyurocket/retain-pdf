@@ -41,6 +41,7 @@ pub(super) async fn acquire_upload_target_with_retry(
                 &job.request_payload.ocr.model_version,
                 &job.request_payload.ocr.page_ranges,
                 &job.request_payload.ocr.data_id,
+                &job.request_payload.ocr,
             )
             .await
         {

@@ -1,4 +1,14 @@
 // composition 层对 src/js/* 的统一出口。
+export { fetchCapabilities } from "../../../js/api/capabilities.js";
+export { fetchRuntimeAssets, downloadRuntimeAssets } from "../../../js/api/runtime-assets.js";
+export type { RuntimeAssets } from "../../../js/api/runtime-assets.js";
+export { normalizeAiAskConfig, normalizeDesktopRuntimeSettings } from "../../../js/config/runtime-settings.js";
+export { isDesktopMode as isDesktopRuntime, loadPersistedConfig, persistedDesktopSnapshot, savePersistedDesktopConfig, restartDesktopBackend } from "../../../js/config/desktop-persistence.js";
+export type { Capabilities } from "../../../js/api/capabilities.js";
+export {
+  RENDER_DEFAULTS, normalizeRenderConfig, TRANSLATION_OPTIONS_DEFAULTS, normalizeTranslationOptions,
+} from "../../../js/config/capability-options.js";
+export { buildRenderPayload, buildTranslationPayload } from "../../../js/features/workflow/payload.js";
 // pages/home/features 与 create-*.ts 禁止再直接 import ../../../js/**；缺符号只改本文件。
 
 export { friendlyLibraryDeleteError } from "../../../js/features/documents-library/delete-error.js";
@@ -66,6 +76,7 @@ export {
 export {
   DEFAULT_BATCH_SIZE,
   DEFAULT_BODY_FONT_SIZE_FACTOR,
+  DEFAULT_FONT_UNIFY_MODE,
   DEFAULT_BODY_LEADING_FACTOR,
   DEFAULT_CLASSIFY_BATCH_SIZE,
   DEFAULT_COMPILE_WORKERS,
@@ -206,6 +217,7 @@ export {
 export {
   fetchFavorites,
   createFavorite,
+  patchFavorite,
   deleteFavorite,
 } from "../../../js/api/favorites.js";
 export {
@@ -378,6 +390,7 @@ export {
   hasModelApiKey,
   MISSING_MODEL_API_KEY_MESSAGE,
   resolveReaderAiConfig,
+  notifyCredentialsChanged,
 } from "../../../js/reader/ai/config.js";
 export {
   injectCitationMarkers,
@@ -395,3 +408,12 @@ export {
   filterGlossaryEntries,
   readGlossaryFile,
 } from "../../../js/features/glossaries/import.js";
+
+export { ensureDeepSeekBudgetReady, ensureOcrCredentialsForSubmit } from "../../../js/features/app-actions/submit-flow.js";
+export { fetchOcrProviders } from "../../../js/api/providers.js";
+export { buildJobArtifactUrl, fetchJobSideBySide, fetchJobBundle, fetchJobNormalizedDocument,
+  fetchJobNormalizationReport } from "../../../js/api/jobs-artifacts.js";
+export { PADDLE_ADVANCED_OPTIONS, PADDLE_VL18_OPTIONS, PADDLE_THRESHOLD_OPTIONS, MINERU_ADVANCED_OPTIONS } from "../../../js/config/providers.js";
+export { resolveOcrUploadLimits } from "../../../js/config/upload-limits.js";
+
+export { downloadJobArtifact } from "../../../js/features/artifact-downloads/job-export.js";

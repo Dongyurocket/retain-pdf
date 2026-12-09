@@ -76,7 +76,13 @@ async fn diagnostics_route_exposes_render_diagnostics_from_pipeline_summary() {
     fs::write(
         artifacts_dir.join("pipeline_summary.json"),
         serde_json::to_vec_pretty(&json!({
+            "render_engine": {
+                "requested": "rpr_fit", "effective": "typst",
+                "fallback_reason": "node_unavailable"
+            },
             "render_diagnostics": {
+                "toc_replace": {"replaced": 2},
+                "symbol_replace": {"replaced": 3},
                 "typst_cover_fallback_pages": {
                     "count": 2,
                     "head": [2, 5],
@@ -127,6 +133,10 @@ async fn diagnostics_route_exposes_render_diagnostics_from_pipeline_summary() {
         payload["data"]["render_diagnostics"]["typst_cover_fallback_pages"]["count"],
         2
     );
+    assert_eq!(payload["data"]["render_diagnostics"]["render_engine_metadata"]["effective"], "typst");
+    assert_eq!(payload["data"]["render_diagnostics"]["render_engine_metadata"]["fallback_reason"], "node_unavailable");
+    assert_eq!(payload["data"]["render_diagnostics"]["toc_replace"]["replaced"], 2);
+    assert_eq!(payload["data"]["render_diagnostics"]["symbol_replace"]["replaced"], 3);
     assert_eq!(
         payload["data"]["render_diagnostics"]["typst_cover_fallback_items"]["head"],
         json!(["p002-b002", "p005-b004", "p005-b007"])

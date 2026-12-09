@@ -16,6 +16,7 @@ import { useCredentialsController } from "./useCredentialsController.js";
 import { OcrProviderPanels } from "./OcrProviderPanels.jsx";
 import { DeepSeekPanel } from "./DeepSeekPanel.jsx";
 import { TaskOptionsPanel } from "./TaskOptionsPanel.jsx";
+import { AiAskOptionsPanel } from "../settings/AiAskOptionsPanel.jsx";
 import { Button as ButtonBase } from "../../../../components/Button.jsx";
 
 // Button.size 在未注解源文件里被推断为必填;unstyled 路径运行时不用 size。
@@ -83,6 +84,7 @@ export function CredentialsWorkbench() {
               </section>
               <DeepSeekPanel />
             </div>
+            <AiAskOptionsPanel />
           </TabsPrimitive.Content>
           {/* 不套 TabsPrimitive.Content 的理由见 CredentialsDialog 原注释：
               TaskOptionsPanel 自带 role=tabpanel，再包一层语义重复 */}

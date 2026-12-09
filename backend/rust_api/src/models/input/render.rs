@@ -6,7 +6,7 @@ pub const DEFAULT_SOURCE_CLEANUP_STRATEGY: &str = "pikepdf_text_strip";
 pub const DEFAULT_RENDER_ENGINE: &str = "typst";
 pub const SOURCE_CLEANUP_STRATEGIES: &[&str] = &[
     DEFAULT_SOURCE_CLEANUP_STRATEGY,
-    "pikepdf_text_strip",
+    "typst_fill",
     "bbox_text_strip",
     "legacy",
     "redact_restore_formulas",
@@ -15,6 +15,12 @@ pub const SOURCE_CLEANUP_STRATEGIES: &[&str] = &[
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct RenderInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toc_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symbol_replace: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rpr_font_weight: Option<u16>,
     #[serde(default = "default_render_engine")]
     pub engine: String,
     #[serde(default = "default_render_mode")]
@@ -58,6 +64,9 @@ impl RenderInput {
 impl Default for RenderInput {
     fn default() -> Self {
         Self {
+            toc_mode: None,
+            symbol_replace: None,
+            rpr_font_weight: None,
             engine: default_render_engine(),
             render_mode: default_render_mode(),
             compile_workers: 0,
@@ -79,6 +88,27 @@ impl Default for RenderInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cleanup_strategies_include_typst_fill_without_duplicates() {
+        let unique: std::collections::HashSet<_> = SOURCE_CLEANUP_STRATEGIES.iter().collect();
+        assert_eq!(unique.len(), SOURCE_CLEANUP_STRATEGIES.len());
+        assert!(SOURCE_CLEANUP_STRATEGIES.contains(&"typst_fill"));
+    }
+
+    #[test]
+    fn promoted_fields_preserve_absence_and_explicit_false() {
+        let old: RenderInput = serde_json::from_str("{}").unwrap();
+        let serialized = serde_json::to_value(old).unwrap();
+        assert!(serialized.get("toc_mode").is_none());
+        assert!(serialized.get("symbol_replace").is_none());
+        let input: RenderInput = serde_json::from_value(serde_json::json!({
+            "toc_mode": "replace", "symbol_replace": false, "rpr_font_weight": 400
+        })).unwrap();
+        assert_eq!(input.toc_mode.as_deref(), Some("replace"));
+        assert_eq!(input.symbol_replace, Some(false));
+        assert_eq!(input.rpr_font_weight, Some(400));
+    }
 
     #[test]
     fn render_engine_defaults_to_typst_for_old_requests() {

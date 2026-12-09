@@ -13,6 +13,7 @@ from foundation.shared.prompt_loader import load_prompt
 
 from services.pipeline_shared.events import emit_stage_progress
 from services.pipeline_shared.events import emit_stage_transition
+from services.translation.llm.shared.provider_runtime import active_llm_config_scope
 from services.translation.llm.shared.provider_runtime import request_chat_content
 from services.translation.llm.shared.structured_models import DOMAIN_CONTEXT_RESPONSE_SCHEMA
 from services.translation.llm.shared.structured_parsers import parse_domain_context_response

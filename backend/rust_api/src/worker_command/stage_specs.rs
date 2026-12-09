@@ -155,6 +155,9 @@ pub(crate) fn write_translate_stage_spec(
             "render_prewarm_mode": request.render.render_mode,
             "render_prewarm_pdf_compress_dpi": request.render.pdf_compress_dpi,
             "render_prewarm_source_cleanup_strategy": request.render.source_cleanup_strategy,
+            "toc_mode": request.render.toc_mode,
+            "symbol_replace": request.render.symbol_replace,
+            "rpr_font_weight": request.render.rpr_font_weight,
         },
     });
     let content = serde_json::to_string_pretty(&payload)?;
@@ -196,6 +199,7 @@ pub(crate) fn write_domain_prewarm_stage_spec(
             "mode": request.translation.mode,
             "model": request.translation.model,
             "base_url": request.translation.base_url,
+            "url": request.translation.url,
             "credential_ref": credential_ref,
             "no_cache": request.ocr.no_cache,
             "force_full_reprocess": force_full_reprocess,
@@ -250,6 +254,9 @@ pub(crate) fn write_render_stage_spec(
             "inner_bbox_dense_shrink_y": request.render.inner_bbox_dense_shrink_y,
             "font_unify_mode": request.render.font_unify_mode,
             "source_cleanup_strategy": request.render.source_cleanup_strategy,
+            "toc_mode": request.render.toc_mode,
+            "symbol_replace": request.render.symbol_replace,
+            "rpr_font_weight": request.render.rpr_font_weight,
             "model": request.translation.model,
             "base_url": request.translation.base_url,
             "url": request.translation.url,
@@ -355,6 +362,9 @@ pub(crate) fn write_provider_stage_spec(
             "inner_bbox_dense_shrink_y": request.render.inner_bbox_dense_shrink_y,
             "font_unify_mode": request.render.font_unify_mode,
             "source_cleanup_strategy": request.render.source_cleanup_strategy,
+            "toc_mode": request.render.toc_mode,
+            "symbol_replace": request.render.symbol_replace,
+            "rpr_font_weight": request.render.rpr_font_weight,
         },
     });
     let content = serde_json::to_string_pretty(&payload)?;

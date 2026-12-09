@@ -1,4 +1,5 @@
 import { getOcrProviderDefinition, normalizeOcrOptions, normalizeOcrProvider } from "../../config/providers.js";
+import { normalizeRenderConfig, RENDER_FIELD_ALIASES } from "../../config/capability-options.js";
 
 /** Developer/workflow config fields consumed by payload builders. */
 export interface WorkflowDeveloperConfig {
@@ -22,6 +23,10 @@ export interface WorkflowDeveloperConfig {
   classifyBatchSize?: number;
   compileWorkers?: number;
   timeoutSeconds?: number;
+  translationTimeoutSeconds?: number;
+  processTimeoutSeconds?: number;
+  translationOptions?: Record<string, unknown>;
+  renderConfig?: Record<string, unknown>;
   translateTitles?: boolean;
   [key: string]: unknown;
 }
@@ -57,8 +62,8 @@ export interface BuildOcrPayloadOptions {
   pageRanges?: string;
   ocrProvider?: string;
   ocrToken?: string;
-  /** { [providerId]: { [optionKey]: string | boolean } } — 来自凭据设置的 provider 选项 */
-  ocrOptions?: Record<string, Record<string, string | boolean>>;
+  /** { [providerId]: { [optionKey]: string | number | boolean } } — 来自凭据设置的 provider 选项 */
+  ocrOptions?: Record<string, Record<string, string | number | boolean>>;
   defaultPaddleApiUrl: () => string;
   constants: WorkflowPayloadConstants;
 }
@@ -71,7 +76,7 @@ export interface BuildTranslationPayloadOptions {
 }
 
 export interface BuildRenderPayloadOptions {
-  developerConfig: Pick<WorkflowDeveloperConfig, "compileWorkers"> | WorkflowDeveloperConfig;
+  developerConfig: WorkflowDeveloperConfig;
   constants: WorkflowPayloadConstants;
 }
 
@@ -118,6 +123,9 @@ export function buildOcrPayload({
 }: BuildOcrPayloadOptions) {
   const provider = normalizeOcrProvider(ocrProvider);
   const definition = getOcrProviderDefinition(provider);
+  if (provider !== "paddle" && provider !== "mineru") {
+    return { provider, page_ranges: pageRanges };
+  }
   const options = normalizeOcrOptions(provider, ocrOptions?.[provider]);
   const payload: Record<string, unknown> = {
     provider,
@@ -133,12 +141,17 @@ export function buildOcrPayload({
       || defaultPaddleApiUrl()
       || "https://paddleocr.aistudio-app.com";
     payload.paddle_model = options.paddleModel;
+    const advanced = Object.fromEntries(Object.entries(options).filter(([key]) => key !== "paddleApiUrl" && key !== "paddleModel"));
+    if (Object.keys(advanced).length) payload.options = advanced;
     return payload;
   }
   payload.model_version = options.modelVersion;
   payload.language = options.language;
   payload.disable_formula = Boolean(options.disableFormula);
   payload.disable_table = Boolean(options.disableTable);
+  for (const key of ["is_ocr", "poll_interval", "poll_timeout", "extra_formats"]) {
+    if (options[key] !== undefined) payload[key] = options[key];
+  }
   return payload;
 }
 
@@ -157,7 +170,7 @@ export function buildTranslationPayload({
     workers: developerConfig.workers,
     batch_size: developerConfig.batchSize,
     classify_batch_size: developerConfig.classifyBatchSize,
-    rule_profile_name: constants.DEFAULT_RULE_PROFILE,
+    rule_profile_name: developerConfig.ruleProfileName || constants.DEFAULT_RULE_PROFILE,
     custom_rules_text: developerConfig.customRulesText || "",
     glossary_id: selectedGlossaryId || developerConfig.glossaryId || "",
     glossary_entries: [],
@@ -172,9 +185,9 @@ export function buildTranslationPayload({
   if (typeof developerConfig.topP === "number") {
     payload.top_p = developerConfig.topP;
   }
-  if (typeof developerConfig.timeoutSeconds === "number") {
-    payload.timeout_seconds = developerConfig.timeoutSeconds;
-  }
+  payload.timeout_seconds = developerConfig.translationTimeoutSeconds
+    ?? (Number(developerConfig.timeoutSeconds) <= 300 ? developerConfig.timeoutSeconds : undefined) ?? 120;
+  if (developerConfig.translationOptions) payload.options = { ...developerConfig.translationOptions };
   if (typeof developerConfig.maxRetries === "number") {
     payload.max_retries = developerConfig.maxRetries;
   }
@@ -187,11 +200,12 @@ export function buildTranslationPayload({
   if (developerConfig.glossaryMode) {
     payload.glossary_mode = developerConfig.glossaryMode;
   }
+  if (developerConfig.memoryMode) payload.memory_mode = developerConfig.memoryMode;
   return payload;
 }
 
 export function buildRenderPayload({ developerConfig, constants }: BuildRenderPayloadOptions) {
-  return {
+  const payload = {
     render_mode: constants.DEFAULT_RENDER_MODE,
     compile_workers: developerConfig.compileWorkers,
     typst_font_family: constants.DEFAULT_TYPST_FONT_FAMILY,
@@ -205,4 +219,13 @@ export function buildRenderPayload({ developerConfig, constants }: BuildRenderPa
     inner_bbox_dense_shrink_y: constants.DEFAULT_INNER_BBOX_DENSE_SHRINK_Y,
     font_unify_mode: constants.DEFAULT_FONT_UNIFY_MODE,
   };
+  const aliases = RENDER_FIELD_ALIASES;
+  for (const [key, value] of Object.entries(normalizeRenderConfig(developerConfig.renderConfig))) {
+    const field = aliases[key] || (Object.values(aliases).includes(key) ? key : "");
+    if (field && value !== undefined) payload[field] = value;
+  }
+  // The filename is an existing optional API field, outside the layout form.
+  const name = developerConfig.renderConfig?.translatedPdfName ?? developerConfig.renderConfig?.translated_pdf_name;
+  if (typeof name === "string") payload.translated_pdf_name = name;
+  return Object.fromEntries(Object.entries(payload).filter(([, value]) => value !== undefined));
 }

@@ -2,15 +2,14 @@
 //
 // 布局：左侧竖排导航（图标+名称，Radix Tabs orientation=vertical，方向键可用），
 // 右侧内容窗格（每区自带标题行 + 正文，独立滚动）。外观区升格为主题卡片网格
-// 的主舞台；API/词表因真实表单仍是独立顶层对话框（CredentialsDialog/
-// GlossariesDialog，各有 controller/store/测试契约），本面板作为"启动区"
-// 保留入口按钮——后续如要内嵌，动的是那两个 feature，不是这里。
+// 的主舞台；API 区已内嵌 CredentialsWorkbench，首次配置门复用同一
+// 工作台；词表仍由独立 GlossariesDialog 承载。
 //
 // 【测试契约，改版不许破】（credentials/glossaries/app-update component tests）：
 // - #app-settings-dialog / #app-settings-close-btn
 // - [data-settings-tab="api|glossary|appearance|update"] 可点击
 // - [data-settings-panel=…] forceMount + hidden 属性切换（测试断言 .hidden）
-// - #credentials-btn / #glossary-btn 打开对应子对话框
+// - #glossary-btn 打开词表；旧 #credentials-btn 在 v2 基线已退役
 // - 外观面板 #theme-appearance-panel 与 #theme-option-<id>
 //
 // 开合状态跨子树走 settings-hub-dialog-store；tab 切换是子树内瞬态（useState）。
@@ -28,6 +27,9 @@ import { APP_SETTINGS_DIALOG_IDS } from "../credentials/credentials-dom-ids.js";
 import { AppUpdateBanner } from "../app-update/AppUpdateBanner.jsx";
 import { CredentialsWorkbench } from "../credentials/CredentialsWorkbench.jsx";
 import { ThemeAppearancePanel } from "./ThemeAppearancePanel.jsx";
+import { RenderOptionsPanel } from "./RenderOptionsPanel.jsx";
+import { TranslationOptionsPanel } from "./TranslationOptionsPanel.jsx";
+import { RuntimeOptionsPanel } from "./RuntimeOptionsPanel.jsx";
 import { Button as ButtonBase } from "../../../../components/Button.jsx";
 
 // Button.size 在未注解源文件里被推断为必填;unstyled 路径运行时不用 size。
@@ -70,12 +72,18 @@ function IconUpdate(props) {
 
 const TABS = [
   { id: "api", label: "API 设置", Icon: IconKey },
+  { id: "translation", label: "翻译与 Agent", Icon: IconBook },
+  { id: "rendering", label: "渲染与排版", Icon: IconPalette },
+  { id: "runtime", label: "运行与存储", Icon: IconUpdate },
   { id: "glossary", label: "词表", Icon: IconBook },
   { id: "appearance", label: "外观", Icon: IconPalette },
   { id: "update", label: "更新", Icon: IconUpdate },
 ];
 
 const PANE_HEADS = {
+  runtime: { title: "运行与存储", desc: "查看字体与排版工具的就绪状态，管理桌面本地服务。" },
+  translation: { title: "翻译与 Agent", desc: "配置翻译记忆、专业规则、质量修复与多轮精翻。" },
+  rendering: { title: "渲染与排版", desc: "配置排版引擎、字体和版面；已有译文也可原地重渲染。" },
   api: { title: "API 设置", desc: "配置 OCR Token、DeepSeek Key、模型地址和任务选项，保存后立即生效。" },
   glossary: { title: "术语表", desc: "维护固定译法、保留词和专业术语偏好。" },
   appearance: { title: "外观", desc: "选择界面配色，立即生效并记住本机选择。" },
@@ -179,6 +187,18 @@ export function SettingsHubDialog() {
                   </Button>
                 </DialogPrimitive.Close>
 
+                <TabsPrimitive.Content value="translation" forceMount hidden={activeTab !== "translation"} className={panelClass("translation")} data-settings-panel="translation">
+                  <PaneHead tab="translation" />
+                  <TranslationOptionsPanel active={open && activeTab === "translation"} />
+                </TabsPrimitive.Content>
+                <TabsPrimitive.Content value="rendering" forceMount hidden={activeTab !== "rendering"} className={panelClass("rendering")} data-settings-panel="rendering">
+                  <PaneHead tab="rendering" />
+                  <RenderOptionsPanel active={open && activeTab === "rendering"} />
+                </TabsPrimitive.Content>
+                <TabsPrimitive.Content value="runtime" forceMount hidden={activeTab !== "runtime"} className={panelClass("runtime")} data-settings-panel="runtime">
+                  <PaneHead tab="runtime" />
+                  <RuntimeOptionsPanel active={open && activeTab === "runtime"} />
+                </TabsPrimitive.Content>
                 <TabsPrimitive.Content
                   value="api"
                   forceMount

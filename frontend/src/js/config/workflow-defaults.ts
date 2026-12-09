@@ -17,5 +17,5 @@ export const DEFAULT_WORKERS = 100;
 // batch=1 会把每块拆成独立请求,批处理队列与批内上下文完全失效。
 export const DEFAULT_BATCH_SIZE = 8;
 export const DEFAULT_CLASSIFY_BATCH_SIZE = 12;
-export const DEFAULT_COMPILE_WORKERS = 8;
+export const DEFAULT_COMPILE_WORKERS = 0;
 export const DEFAULT_TIMEOUT_SECONDS = 1800;

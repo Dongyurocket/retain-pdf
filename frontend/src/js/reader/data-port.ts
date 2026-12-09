@@ -29,12 +29,12 @@ export function createReaderDataPort({
   loadTranslationItem = fetchTranslationItem,
   fetchProtectedResource = fetchProtected,
 } = {}) {
-  async function loadReaderPayload(jobId) {
+  async function loadReaderPayload(jobId, { includeMetadata = true } = {}) {
     const [jobPayload, manifestPayload, regionsPayload, readerMetadata] = await Promise.all([
       loadJob(jobId, apiPrefix),
       loadManifest(jobId, apiPrefix),
       loadRegions(jobId, apiPrefix).catch(() => ({ items: [] })),
-      loadMetadata(jobId, apiPrefix).catch(() => null),
+      includeMetadata ? loadMetadata(jobId, apiPrefix).catch(() => null) : Promise.resolve(null),
     ]);
     return {
       jobPayload,
@@ -62,6 +62,7 @@ export function createReaderDataPort({
     return loadMarkdown(jobId, apiPrefix);
   }
 
+  /** @deprecated Compatibility surface only; new reader uses /ai/ask. */
   function submitAiChat(jobId, payload) {
     return loadAiChat(jobId, payload, apiPrefix);
   }

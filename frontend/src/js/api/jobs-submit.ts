@@ -1,4 +1,5 @@
 import { buildJobsEndpoint, submitJson } from "./http.js";
+import { ensureRenderEngineAvailable } from "./capabilities.js";
 
 function isObject(value) {
   return value && typeof value === "object" && !Array.isArray(value);
@@ -46,6 +47,7 @@ export async function submitJobRequest(
   options: { headers?: HeadersInit; idempotencyScope?: string } = {},
 ) {
   assertGroupedJobPayload(payload);
+  await ensureRenderEngineAvailable(payload.render);
   const url = buildJobsEndpoint(apiPrefix, "jobs");
   return submitJson(url, payload, {
     ...options,

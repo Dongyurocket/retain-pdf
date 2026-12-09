@@ -3,17 +3,7 @@
 // APP_EVENTS.retryStage,job-runtime 引擎消费,事件契约原样保留,蓝图 §5)。
 
 import { useStatusCardIds } from "./status-card-ids-context.js";
-import { APP_EVENTS } from "../../composition/external.js";
-
-function dispatchRetryStage(stage) {
-  if (globalThis.document?.dispatchEvent && typeof globalThis.CustomEvent === "function") {
-    globalThis.document.dispatchEvent(new globalThis.CustomEvent(APP_EVENTS.retryStage, {
-      bubbles: true,
-      composed: true,
-      detail: { stage },
-    }));
-  }
-}
+import { dispatchStageRetry, StageRetryTools } from "./StageRetryTools.jsx";
 
 export function StageRetry({ selectedStageKey = "", action = null }) {
   const ids = useStatusCardIds();
@@ -32,12 +22,13 @@ export function StageRetry({ selectedStageKey = "", action = null }) {
         title={action.disabledReason || undefined}
         onClick={() => {
           if (action.canRetry) {
-            dispatchRetryStage(stage);
+            dispatchStageRetry(stage);
           }
         }}
       >
         {action.label || "重新执行"}
       </button>
+      <StageRetryTools stage={stage} enabled={action.canRetry} />
     </div>
   );
 }

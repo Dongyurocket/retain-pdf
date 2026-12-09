@@ -21,147 +21,185 @@ const MOCK_JOB_ID = "mock-job-20260415";
 // 允许的差异像素占比(抗锯齿等噪音)
 const DIFF_RATIO_THRESHOLD = 0.001;
 
+async function readerReady(page) {
+  await page.waitForSelector('[data-reader-engine="react-pdf"]');
+  await page.waitForSelector('[data-reader-boot-loading]', { state: "detached", timeout: 20000 });
+  await page.waitForSelector('.react-pdf__Page__canvas', { timeout: 20000 });
+  await page.waitForTimeout(1000);
+}
+
+async function readerTool(page, label, panel) {
+  await readerReady(page);
+  await page.getByRole("button", { name: "打开工具菜单", exact: true }).click();
+  await page.locator(".reader-fab-row").filter({ hasText: label }).click();
+  await page.waitForSelector(panel);
+  await page.waitForTimeout(500);
+}
+
+async function bookDetails(page) {
+  await page.locator(`[data-book-card][data-job-id="${MOCK_JOB_ID}"]`).click();
+  await page.waitForSelector("#book-detail-dialog");
+  await page.locator("#book-detail-tab-translate").click();
+  await page.waitForTimeout(400);
+}
+
+async function statusDetails(page) {
+  await bookDetails(page);
+  await page.locator("#book-detail-status-detail-btn").click();
+  await page.waitForSelector("#status-detail-dialog");
+  await page.waitForTimeout(400);
+}
+
+async function settings(page, tab) {
+  await page.locator("#app-settings-btn").click();
+  await page.locator(`[data-settings-tab="${tab}"]`).click();
+  await page.waitForTimeout(500);
+}
+
+// Current react-pdf/FAB and SoftReaderHost flow. The previous suite targeted
+// legacy drawers and old homepage controls, so it timed out before most states.
+// Preserve the states' intent and add the Phase 1 configuration UI.
 const STATES = [
-  {
-    name: "home",
-    url: `/index.html?mock=succeeded`,
-    prepare: async (page) => {
-      await page.waitForTimeout(1500);
-    },
-  },
-  {
-    name: "detail",
-    url: `/detail.html?mock=succeeded&job_id=${MOCK_JOB_ID}`,
-    prepare: async (page) => {
-      await page.waitForTimeout(1200);
-    },
-  },
-  {
-    name: "reader-compare",
-    diffThreshold: 0.008,
-    url: `/reader.html?mock=succeeded`,
-    prepare: async (page) => {
-      await page.waitForSelector("#reader-boot-loading.hidden", { state: "attached", timeout: 20000 });
-      // 右栏默认展开会触发 PDF 重排缩放,留足时间让缩放落定再截图(否则 PDF 文本亚像素抖动)
-      await page.waitForTimeout(1800);
-    },
-  },
-  {
-    name: "reader-ai-open",
-    diffThreshold: 0.008,
-    url: `/reader.html?mock=succeeded`,
-    prepare: async (page) => {
-      await page.waitForSelector("#reader-boot-loading.hidden", { state: "attached", timeout: 20000 });
-      // 三栏骨架:右栏(AI 问答)默认展开,无需再点开
-      await page.waitForSelector("#reader-ai-drawer.is-open", { timeout: 10000 });
-      // 等待右栏展开引发的 PDF 重排缩放落定,避免亚像素抖动
-      await page.waitForTimeout(1800);
-    },
-  },
-  {
-    name: "status-dialog-failed",
-    url: `/index.html?mock=failed`,
-    prepare: async (page) => {
-      await page.waitForTimeout(1500);
-      await page.locator("recent-job-card, .library-card, [data-job-id]").first().click();
-      await page.waitForTimeout(1000);
-      await page.click("#status-detail-btn");
-      await page.waitForTimeout(800);
-    },
-  },
-  {
-    name: "detail-page-failed",
-    url: `/detail.html?mock=failed&job_id=${MOCK_JOB_ID}`,
-    prepare: async (page) => {
-      await page.waitForTimeout(1200);
-    },
-  },
-  {
-    name: "reader-markdown-open",
-    diffThreshold: 0.008,
-    url: `/reader.html?mock=succeeded`,
-    prepare: async (page) => {
-      await page.waitForSelector("#reader-boot-loading.hidden", { state: "attached", timeout: 20000 });
-      await page.click("#reader-markdown-toggle-btn");
-      await page.waitForSelector("#reader-markdown-content:not(.hidden)", { timeout: 10000 });
-      await page.waitForTimeout(600);
-    },
-  },
-  {
-    name: "reader-dialog-embedded",
-    diffThreshold: 0.008,
-    url: `/index.html?mock=done`,
-    prepare: async (page) => {
-      await page.waitForTimeout(1500);
-      await page.locator("recent-job-card, .library-card, [data-job-id]").first().click();
-      await page.waitForTimeout(1000);
-      await page.click("#reader-btn");
-      const frameElement = await page.waitForSelector("iframe[src*='reader.html']", { timeout: 10000 });
-      const frame = await frameElement.contentFrame();
-      await frame.waitForSelector("#reader-boot-loading.hidden", { state: "attached", timeout: 20000 });
-      await page.waitForTimeout(800);
-    },
-  },
-  {
-    name: "reader-ai-answer",
-    diffThreshold: 0.008,
-    url: `/reader.html?mock=succeeded`,
-    prepare: async (page) => {
-      await page.waitForSelector("#reader-boot-loading.hidden", { state: "attached", timeout: 20000 });
-      // 右栏默认展开,直接提问(不再点击开合按钮)
-      await page.waitForSelector("#reader-ai-drawer.is-open", { timeout: 10000 });
-      await page.fill("#reader-ai-input", "共轭如何影响选择性?");
-      await page.click("#reader-ai-submit-btn");
-      await page.waitForSelector(".reader-ai-citation-item", { timeout: 10000 });
-      await page.waitForTimeout(600);
-    },
-  },
-  {
-    name: "reader-annotations-open",
-    diffThreshold: 0.008,
-    url: `/reader.html?mock=succeeded`,
-    prepare: async (page) => {
-      await page.waitForSelector("#reader-boot-loading.hidden", { state: "attached", timeout: 20000 });
-      await page.click("#reader-annotations-toggle-btn");
-      await page.waitForSelector(".reader-annotations-item", { timeout: 10000 });
-      await page.waitForTimeout(600);
-    },
-  },
-  {
-    name: "library-search-island",
-    url: `/index.html?mock=done`,
-    prepare: async (page) => {
-      await page.waitForTimeout(1500);
-      await page.fill("#library-search-input", "化学");
-      await page.waitForSelector(".lib-search-panel", { timeout: 8000 });
-      await page.waitForTimeout(800);
-    },
-  },
-  {
-    name: "status-dialog-translation",
-    url: `/index.html?mock=done`,
-    prepare: async (page) => {
-      await page.waitForTimeout(1500);
-      await page.locator("recent-job-card, .library-card, [data-job-id]").first().click();
-      await page.waitForTimeout(1000);
-      await page.click("#status-detail-btn");
-      await page.waitForTimeout(600);
-      await page.click("#detail-tab-translation");
-      await page.waitForTimeout(900);
-    },
-  },
+  { name: "settings-desktop-runtime", desktop: true, url: "/index.html?mock=done", prepare: async (page) => {
+    await settings(page, "runtime");
+    await page.getByText("桌面本地运行环境", { exact: true }).waitFor();
+    await page.getByLabel("最大并发任务数（1–8）").fill("6");
+    await page.getByLabel("渲染中间缓存保留", { exact: true }).selectOption("14");
+    await page.getByRole("button", { name: "保存运行设置", exact: true }).click();
+    await page.getByRole("button", { name: "重启本地后端服务", exact: true }).scrollIntoViewIfNeeded();
+  } },
+  { name: "settings-runtime", url: "/index.html?mock=done", prepare: async (page) => {
+    await settings(page, "runtime");
+    await page.getByText("运行时资产", { exact: true }).waitFor();
+  } },
+  { name: "settings-ai-model", url: "/index.html?mock=done", prepare: async (page) => {
+    await settings(page, "api");
+    await page.locator("[data-ai-ask-options] summary").click();
+    await page.getByLabel("AI 问答使用独立模型").check();
+    await page.getByLabel("AI 模型名称", { exact: true }).fill("reader-model");
+    await page.getByLabel("AI Full URL", { exact: true }).fill("https://reader.example/v1/chat/completions");
+    await page.locator("[data-ai-ask-options]").scrollIntoViewIfNeeded();
+  } },
+  { name: "home-favorite-edit", url: "/index.html?mock=done", prepare: async (page) => {
+    await page.locator("#library-top-tab-favorites").click();
+    await page.getByRole("button", { name: "编辑备注", exact: true }).first().click();
+    await page.getByLabel("收藏备注", { exact: true }).fill("记录反应选择性与证据");
+  } },
+  { name: "reader-favorite-edit", diffThreshold: 0.008, url: "/reader.html?mock=succeeded", prepare: async (page) => {
+    await readerTool(page, "摘录", "#reader-favorites-panel");
+    await page.getByRole("button", { name: "编辑备注", exact: true }).first().click();
+    await page.getByLabel("收藏备注", { exact: true }).fill("回看原文证据");
+  } },
+  { name: "reader-selection-excerpt", diffThreshold: 0.008, url: "/reader.html?mock=succeeded", prepare: async (page) => {
+    await readerReady(page);
+    await page.locator(".react-pdf__Page__textContent span").first().evaluate((node) => {
+      const range = document.createRange(); range.selectNodeContents(node);
+      const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range);
+      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    });
+    await page.getByRole("button", { name: "加入收藏 / 摘录", exact: true }).waitFor();
+  } },
+  { name: "home", url: "/index.html?mock=succeeded", prepare: async (page) => { await page.waitForTimeout(700); } },
+  { name: "detail", url: `/detail.html?mock=succeeded&job_id=${MOCK_JOB_ID}`, prepare: async (page) => { await page.waitForTimeout(700); } },
+  { name: "reader-compare", diffThreshold: 0.008, url: "/reader.html?mock=succeeded", prepare: readerReady },
+  { name: "reader-ai-open", diffThreshold: 0.008, url: "/reader.html?mock=succeeded", prepare: async (page) => {
+    await readerTool(page, "AI 问答", "#reader-ai-panel");
+  } },
+  { name: "status-dialog-failed", url: "/index.html?mock=failed", prepare: statusDetails },
+  { name: "detail-page-failed", url: `/detail.html?mock=failed&job_id=${MOCK_JOB_ID}`, prepare: async (page) => { await page.waitForTimeout(700); } },
+  { name: "reader-markdown-open", diffThreshold: 0.008, url: "/reader.html?mock=succeeded", prepare: async (page) => {
+    await readerTool(page, "Markdown", "#reader-markdown-panel");
+    await page.waitForSelector("#reader-markdown-content:not(.hidden)");
+  } },
+  { name: "reader-dialog-embedded", diffThreshold: 0.008, url: "/index.html?mock=done", prepare: async (page) => {
+    await bookDetails(page);
+    await page.locator("#book-detail-compare-btn").click();
+    await page.waitForURL(/reader\.html/);
+    const frame = await (await page.waitForSelector("#soft-reader-frame")).contentFrame();
+    await readerReady(frame);
+  } },
+  { name: "reader-ai-answer", diffThreshold: 0.008, url: "/reader.html?mock=succeeded", prepare: async (page) => {
+    await readerTool(page, "AI 问答", "#reader-ai-panel");
+    await page.getByPlaceholder("用 AI 做任何事…").fill("共轭如何影响选择性?");
+    await page.getByPlaceholder("用 AI 做任何事…").press("Enter");
+    await page.waitForSelector(".reader-ai-citation-item", { timeout: 10000 });
+    await page.waitForTimeout(500);
+  } },
+  { name: "reader-annotations-open", diffThreshold: 0.008, url: "/reader.html?mock=succeeded", prepare: async (page) => {
+    await readerTool(page, "批注", "#reader-notes-panel");
+  } },
+  { name: "library-search-island", url: "/index.html?mock=done", prepare: async (page) => {
+    await page.locator("#library-search-input").fill("化学");
+    await page.waitForSelector(".lib-search-panel");
+    await page.waitForTimeout(500);
+  } },
+  { name: "status-dialog-translation", url: "/index.html?mock=done", prepare: async (page) => {
+    await statusDetails(page);
+    await page.locator("#detail-tab-translation").click();
+    await page.waitForTimeout(600);
+  } },
+  { name: "settings-rendering", url: "/index.html?mock=done", prepare: async (page) => { await settings(page, "rendering"); } },
+  { name: "settings-translation", url: "/index.html?mock=done", prepare: async (page) => { await settings(page, "translation");
+    await page.getByLabel("翻译引擎", { exact: true }).selectOption("agent");
+  } },
+  { name: "render-retry-options", url: "/index.html?mock=done", prepare: async (page) => {
+    await bookDetails(page);
+    await page.locator('#book-detail-dialog [data-stage-key="render"]').click();
+    await page.getByRole("button", { name: "调整排版", exact: true }).click();
+    await page.getByLabel("正文字号系数", { exact: true }).waitFor();
+  } },
+  { name: "settings-ocr-v4", url: "/index.html?mock=done", prepare: async (page) => {
+    await settings(page, "api");
+    await page.locator("#browser-paddle-option-paddleModel").selectOption("PaddleOCR-VL-1.8");
+    await page.locator('[data-ocr-provider-panel="paddle"] > details').evaluate((node) => { node.open = true; });
+    await page.locator("#browser-paddle-option-merge_tables").check();
+    await page.locator("#browser-paddle-option-layout_split_formula").scrollIntoViewIfNeeded();
+  } },
+  { name: "book-exports", url: "/index.html?mock=done", prepare: async (page) => {
+    await bookDetails(page);
+    await page.locator("#book-detail-tab-more").click();
+    await page.getByRole("region", { name: "导出与产物" }).scrollIntoViewIfNeeded();
+    await page.waitForTimeout(300);
+  } },
+  { name: "detail-translation-debug", url: `/detail.html?mock=done&job_id=${MOCK_JOB_ID}`, prepare: async (page) => {
+    const debug = page.locator("details").filter({ hasText: "翻译调试与单条重放" });
+    await debug.locator("summary").first().click();
+    await page.locator("#translation-item-replay:not([disabled])").waitFor();
+    await page.locator("#translation-item-replay").click();
+    await page.waitForTimeout(300);
+    await debug.scrollIntoViewIfNeeded();
+  } },
+  { name: "detail-render-diagnostics", url: `/detail.html?mock=done&diagnostics=render&job_id=${MOCK_JOB_ID}`, prepare: async (page) => {
+    await page.getByRole("region", { name: "渲染诊断" }).scrollIntoViewIfNeeded();
+  } },
 ];
 
 const update = process.argv.includes("--update");
+const capture = process.argv.includes("--capture");
 mkdirSync(BASELINE_DIR, { recursive: true });
 mkdirSync(OUTPUT_DIR, { recursive: true });
 
 const server = spawn(
-  "python3",
+  process.platform === "win32" ? "python" : "python3",
   ["scripts/serve_static.py", "--host", "127.0.0.1", "--port", String(PORT), "--root", "."],
   { cwd: FRONTEND_ROOT, stdio: "ignore" },
 );
-await new Promise((resolve) => setTimeout(resolve, 1200));
+let serverError;
+server.on("error", (error) => { serverError = error; });
+const startDeadline = Date.now() + 10000;
+while (true) {
+  if (serverError) throw serverError;
+  if (server.exitCode !== null) throw new Error(`视觉测试静态服务启动失败 (${server.exitCode})`);
+  try {
+    const response = await fetch(`http://127.0.0.1:${PORT}/index.html`);
+    if (response.ok) break;
+  } catch {}
+  if (Date.now() > startDeadline) {
+    server.kill();
+    throw new Error("视觉测试静态服务未就绪");
+  }
+  await new Promise((resolve) => setTimeout(resolve, 100));
+}
 
 const browser = await chromium.launch();
 let failures = 0;
@@ -169,17 +207,46 @@ try {
   for (const state of STATES) {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     await page.clock.install({ time: FIXED_TIME });
+    await page.addInitScript(() => {
+      // Only local mock credentials; never send a real model request.
+      localStorage.setItem("retainpdf.browser.config.v1", JSON.stringify({ modelApiKey: "visual-mock-key" }));
+    });
+    if (state.desktop) await page.addInitScript(() => {
+      let saved = { desktopRuntimeConfig: {} };
+      const response = () => ({
+        firstRunCompleted: true, browserConfig: { modelApiKey: "visual-mock-key" },
+        developerConfig: {}, desktopRuntimeConfig: saved.desktopRuntimeConfig,
+        runtimeConfig: { modelApiKey: "visual-mock-key" },
+      });
+      window.retainPdfDesktop = {
+        platform: "win32", loadDesktopConfig: async () => response(),
+        saveDesktopConfig: async (payload) => { saved = { ...saved, ...payload }; return response(); },
+        invoke: async (command) => {
+          if (command === "restart_backend") return { ok: true };
+          return response();
+        },
+      };
+    });
+    await page.route("**/api/v1/capabilities", (route) => route.fulfill({ json: { code: 0, data: {
+      render_engines: { rpr_fit: { available: false, reason: "未安装 rendering-engine 或 Node ≥22.8" } },
+      ocr: { scan_ocr_installed: false, providers: {} }, runtime_assets: { assets: [] },
+    } } }));
     await page.emulateMedia({ reducedMotion: "reduce" });
     const consoleErrors = [];
     page.on("pageerror", (error) => consoleErrors.push(error.message));
     await page.goto(`http://127.0.0.1:${PORT}${state.url}`, { waitUntil: "networkidle" });
     await state.prepare(page);
     const shot = await page.screenshot();
+    writeFileSync(join(OUTPUT_DIR, `${state.name}.current.png`), shot);
     await page.close();
 
     if (consoleErrors.length) {
       console.error(`✖ ${state.name}: 页面异常 ${consoleErrors[0]}`);
       failures += 1;
+      continue;
+    }
+    if (capture) {
+      console.log(`● ${state.name}: 已截图供核查，未更新基线`);
       continue;
     }
 

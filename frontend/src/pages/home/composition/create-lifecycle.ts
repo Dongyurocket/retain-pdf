@@ -56,6 +56,8 @@ export function createLifecycle({
       if (stage) features.jobRuntimeFeature.retryStage(stage, {
         ...(jobId ? { jobId } : {}),
         forceFullReprocess,
+        ...(typeof detail.createNewJob === "boolean" ? { createNewJob: detail.createNewJob } : {}),
+        ...(detail.overrides && typeof detail.overrides === "object" ? { overrides: detail.overrides } : {}),
       });
     };
     const onReturnHome = () => features.jobRuntimeFeature.returnToHome();

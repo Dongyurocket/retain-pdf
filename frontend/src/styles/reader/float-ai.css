@@ -312,3 +312,4 @@
   font-size: 12.5px;
   line-height: 1.45;
 }
+.reader-ai-memory-actions { display: flex; justify-content: flex-end; padding: 4px 12px; }

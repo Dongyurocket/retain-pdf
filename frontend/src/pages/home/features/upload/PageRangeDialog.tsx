@@ -31,9 +31,12 @@
 // 对话框的先例)。
 
 import { Dialog as DialogPrimitive } from "radix-ui";
+import { useEffect, useState } from "react";
 import { useStoreSnapshot } from "../../../../shared/react/use-store.js";
 import { useHomeServices } from "../../home-services-context.js";
 import { useDialogReturnFocus } from "../../../../shared/react/use-dialog-return-focus.js";
+import { SelectField, ToggleField } from "../settings/OptionFields.jsx";
+import { useCapabilities } from "../settings/use-capabilities.js";
 
 export function PageRangeDialog() {
   const services = useHomeServices();
@@ -42,6 +45,14 @@ export function PageRangeDialog() {
 
   const open = Boolean(upload.pageRangeDialogOpen);
   const { onCloseAutoFocus } = useDialogReturnFocus(open);
+  const feature = services.features.workflowFeature;
+  const [overrides, setOverrides] = useState<Record<string, any>>({});
+  const { rprAvailable, rprReason } = useCapabilities(open);
+  useEffect(() => { if (open) setOverrides(feature?.getTaskOverrides?.() || {}); }, [open, upload.uploadId]);
+  function update(patch: Record<string, unknown>) {
+    setOverrides((current) => ({ ...current, ...patch }));
+    feature?.setTaskOverrides?.(patch);
+  }
 
   // Esc / 背板点击 / 关闭按钮都经这一个回调回写 store,纯关闭,不触发应用副作用。
   function handleOpenChange(nextOpen) {
@@ -50,7 +61,7 @@ export function PageRangeDialog() {
     }
   }
 
-  const selectedId = `${workflow.selectedGlossaryId || ""}`.trim();
+  const selectedId = `${overrides.glossaryId ?? feature?.developerConfigWithDefaults?.().glossaryId ?? ""}`.trim();
   const hasSelected = !selectedId
     || workflow.glossaries.some((glossary) => glossary.glossaryId === selectedId);
 
@@ -67,7 +78,7 @@ export function PageRangeDialog() {
             <div className="desktop-shell">
               <div className="desktop-head">
                 <DialogPrimitive.Title asChild>
-                  <h2 id="page-range-title">专业翻译</h2>
+                  <h2 id="page-range-title">单次任务选项</h2>
                 </DialogPrimitive.Title>
                 <DialogPrimitive.Close asChild>
                   <button id="page-range-close-btn" type="button" className="dialog-close-btn" aria-label="关闭">×</button>
@@ -80,7 +91,9 @@ export function PageRangeDialog() {
                   <select
                     id="job-glossary-id"
                     value={selectedId}
-                    onChange={(event) => services.workflowViewActions.setSelectedGlossaryId(event.target.value)}
+                    onChange={(event) => {
+                      update({ glossaryId: event.target.value });
+                    }}
                   >
                     <option value="">不使用术语表</option>
                     {workflow.glossaries.map((glossary) => (
@@ -94,12 +107,25 @@ export function PageRangeDialog() {
                     ) : null}
                   </select>
                 </label>
+                <SelectField label="本次翻译模式" value={overrides.translationMode || ""} choices={[["", "沿用全局设置"], ["sci", "科技学术"], ["fast", "快速翻译"], ["precise", "精确翻译"]]}
+                  onChange={(translationMode) => update({ translationMode: translationMode || undefined })} />
+                <SelectField label="本次排版引擎" value={overrides.renderConfig?.engine || ""} onChange={(engine) => update({ renderConfig: engine ? { engine } : {} })}>
+                  <option value="">沿用全局设置</option><option value="typst">Typst</option>
+                  <option value="rpr_fit" disabled={!rprAvailable}>rpr_fit{rprAvailable ? "" : "（不可用）"}</option>
+                </SelectField>
+                <p className="credential-dialog-note">{rprReason}</p>
+                <details><summary>高级任务选项</summary>
+                  <ToggleField label="仅翻译暂不渲染" value={overrides.workflow === "translate"} onChange={(translateOnly) => update({ workflow: translateOnly ? "translate" : undefined })} />
+                </details>
                 <div className="actions">
                   <button
                     id="page-range-clear-btn"
                     type="button"
                     className="app-button secondary"
-                    onClick={() => services.features.uploadFeature?.clearPageRanges()}
+                    onClick={() => {
+                      update({ glossaryId: "" });
+                      services.features.uploadFeature?.clearPageRanges();
+                    }}
                   >
                     不使用
                   </button>

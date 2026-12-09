@@ -5,7 +5,7 @@ import { readGlossaryFile } from "../../composition/external.js";
 
 const CSV_TEMPLATE = `source,target,note,level,match_mode,context\nab initio,从头算,固定译法,canonical,exact,量子化学\nHartree-Fock,,保留英文,preserve,case_insensitive,\nKohn-Sham,Kohn-Sham,保留英文,preserve,exact,量子化学\n`;
 
-const TXT_TEMPLATE = `原词\t译文\t备注\tab initio\t从头算\t量子化学\nHartree-Fock\tHartree-Fock\t保留英文\nKohn-Sham\tKohn-Sham\t量子化学\n`;
+export const TXT_TEMPLATE = `原词\t译文\t备注\nab initio\t从头算\t量子化学\nHartree-Fock\tHartree-Fock\t保留英文\nKohn-Sham\tKohn-Sham\t量子化学\n`;
 
 export function createGlossaryTemplateBlob(filename, text) {
   const isCsv = filename.toLowerCase().endsWith(".csv");

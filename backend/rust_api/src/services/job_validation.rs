@@ -84,6 +84,24 @@ pub fn validate_translation_credentials(input: &CreateJobInput) -> Result<(), Ap
 }
 
 pub fn validate_render_options(input: &CreateJobInput) -> Result<(), AppError> {
+    if let Some(mode) = &input.render.toc_mode {
+        if !["reflow", "replace"].contains(&mode.as_str()) {
+            return Err(AppError::bad_request("render.toc_mode must be reflow or replace"));
+        }
+    }
+    if let Some(weight) = input.render.rpr_font_weight {
+        if ![300, 400].contains(&weight) {
+            return Err(AppError::bad_request("render.rpr_font_weight must be 300 or 400"));
+        }
+    }
+    if let Some(profile) = input.translation.options.get("repair_profile") {
+        if !matches!(profile.as_str(), Some("fast" | "quality")) {
+            return Err(AppError::bad_request("translation.options.repair_profile must be fast or quality"));
+        }
+    }
+    if input.runtime.timeout_seconds <= 0 {
+        return Err(AppError::bad_request("runtime.timeout_seconds must be positive"));
+    }
     validate_optional_output_filename(
         "render.translated_pdf_name",
         &input.render.translated_pdf_name,
@@ -351,6 +369,20 @@ mod tests {
     use crate::models::domain::{now_iso, DEFAULT_SOURCE_CLEANUP_STRATEGY};
 
     #[test]
+    fn all_translation_workflows_require_positive_runtime_timeout() {
+        for workflow in [crate::models::WorkflowKind::Book, crate::models::WorkflowKind::Translate, crate::models::WorkflowKind::Render] {
+            let mut input = CreateJobInput { workflow, ..Default::default() };
+            input.render.source_cleanup_strategy = "typst_fill".into();
+            for timeout in [0, -1] {
+                input.runtime.timeout_seconds = timeout;
+                assert!(validate_render_options(&input).unwrap_err().to_string().contains("runtime.timeout_seconds"));
+            }
+            input.runtime.timeout_seconds = 1;
+            assert!(validate_render_options(&input).is_ok());
+        }
+    }
+
+    #[test]
     fn server_only_ocr_options_are_rejected_but_public_options_are_allowed() {
         for key in ["command", "raw_provider"] {
             let mut input = CreateJobInput::default();
@@ -529,6 +561,27 @@ mod tests {
         );
         assert!(SOURCE_CLEANUP_STRATEGIES.contains(&DEFAULT_SOURCE_CLEANUP_STRATEGY));
         assert!(validate_render_options(&input).is_ok());
+    }
+
+    #[test]
+    fn promoted_options_accept_supported_values_and_reject_invalid_values() {
+        let mut input = CreateJobInput::default();
+        for (toc, weight, profile) in [("reflow", 300, "fast"), ("replace", 400, "quality")] {
+            input.render.toc_mode = Some(toc.into());
+            input.render.symbol_replace = Some(false);
+            input.render.rpr_font_weight = Some(weight);
+            input.translation.options.insert("repair_profile".into(), serde_json::json!(profile));
+            assert!(validate_render_options(&input).is_ok());
+        }
+        for patch in [
+            serde_json::json!({"render": {"toc_mode": "unknown"}}),
+            serde_json::json!({"render": {"rpr_font_weight": 350}}),
+            serde_json::json!({"translation": {"options": {"repair_profile": "unknown"}}}),
+            serde_json::json!({"translation": {"options": {"repair_profile": false}}}),
+        ] {
+            let invalid: CreateJobInput = serde_json::from_value(patch).unwrap();
+            assert!(validate_render_options(&invalid).is_err());
+        }
     }
 
 

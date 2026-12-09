@@ -119,6 +119,8 @@ def run_mineru_to_job_dir(args: Namespace) -> tuple[JobDirs, Path, Path, Path]:
         result = run_local_extract_task(
             token=mineru_token,
             file_path=file_path,
+            is_ocr=args.is_ocr, enable_formula=enable_formula, enable_table=enable_table,
+            language=args.language, extra_formats=extra_formats, page_ranges=args.page_ranges,
             model_version=args.model_version,
             data_id=args.data_id,
             poll_interval=args.poll_interval,

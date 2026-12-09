@@ -39,6 +39,7 @@
 @import "../reader/chrome.css" layer(pages);
 @import "../reader/content.css" layer(pages);
 @import "../reader/react-pdf.css" layer(pages);
+@import "../core/favorite-actions.css" layer(pages);
 @import "../reader/fab.css" layer(pages);
 @import "../reader/fab-menu.css" layer(pages);
 @import "../reader/fab-downloads.css" layer(pages);

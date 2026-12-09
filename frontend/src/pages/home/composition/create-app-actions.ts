@@ -115,7 +115,8 @@ export function createAppActions({
       currentRenderSourceJobId: () => workflow().currentRenderSourceJobId(),
       currentBudgetState: (w?: string) => workflow().currentBudgetState(w),
       collectRunPayload: () => workflow().collectRunPayload(),
-      validateBeforeSubmit: () => upload().validatePageRanges() ?? true,
+        validateBeforeSubmit: async () => (upload().validatePageRanges() ?? true)
+          && (await upload().validateUploadLimits?.() ?? true),
       ensureOcrCredentialsReady: (options?: unknown) => creds().ensureOcrCredentialsReady(options),
       hasBrowserCredentials: () => Boolean(creds().hasBrowserCredentials()),
       openBrowserCredentialsDialog: (options?: unknown) => {

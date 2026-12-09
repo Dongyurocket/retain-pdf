@@ -15,7 +15,8 @@ import {
 test("paddle stays the default ocr provider", () => {
   assert.equal(DEFAULT_OCR_PROVIDER, "paddle");
   assert.equal(normalizeOcrProvider(""), "paddle");
-  assert.equal(normalizeOcrProvider("unknown"), "paddle");
+  assert.equal(normalizeOcrProvider("unknown"), "unknown");
+  assert.equal(normalizeOcrProvider("invalid/provider"), "paddle");
   assert.equal(normalizeOcrProvider(" MinerU "), "mineru");
   assert.equal(normalizeOcrProvider("paddle"), "paddle");
 });
@@ -66,7 +67,7 @@ test("normalizeOcrOptions merges user values over defaults and drops unknown key
     paddleModel: "PaddleOCR-VL-1.5",
   });
   // 非对象输入 / 未知 provider 一律回落默认
-  assert.deepEqual(normalizeOcrOptions("nope", null), defaultOcrOptions("paddle"));
+  assert.deepEqual(normalizeOcrOptions("nope", null), {});
 });
 
 test("isOfficialDeepSeekEndpoint only accepts DeepSeek official hosts", () => {

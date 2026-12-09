@@ -85,6 +85,36 @@ test("buildTranslationPayload falls back to developer glossary id", () => {
   assert.equal(payload.skip_title_translation, true);
 });
 
+test("workflow normalization preserves task options and separates timeout defaults", () => {
+  const saved = developerConfig({
+    url: "https://proxy.example/chat/completions", temperature: 0, topP: 0.9,
+    maxRetries: 0, reasoningEffort: "high", translationMode: "precise",
+    contextMode: "none", glossaryMode: "none", customRulesText: "保留公式",
+    workers: 0, translationOptions: { engine: "agent" },
+    renderConfig: { source_cleanup_strategy: "typst_fill" },
+  });
+  const feature = mountWorkflowHarness({ developerConfig: saved });
+  const payload = feature.collectRunPayload();
+  assert.equal(payload.translation.url, saved.url);
+  assert.equal(payload.translation.workers, 0);
+  assert.equal(payload.translation.temperature, 0);
+  assert.equal(payload.translation.top_p, 0.9);
+  assert.equal(payload.translation.max_retries, 0);
+  assert.equal(payload.translation.reasoning_effort, "high");
+  assert.equal(payload.translation.mode, "precise");
+  assert.equal(payload.translation.context_mode, "off");
+  assert.equal(payload.translation.glossary_mode, "off");
+  assert.equal(payload.translation.custom_rules_text, saved.customRulesText);
+  assert.deepEqual(payload.translation.options, { engine: "agent" });
+  assert.equal(payload.render.source_cleanup_strategy, "typst_fill");
+  const fresh = mountWorkflowHarness().collectRunPayload();
+  assert.equal(fresh.translation.timeout_seconds, 120);
+  assert.equal(fresh.runtime.timeout_seconds, 3600);
+  const library = feature.buildTranslateJobConfig("1-3");
+  assert.deepEqual(library.render, payload.render);
+  assert.deepEqual(library.runtime, payload.runtime);
+});
+
 test("buildTranslationPayload maps custom model URL, temperature, topP, and reasoning parameters", () => {
   const payload = buildTranslationPayload({
     developerConfig: developerConfig({

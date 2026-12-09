@@ -194,6 +194,7 @@ pub async fn validate_mineru_token_view(
             },
             "",
             "retain-pdf-token-check",
+            &crate::models::OcrInput::default(),
         )
         .await
     {

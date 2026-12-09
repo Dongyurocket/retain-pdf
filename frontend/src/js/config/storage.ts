@@ -3,12 +3,14 @@ import {
   DEVELOPER_CONFIG_STORAGE_KEY,
 } from "./storage-keys.js";
 import { normalizeOcrOptionsMap, normalizeOcrProvider } from "./providers.js";
+import { normalizeAiAskConfig, type AiAskConfig } from "./runtime-settings.js";
 
 /** Per-provider OCR options keyed by provider id (paddle/mineru). */
-export type OcrOptionsMap = Record<string, Record<string, string | boolean>>;
+export type OcrOptionsMap = Record<string, Record<string, string | number | boolean>>;
 
 /** Browser-local credential / OCR settings (localStorage + desktop shadow). */
 export interface BrowserStoredConfig {
+  aiAskConfig?: AiAskConfig;
   ocrProvider: string;
   paddleToken: string;
   mineruToken: string;
@@ -18,6 +20,7 @@ export interface BrowserStoredConfig {
   baseUrl?: string;
   url?: string;
   translationOptions?: Record<string, unknown>;
+  renderConfig?: Record<string, unknown>;
   [key: string]: unknown;
 }
 
@@ -38,6 +41,7 @@ export interface DeveloperStoredConfig {
   contextMode?: string;
   glossaryMode?: string;
   translationOptions?: Record<string, unknown>;
+  renderConfig?: Record<string, unknown>;
   [key: string]: unknown;
 }
 
@@ -46,6 +50,7 @@ export interface DeveloperStoredConfig {
  * (window.__FRONT_RUNTIME_CONFIG__ + browser + developer overlays).
  */
 export interface RuntimeConfig {
+  aiAskConfig?: AiAskConfig;
   ocrProvider?: string;
   paddleToken?: string;
   mineruToken?: string;
@@ -57,6 +62,7 @@ export interface RuntimeConfig {
   xApiKey?: string;
   paddleApiUrl?: string;
   translationOptions?: Record<string, unknown>;
+  renderConfig?: Record<string, unknown>;
   developerConfig?: DeveloperStoredConfig;
   [key: string]: unknown;
 }
@@ -67,7 +73,7 @@ export interface RuntimeConfig {
  * `unknown` through desktop-persistence and other config consumers.
  */
 export function isObject(value: unknown): boolean {
-  return typeof value === "object" && value !== null;
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 export function readStoredConfig(key: string): Record<string, unknown> {
@@ -102,6 +108,7 @@ export function normalizeBrowserStoredConfig(
 ): BrowserStoredConfig {
   const source = (isObject(payload) ? payload : {}) as Partial<BrowserStoredConfig> & Record<string, unknown>;
   return {
+    aiAskConfig: normalizeAiAskConfig(source.aiAskConfig),
     ocrProvider: normalizeOcrProvider(source.ocrProvider),
     paddleToken: typeof source.paddleToken === "string" ? source.paddleToken : "",
     mineruToken: typeof source.mineruToken === "string" ? source.mineruToken : "",
@@ -113,6 +120,7 @@ export function normalizeBrowserStoredConfig(
     translationOptions: isObject(source.translationOptions)
       ? { ...(source.translationOptions as Record<string, unknown>) }
       : undefined,
+    renderConfig: isObject(source.renderConfig) ? { ...(source.renderConfig as object) } : undefined,
   };
 }
 
@@ -127,6 +135,7 @@ export function desktopRuntimeToBrowserConfig(
 ): BrowserStoredConfig {
   const source = (isObject(runtime) ? runtime : {}) as Partial<RuntimeConfig> & Record<string, unknown>;
   return normalizeBrowserStoredConfig({
+    aiAskConfig: source.aiAskConfig,
     ocrProvider: source.ocrProvider as string | undefined,
     paddleToken: source.paddleToken as string | undefined,
     mineruToken: source.mineruToken as string | undefined,
@@ -136,6 +145,7 @@ export function desktopRuntimeToBrowserConfig(
     baseUrl: source.baseUrl as string | undefined,
     url: source.url as string | undefined,
     translationOptions: source.translationOptions as Record<string, unknown> | undefined,
+    renderConfig: source.renderConfig,
   });
 }
 
@@ -152,13 +162,18 @@ export function buildRuntimeConfig(
     paddleToken: nextBrowserConfig.paddleToken,
     mineruToken: nextBrowserConfig.mineruToken,
     modelApiKey: nextBrowserConfig.modelApiKey,
+    aiAskConfig: nextBrowserConfig.aiAskConfig,
     developerConfig: nextDeveloperConfig,
   };
   if (typeof nextDeveloperConfig.model === "string" && nextDeveloperConfig.model.trim()) {
     nextRuntimeConfig.model = nextDeveloperConfig.model.trim();
+  } else if (nextBrowserConfig.model) {
+    nextRuntimeConfig.model = nextBrowserConfig.model;
   }
   if (typeof nextDeveloperConfig.baseUrl === "string" && nextDeveloperConfig.baseUrl.trim()) {
     nextRuntimeConfig.baseUrl = nextDeveloperConfig.baseUrl.trim();
+  } else if (nextBrowserConfig.baseUrl) {
+    nextRuntimeConfig.baseUrl = nextBrowserConfig.baseUrl;
   }
   if (typeof nextDeveloperConfig.url === "string" && nextDeveloperConfig.url.trim()) {
     nextRuntimeConfig.url = nextDeveloperConfig.url.trim();
@@ -170,6 +185,8 @@ export function buildRuntimeConfig(
   } else if (nextBrowserConfig.translationOptions && isObject(nextBrowserConfig.translationOptions)) {
     nextRuntimeConfig.translationOptions = { ...nextBrowserConfig.translationOptions };
   }
+  const renderConfig = nextDeveloperConfig.renderConfig ?? nextBrowserConfig.renderConfig;
+  if (isObject(renderConfig)) nextRuntimeConfig.renderConfig = { ...(renderConfig as object) };
   return nextRuntimeConfig;
 }
 

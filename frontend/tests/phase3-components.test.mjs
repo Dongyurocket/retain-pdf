@@ -1,0 +1,204 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { JSDOM } from "jsdom";
+const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "http://localhost/reader.html?job_id=phase3-job" });
+for (const key of ["window", "document", "HTMLElement", "HTMLInputElement", "HTMLTextAreaElement", "CustomEvent",
+  "Event", "Node", "MutationObserver", "NodeFilter", "MouseEvent"]) {
+  Object.defineProperty(globalThis, key, { value: dom.window[key], configurable: true });
+}
+globalThis.localStorage = dom.window.localStorage;
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.cancelAnimationFrame = clearTimeout;
+globalThis.getComputedStyle = dom.window.getComputedStyle.bind(dom.window);
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+const React = await import("react");
+const { act } = React;
+const { createRoot } = await import("react-dom/client");
+const { RuntimeOptionsPanel } = await import("../src/pages/home/features/settings/RuntimeOptionsPanel.jsx");
+const { AiAskOptionsPanel } = await import("../src/pages/home/features/settings/AiAskOptionsPanel.jsx");
+const { ReaderSelectionToolbar } = await import("../src/pages/reader/components/react-pdf/ReaderSelectionToolbar.jsx");
+const { ReaderFavoritesPanel } = await import("../src/pages/reader/components/react-pdf/ReaderFavoritesPanel.jsx");
+const { FavoritesView } = await import("../src/pages/home/features/library/favorites/FavoritesView.jsx");
+const { useHomeAskRuntime } = await import("../src/pages/home/features/home-ask/use-home-ask-runtime.js");
+const { useReaderAskRuntime } = await import("../src/pages/reader/components/react-pdf/assistant/use-reader-ask-runtime.js");
+const { HomeServicesProvider } = await import("../src/pages/home/home-services-context.js");
+const { loadBrowserStoredConfig, saveBrowserStoredConfig } = await import("../src/js/config/persisted-config.js");
+
+async function until(predicate) {
+  for (let i = 0; i < 160; i++) {
+    if (predicate()) return;
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+  }
+  assert.fail("组件未在限时内更新");
+}
+async function mount(Component, props = {}, services) {
+  const host = document.createElement("div"); document.body.append(host);
+  const root = createRoot(host);
+  const render = async (next) => act(async () => root.render(services
+    ? React.createElement(HomeServicesProvider, { value: services }, React.createElement(Component, next))
+    : React.createElement(Component, next)));
+  await render(props);
+  return { render, stop: async () => { await act(async () => root.unmount()); host.remove(); } };
+}
+async function click(element) {
+  assert.ok(element);
+  await act(async () => element.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })));
+}
+const button = (name) => [...document.querySelectorAll("button")].find((element) => element.textContent === name);
+async function input(element, value) {
+  const prototype = element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(prototype, "value").set.call(element, value);
+    element.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+const favorite = { favorite_id: "fav-3", document_id: "doc-3", job_id: "phase3-job", page_idx: 0,
+  block_id: "b3", quote_text: "source excerpt", note: "before" };
+
+test("runtime assets exposes progress/retry, polls to readiness, stops when hidden and hides desktop controls on Web", async () => {
+  const before = globalThis.fetch;
+  let reads = 0, posts = 0;
+  globalThis.fetch = async (_url, options) => {
+    if (options.method === "POST") posts++;
+    else reads++;
+    return Response.json({ code: 0, data: { downloads_enabled: true, assets: [
+      { id: "fonts", title: "思源宋体", state: posts ? (reads > 2 ? "ready" : "downloading") : "failed",
+        version: "2.003", source: "server.example", error: posts ? "" : "offline", bytes_total: 100, bytes_done: 50 },
+    ] } });
+  };
+  const panel = await mount(RuntimeOptionsPanel);
+  try {
+    assert.match(document.body.textContent, /思源宋体.*下载失败/);
+    assert.equal(document.querySelector("[data-desktop-runtime-options]"), null);
+    await click(button("下载 / 重试缺失资产"));
+    assert.equal(posts, 1);
+    assert.equal(document.querySelector("progress").value, 50);
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1550)); });
+    await until(() => document.body.textContent.includes("已就绪"));
+    await panel.render({ active: false });
+    const last = reads;
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1550)); });
+    assert.equal(reads, last);
+    assert.equal(button("下载 / 重试缺失资产"), undefined);
+  } finally { await panel.stop(); globalThis.fetch = before; }
+});
+
+test("independent AI form saves all fields and notifies both question runtimes without overwriting translation config", async () => {
+  saveBrowserStoredConfig({ modelApiKey: "translation-key", model: "translation-model" });
+  let events = 0;
+  const onChange = () => { events++; };
+  document.addEventListener("retainpdf:credentials-changed", onChange);
+  const panel = await mount(AiAskOptionsPanel);
+  try {
+    await click(document.querySelector('[data-ai-ask-options] input[type="checkbox"]'));
+    for (const [label, value] of [["AI 模型名称", "independent"], ["AI Base URL", "https://ai.example/v1"],
+      ["AI Full URL", "https://ai.example/full"], ["AI API Key", "independent-key"]]) {
+      await input(document.querySelector(`input[aria-label="${label}"]`), value);
+    }
+    await click(button("保存 AI 问答设置"));
+    assert.deepEqual(loadBrowserStoredConfig().aiAskConfig, { useSeparateModel: true, model: "independent",
+      baseUrl: "https://ai.example/v1", url: "https://ai.example/full", apiKey: "independent-key" });
+    assert.equal(loadBrowserStoredConfig().modelApiKey, "translation-key");
+    assert.equal(events, 1);
+  } finally { await panel.stop(); document.removeEventListener("retainpdf:credentials-changed", onChange); }
+});
+
+test("selection toolbar persists normalized block/page anchors and preserves local annotation action", async () => {
+  const before = globalThis.fetch;
+  const requests = []; let notes = 0;
+  globalThis.fetch = async (url, options = {}) => {
+    if (String(url).endsWith("/reader/regions")) return Response.json({ code: 0, data: { items: [
+      { item_id: "actual-block", source: { page: 2, text: "selected excerpt" } },
+    ] } });
+    requests.push(JSON.parse(options.body)); return Response.json({ code: 0, data: favorite });
+  };
+  const selection = { page: 2, pane: "source", quote: "selected excerpt",
+    rect: { left: 100, top: 200, width: 100, height: 10 } };
+  const panel = await mount(ReaderSelectionToolbar, { selection, onAddNote: () => { notes++; }, onDismiss() {} });
+  try {
+    await click(button("加入收藏 / 摘录"));
+    assert.equal(requests[0].block_id, "actual-block");
+    assert.equal(requests[0].page_idx, 1); assert.equal(requests[0].job_id, "phase3-job");
+    assert.equal(requests[0].quote_text, selection.quote);
+    await click(button("添加批注")); assert.equal(notes, 1);
+    assert.match(document.body.textContent, /已加入服务端收藏/);
+  } finally { await panel.stop(); globalThis.fetch = before; }
+});
+
+test("home and reader favorites edit and clear notes in place and delete through server APIs", async () => {
+  const before = globalThis.fetch;
+  const mutations = [];
+  globalThis.fetch = async (_url, options = {}) => {
+    if (["PATCH", "DELETE"].includes(options.method)) {
+      mutations.push({ method: options.method, body: options.body && JSON.parse(options.body) });
+      return Response.json({ code: 0, data: { updated: true } });
+    }
+    return Response.json({ code: 0, data: { favorites: [favorite] } });
+  };
+  try {
+    for (const [Component, props, services] of [[FavoritesView, {}, {}],
+      [ReaderFavoritesPanel, { open: true, jobId: "", documentId: "doc-3", onClose() {}, onJumpPage() {} }, undefined]]) {
+      const panel = await mount(Component, props, services);
+      try {
+        await until(() => button("编辑备注"));
+        assert.equal(document.querySelector("button button"), null, "action buttons must not nest inside open-reader button");
+        await click(button("编辑备注"));
+        await input(document.querySelector("textarea"), "");
+        await click(button("保存备注"));
+        assert.deepEqual(mutations.at(-1), { method: "PATCH", body: { note: "" } });
+        assert.ok(!document.querySelector(".favorites-card-note, .reader-notes-note"));
+        await click(button("删除收藏"));
+        assert.equal(mutations.at(-1).method, "DELETE");
+        assert.ok(!document.querySelector(".favorites-card, .reader-notes-item"));
+      } finally { await panel.stop(); }
+    }
+  } finally { globalThis.fetch = before; }
+});
+
+test("home and new reader compress current server conversation using independent AI configuration", async () => {
+  const before = globalThis.fetch;
+  const asks = [];
+  const detail = { conversation_id: "conv3", head_id: "a", messages: [
+    { message_id: "u", parent_id: null, role: "user", content: "old question", seq: 1 },
+    { message_id: "a", parent_id: "u", role: "assistant", content: "old answer", seq: 2 },
+  ] };
+  saveBrowserStoredConfig({ aiAskConfig: { useSeparateModel: true, apiKey: "ask-key", model: "ask-model", url: "https://ask.example/full" } });
+  globalThis.fetch = async (url, options = {}) => {
+    const path = String(url);
+    if (path.endsWith("/ai/ask")) {
+      asks.push(JSON.parse(options.body));
+      return Response.json({ code: 0, data: { answer: "compressed answer", conversation_id: "conv3" } });
+    }
+    if (path.includes("/documents?")) return Response.json({ code: 0, data: { documents: [{ document_id: "doc-3" }] } });
+    if (path.includes("/conversations?")) return Response.json({ code: 0, data: { conversations: [detail] } });
+    if (path.endsWith("/conversations/conv3")) return Response.json({ code: 0, data: detail });
+    return Response.json({ code: 0, data: {} });
+  };
+  try {
+    localStorage.setItem("retainpdf.home.ai.conversation-id.v1", "conv3");
+    let home;
+    function HomeHarness() { home = useHomeAskRuntime(); return null; }
+    const homePanel = await mount(HomeHarness);
+    try {
+      // The hook's storage key is private; switch through its public session API.
+      await act(async () => home.switchSession("conv3"));
+      await until(() => home.messages.length > 0);
+      await act(async () => home.compressHistory());
+      assert.equal(asks.at(-1).force_compress, true);
+      assert.equal(asks.at(-1).llm_url, "https://ask.example/full");
+      assert.equal(asks.at(-1).llm_api_key, "ask-key");
+      assert.equal(asks.at(-1).conversation_id, "conv3");
+    } finally { await homePanel.stop(); }
+    let reader;
+    function ReaderHarness() { reader = useReaderAskRuntime({ jobId: "phase3-job", enabled: true }); return null; }
+    const readerPanel = await mount(ReaderHarness);
+    try {
+      await until(() => reader.messages.length === 2);
+      await act(async () => reader.compressHistory());
+      assert.equal(asks.at(-1).force_compress, true);
+      assert.equal(asks.at(-1).job_id, "phase3-job");
+      assert.equal(asks.at(-1).conversation_id, "conv3");
+      assert.equal(asks.at(-1).llm_model, "ask-model");
+    } finally { await readerPanel.stop(); }
+  } finally { localStorage.clear(); globalThis.fetch = before; }
+});

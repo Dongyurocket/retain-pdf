@@ -39,6 +39,7 @@ export async function fetchReaderMetadata(jobId, apiPrefix) {
   return unwrapEnvelope(await resp.json());
 }
 
+/** @deprecated Retained for the data-port compatibility contract. Use askLibraryAi. */
 export async function fetchReaderAiChat(jobId, payload, apiPrefix) {
   if (isMockMode()) {
     void jobId;

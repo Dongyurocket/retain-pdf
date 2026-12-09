@@ -212,12 +212,14 @@ export async function askLibraryAi({
   regenerate = false,
   userMessageId = "",
   assistantMessageId = "",
+  forceCompress = false,
   onToolEvent = null,
   onAnswerDelta = null,
   signal = null,
   apiPrefix = API_PREFIX,
   fetchImpl = fetch,
   llmApiKey = "",
+  llmUrl = "",
   llmBaseUrl = "",
   llmModel = "",
 } = {}) {
@@ -231,6 +233,7 @@ export async function askLibraryAi({
     return readAiAskStream(buildMockAskStream(trimmed), { onToolEvent, onAnswerDelta });
   }
   const payload: Record<string, any> = { question: trimmed, stream: true };
+  if (forceCompress) payload.force_compress = true;
   const normalizedDocumentId = `${documentId || ""}`.trim();
   const normalizedJobId = `${jobId || ""}`.trim();
   const normalizedConversationId = `${conversationId || ""}`.trim();
@@ -260,6 +263,7 @@ export async function askLibraryAi({
     // 若用户误把 "Bearer xxx" 整段粘进设置,剥掉前缀
     payload.llm_api_key = key.replace(/^Bearer\s+/i, "").trim();
   }
+  if (`${llmUrl || ""}`.trim()) payload.llm_url = `${llmUrl}`.trim();
   if (`${llmBaseUrl || ""}`.trim()) {
     payload.llm_base_url = `${llmBaseUrl}`.trim();
   }

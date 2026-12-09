@@ -81,6 +81,18 @@ impl<'a> JobsFacade<'a> {
                 rollback_previous_output_pdf(&job, self.command.control.data_root);
                 return Err(error);
             }
+            let validation_input = crate::models::domain::CreateJobInput {
+                render: job.request_payload.render.clone(),
+                ocr: job.request_payload.ocr.clone(),
+                runtime: job.request_payload.runtime.clone(),
+                ..Default::default()
+            };
+            if let Err(error) = crate::services::job_validation::validate_render_options(&validation_input)
+                .and_then(|_| crate::services::job_validation::validate_client_ocr_options(&validation_input))
+            {
+                rollback_previous_output_pdf(&job, self.command.control.data_root);
+                return Err(error);
+            }
             job.request_payload.runtime.job_id = job.job_id.clone();
             job.sync_runtime_state();
             let job = match start_job_execution(&self.command.submit.launcher, job.clone()) {

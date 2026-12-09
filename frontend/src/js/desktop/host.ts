@@ -3,15 +3,18 @@ import type {
   DeveloperStoredConfig,
   RuntimeConfig,
 } from "../config/storage.js";
+import type { AiAskConfig, DesktopRuntimeSettings } from "../config/runtime-settings.js";
 
 /** Payload passed to / returned from desktop config load/save. */
 export interface DesktopConfigPayload {
+  aiAskConfig?: AiAskConfig;
+  desktopRuntimeConfig?: DesktopRuntimeSettings;
   firstRunCompleted?: boolean;
   closeToTrayHintShown?: boolean;
   ocrProvider?: string;
   paddleToken?: string;
   mineruToken?: string;
-  ocrOptions?: Record<string, Record<string, string | boolean>>;
+  ocrOptions?: Record<string, Record<string, string | number | boolean>>;
   modelApiKey?: string;
   browserConfig?: Partial<BrowserStoredConfig> | BrowserStoredConfig;
   developerConfig?: DeveloperStoredConfig;

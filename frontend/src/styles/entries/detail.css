@@ -9,6 +9,7 @@
 
 @source "../../../detail.html";
 @source "../../pages/detail/**/*.{js,jsx,ts,tsx}";
+@source "../../pages/home/features/status-detail/Translation*.tsx";
 @source "../../shared/**/*.{js,jsx,ts,tsx}";
 @source "../../components/**/*.{js,jsx,ts,tsx}";
 @source "../../lib/**/*.{js,jsx,ts,tsx}";
@@ -30,6 +31,7 @@
 @import "../components.utilities.css";
 @import "../dialog-shell.css";
 @import "../core/download-toast.css";
+@import "../core/translation-debug.utilities.css";
 
 /* 详情页专属 */
 @import "../pages.css" layer(pages);

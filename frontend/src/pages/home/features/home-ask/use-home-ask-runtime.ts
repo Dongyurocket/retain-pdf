@@ -331,7 +331,7 @@ export function useHomeAskRuntime() {
     }
   }, [sessionBusy]);
 
-  const send = useCallback(async (rawQuestion: string, scopes: HomeAskScope[] = []) => {
+  const send = useCallback(async (rawQuestion: string, scopes: HomeAskScope[] = [], { forceCompress = false } = {}) => {
     const question = `${rawQuestion || ""}`.trim();
     if (!question || runningRef.current) return;
 
@@ -401,12 +401,14 @@ export function useHomeAskRuntime() {
       let answerStarted = false;
       const result = await askLibraryAi({
         question: scopedQuestion,
+        forceCompress,
         documentId: primaryDoc?.id || "",
         jobId: primaryDoc?.job_id || "",
         conversationId: conversationIdRef.current,
         userMessageId: userId,
         assistantMessageId: assistantId,
         llmApiKey: apiKey,
+        llmUrl: config.url,
         llmBaseUrl: config.baseUrl,
         llmModel: config.model,
         signal: abort.signal,
@@ -516,6 +518,10 @@ export function useHomeAskRuntime() {
     removeSession,
     renameSession,
     refreshSessions,
+    compressHistory: () => {
+      if (sessionBusy || runningRef.current || !conversationIdRef.current) return;
+      return send("请压缩并整理此前对话的关键记忆。", [], { forceCompress: true });
+    },
     clearChat: newSession,
   };
 }

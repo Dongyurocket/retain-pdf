@@ -1,5 +1,6 @@
 const fs = require("fs");
 const path = require("path");
+const { normalizeDesktopRuntimeSettings } = require("./runtime-settings");
 
 function buildBackendEnv(options = {}) {
   const {
@@ -23,6 +24,7 @@ function buildBackendEnv(options = {}) {
   const inheritHostPythonPath = options.inheritHostPythonPath === true;
   const aiServicePort = options.aiServicePort || 41100;
   const aiServiceRoot = options.aiServiceRoot || path.join(backendRoot, "ai_service");
+  const runtime = normalizeDesktopRuntimeSettings(options.desktopRuntimeConfig);
   const env = {
     ...process.env,
     RUST_API_BIND_HOST: "127.0.0.1",
@@ -31,8 +33,6 @@ function buildBackendEnv(options = {}) {
     RUST_API_KEYS: desktopApiKey,
     RUST_API_DATA_ROOT: dataRoot,
     RUST_API_ROOT: rustApiRoot,
-    RUST_API_NORMAL_MAX_BYTES: String(200 * 1024 * 1024),
-    RUST_API_NORMAL_MAX_PAGES: "300",
     RUST_API_PROJECT_ROOT: backendRoot,
     RUST_API_SCRIPTS_DIR: scriptsDir,
     // 前端 /api/v1/ai/* 由 Rust 反代到 retainpdf-ai
@@ -47,7 +47,14 @@ function buildBackendEnv(options = {}) {
     PYTHONUNBUFFERED: "1",
     PYTHONUTF8: "1",
     PYTHONDONTWRITEBYTECODE: "1",
-    PDF_TRANSLATOR_TRUST_ENV_PROXY: "1",
+    PDF_TRANSLATOR_TRUST_ENV_PROXY: runtime.trustEnvProxy ? "1" : "0",
+    PDF_TRANSLATOR_DEEPSEEK_STREAM: runtime.deepseekStream ? "1" : "0",
+    RUST_API_ALLOW_PRIVATE_PROVIDER_URLS: runtime.allowPrivateProviderUrls ? "1" : "0",
+    RUST_API_MAX_RUNNING_JOBS: String(runtime.maxRunningJobs),
+    RUST_API_DERIVED_CACHE_RETENTION_DAYS: String(runtime.derivedCacheRetentionDays),
+    RETAIN_TRANSLATION_UNIT_CACHE_TTL_DAYS: String(runtime.translationCacheTtlDays),
+    RETAIN_DOMAIN_CONTEXT_CACHE_TTL_DAYS: String(runtime.translationCacheTtlDays),
+    RETAIN_AGENT_REQUEST_CACHE_TTL_DAYS: String(runtime.translationCacheTtlDays),
     RETAIN_PDF_FONT_PATH: bundledFontPath,
     RETAIN_PDF_TITLE_BOLD_FONT_PATH: bundledTitleBoldFontPath,
     RETAIN_PDF_TYPST_FONT_DIRS: bundledTypstFontDir,

@@ -149,27 +149,55 @@ function isObject(value) {
 
 export function normalizeOcrProvider(value) {
   const provider = `${value || ""}`.trim().toLowerCase();
-  return OCR_PROVIDER_DEFINITIONS.some((item) => item.id === provider) ? provider : DEFAULT_OCR_PROVIDER;
+  return /^[a-z][a-z0-9_-]*$/.test(provider) ? provider : DEFAULT_OCR_PROVIDER;
 }
 
 export function getOcrProviderDefinition(provider) {
-  return OCR_PROVIDER_DEFINITIONS.find((item) => item.id === normalizeOcrProvider(provider)) || OCR_PROVIDER_DEFINITIONS[0];
+  const id = normalizeOcrProvider(provider);
+  return OCR_PROVIDER_DEFINITIONS.find((item) => item.id === id) || {
+    ...OCR_PROVIDER_DEFINITIONS[0], id, label: id, tokenField: "", runtimeConfigKey: "",
+    supportsValidation: false, options: [], description: "由服务端环境变量配置",
+  };
 }
 
-export function defaultOcrOptions(provider): Record<string, string | boolean> {
+export type OcrOptionValue = string | number | boolean;
+export const PADDLE_ADVANCED_OPTIONS = [
+  { key: "use_seal_recognition", label: "印章识别", type: "checkbox" },
+  { key: "restructure_pages", label: "跨页重组", type: "checkbox" },
+  { key: "merge_tables", label: "跨页合表", type: "checkbox" },
+  { key: "relevel_titles", label: "标题层级重建", type: "checkbox" },
+];
+export const PADDLE_VL18_OPTIONS = [
+  { key: "use_layout_deform", label: "版面变形检测", type: "checkbox" },
+  { key: "layout_split_formula", label: "独立公式拆分", type: "checkbox" },
+];
+export const PADDLE_THRESHOLD_OPTIONS = [
+  { key: "layout_deform_conf_thresh", label: "变形置信阈值", type: "number", min: 0, max: 1 },
+  { key: "layout_deform_min_roll", label: "最小旋转阈值", type: "number", min: 0 },
+  { key: "layout_deform_min_shear", label: "最小剪切阈值", type: "number", min: 0 },
+  { key: "layout_deform_min_keystone", label: "最小梯形阈值", type: "number", min: 0 },
+];
+export const MINERU_ADVANCED_OPTIONS = [
+  { key: "is_ocr", label: "强制 OCR", type: "checkbox" },
+  { key: "poll_interval", label: "轮询间隔（秒）", type: "number", min: 1, integer: true },
+  { key: "poll_timeout", label: "轮询超时（秒）", type: "number", min: 1, integer: true },
+  { key: "extra_formats", label: "附加格式（逗号分隔，如 docx,html）", type: "text" },
+];
+
+export function defaultOcrOptions(provider): Record<string, OcrOptionValue> {
   const id = normalizeOcrProvider(provider);
-  const defaults: Record<string, string | boolean> = (OCR_PROVIDER_OPTION_DEFAULTS as Record<string, Record<string, string | boolean>>)[id] || {};
+  const defaults = OCR_PROVIDER_OPTION_DEFAULTS[id] || {};
   return { ...defaults };
 }
 
 /**
- * 合并用户配置与默认值。未知 provider 一律归一到默认 provider；
- * 只保留默认值里声明过的键，避免把脏数据带进提交 payload。
+ * 合并用户配置与默认值。仅保留已声明的客户端选项；
+ * 服务端配置的 provider 不接受客户端命令或原始参数。
  */
-export function normalizeOcrOptions(provider, options = {}): Record<string, string | boolean> {
-  const defaults: Record<string, string | boolean> = defaultOcrOptions(provider);
+export function normalizeOcrOptions(provider, options = {}): Record<string, OcrOptionValue> {
+  const defaults = defaultOcrOptions(provider);
   const source = isObject(options) ? options : {};
-  const normalized: Record<string, string | boolean> = {};
+  const normalized: Record<string, OcrOptionValue> = {};
   for (const key of Object.keys(defaults)) {
     const value = (source as Record<string, unknown>)[key];
     if (typeof defaults[key] === "boolean") {
@@ -178,15 +206,33 @@ export function normalizeOcrOptions(provider, options = {}): Record<string, stri
     }
     normalized[key] = typeof value === "string" && value.trim() ? value.trim() : defaults[key];
   }
+  const fields = provider === "paddle"
+    ? [...PADDLE_ADVANCED_OPTIONS, ...PADDLE_VL18_OPTIONS, ...PADDLE_THRESHOLD_OPTIONS]
+    : provider === "mineru" ? MINERU_ADVANCED_OPTIONS : [];
+  for (const field of fields) {
+    const value = source[field.key];
+    if (field.type === "checkbox" && typeof value === "boolean") normalized[field.key] = value;
+    if (field.type === "text" && typeof value === "string" && value.trim()) normalized[field.key] = value.trim();
+    if (field.type === "number" && value !== "" && (typeof value === "number" || typeof value === "string")) {
+      const number = Number(value);
+      if (Number.isFinite(number) && (!field["integer"] || Number.isInteger(number))
+        && number >= (field["min"] ?? 0) && number <= (field["max"] ?? Infinity)) {
+        normalized[field.key] = number;
+      }
+    }
+  }
   return normalized;
 }
 
 /** 归一化整份 ocrOptions 映射：{ [providerId]: { ...options } }。 */
-export function normalizeOcrOptionsMap(source = {}): Record<string, Record<string, string | boolean>> {
+export function normalizeOcrOptionsMap(source = {}): Record<string, Record<string, OcrOptionValue>> {
   const map = isObject(source) ? source : {};
-  const normalized: Record<string, Record<string, string | boolean>> = {};
+  const normalized: Record<string, Record<string, OcrOptionValue>> = {};
   for (const definition of OCR_PROVIDER_DEFINITIONS) {
     normalized[definition.id] = normalizeOcrOptions(definition.id, (map as Record<string, unknown>)[definition.id]);
+  }
+  for (const id of Object.keys(map)) {
+    if (normalizeOcrProvider(id) === id && !Object.hasOwn(normalized, id)) normalized[id] = {};
   }
   return normalized;
 }

@@ -44,6 +44,7 @@ export interface MountUploadFeatureOptions {
   apiPrefix?: string;
   frontMaxBytes: number;
   frontMaxPageCount: number;
+  getUploadLimits?: () => Promise<{ maxBytes: number; maxPages: number }>;
   countPdfPages?: (file: File) => Promise<number> | number;
   defaultFileLabel: string;
   collectUploadFormData: (file: File) => FormData | unknown;
@@ -74,6 +75,7 @@ export function mountUploadFeature({
   apiPrefix,
   frontMaxBytes,
   frontMaxPageCount,
+  getUploadLimits,
   countPdfPages,
   defaultFileLabel,
   collectUploadFormData,
@@ -92,6 +94,7 @@ export function mountUploadFeature({
 }: MountUploadFeatureOptions) {
   const BALANCE_CHECK_TIMEOUT_MS = 12000;
   const uploadState = uploadStatePort || getUploadStatePort();
+  let selectionVersion = 0;
 
   function emptyUploadState(): UploadState {
     return {
@@ -121,6 +124,7 @@ export function mountUploadFeature({
   }
 
   function resetUploadSession() {
+    selectionVersion++;
     const snapshot = uploadState.reset?.() || readUploadState();
     resetUploadedFile?.();
     resetUploadProgress?.();
@@ -255,6 +259,7 @@ export function mountUploadFeature({
   }
 
   async function handleFileSelected() {
+    const version = ++selectionVersion;
     const file = viewPort.selectedFile();
     uploadState.reset?.();
     resetUploadedFile();
@@ -266,28 +271,34 @@ export function mountUploadFeature({
     if (!file) {
       return;
     }
-    if (file.size > frontMaxBytes) {
-      setText("error-box", `当前前端限制为 ${formatByteLimit(frontMaxBytes)} 以内 PDF`);
+    const limits = getUploadLimits ? await getUploadLimits() : { maxBytes: frontMaxBytes, maxPages: frontMaxPageCount };
+    if (version !== selectionVersion) return;
+    const maxBytes = limits.maxBytes;
+    const maxPages = limits.maxPages;
+    if (maxBytes > 0 && file.size > maxBytes) {
+      setText("error-box", `当前 OCR 引擎限制为 ${formatByteLimit(maxBytes)} 以内 PDF`);
       viewPort.showUploadStatus("文件超出大小限制");
       return;
     }
-    if (frontMaxPageCount && countPdfPages) {
+    if (maxPages && countPdfPages) {
       viewPort.showUploadStatus("正在校验页数…");
       try {
         const localPageCount = await countPdfPages(file);
+          if (version !== selectionVersion) return;
         if (!Number.isFinite(localPageCount) || localPageCount <= 0) {
           setText("error-box", "PDF 解析失败，请检查文件是否损坏或可访问性异常。");
           viewPort.showUploadStatus("文件校验失败");
           clearFileInputValue();
           return;
         }
-        if (localPageCount > frontMaxPageCount) {
-          setText("error-box", `PDF 页数超过限制：最多 ${frontMaxPageCount} 页`);
+        if (localPageCount > maxPages) {
+          setText("error-box", `PDF 页数超过限制：最多 ${maxPages} 页`);
           viewPort.showUploadStatus("文件超出页数限制");
           clearFileInputValue();
           return;
         }
       } catch (err) {
+        if (version !== selectionVersion) return;
         setText("error-box", buildErrorDiagnostic(err, {
           operation: "校验 PDF 文件",
           details: {
@@ -311,9 +322,10 @@ export function mountUploadFeature({
         collectUploadFormData(file),
         setUploadProgress,
       );
+      if (version !== selectionVersion) return;
       const uploadedPageCount = Number(payload.page_count || 0);
-      if (frontMaxPageCount > 0 && uploadedPageCount > frontMaxPageCount) {
-        setText("error-box", `PDF 页数超过限制：最多 ${frontMaxPageCount} 页`);
+      if (maxPages > 0 && uploadedPageCount > maxPages) {
+        setText("error-box", `PDF 页数超过限制：最多 ${maxPages} 页`);
         viewPort.showUploadStatus("文件超出页数限制");
         clearFileInputValue();
         resetUploadedFile();
@@ -358,6 +370,7 @@ export function mountUploadFeature({
           });
       }
     } catch (err) {
+      if (version !== selectionVersion) return;
       resetUploadedFile();
       clearFileInputValue();
       setText("error-box", buildErrorDiagnostic(err, {
@@ -374,6 +387,21 @@ export function mountUploadFeature({
     }
   }
 
+  async function validateUploadLimits() {
+    if (!getUploadLimits || !workflowNeedsUpload()) return true;
+    const { maxBytes, maxPages } = await getUploadLimits();
+    const snapshot = readUploadState();
+    if (maxBytes > 0 && snapshot.uploadedBytes > maxBytes) {
+      setText("error-box", `当前 OCR 引擎限制为 ${formatByteLimit(maxBytes)} 以内 PDF，请切换引擎或重新上传。`);
+      return false;
+    }
+    if (maxPages > 0 && snapshot.uploadedPageCount > maxPages) {
+      setText("error-box", `当前 OCR 引擎最多支持 ${maxPages} 页，请切换引擎或重新上传。`);
+      return false;
+    }
+    return true;
+  }
+
   return {
     applyPageRanges,
     clearPageRanges,
@@ -385,5 +413,6 @@ export function mountUploadFeature({
     renderPageRangeSummary,
     resetUploadSession,
     validatePageRanges,
+    validateUploadLimits,
   };
 }

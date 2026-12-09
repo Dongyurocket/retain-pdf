@@ -93,6 +93,7 @@ export function createReaderAskAnswerer({
     regenerate = false,
     userMessageId = "",
     assistantMessageId = "",
+    forceCompress = false,
     /** 取消信号：中止 SSE；aborted 后不回写会话粘性（防旧流污染新会话） */
     signal = null,
   } = {}) {
@@ -126,7 +127,9 @@ export function createReaderAskAnswerer({
       assistantMessageId: `${assistantMessageId || ""}`.trim(),
       onToolEvent,
       onAnswerDelta,
+      forceCompress,
       llmApiKey: apiKey,
+      llmUrl: `${config.url || ""}`.trim(),
       llmBaseUrl: `${config.baseUrl || ""}`.trim(),
       llmModel: `${config.model || ""}`.trim(),
       signal,

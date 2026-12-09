@@ -7,6 +7,35 @@
 
 ## [Unreleased]
 
+## [v5.0.0] - 2026-12-10
+
+### 新增
+
+- **前端配置中心三层重构与能力全量补全**：
+  - 设置中心新增「翻译与 Agent」「渲染与排版」「运行与存储」三大面板（保留既有 DOM 测试契约）。
+  - 渲染与排版全量接入 `render.*` 14 项参数（排版引擎 `typst` / `rpr_fit`、渲染模式、底本清理策略 `pikepdf_text_strip` / `typst_fill`、字体族、字号统一、字号/行距系数、压缩 DPI、编译并发、内框收缩），并将 `render.toc_mode`（目录原位矢量替换）、`render.symbol_replace`（符号表原位替换）、`render.rpr_font_weight` 升格为正式 API 可选字段。
+  - 翻译与 Agent 面板补齐 `precise` 翻译模式、`memory_mode`、`rule_profile_name`、`skip_title_translation`、`translation.options.repair_profile`（`fast` / `quality`），以及 `translation-agent`、`table-agent`、`toc-agent` 三大独立精翻流水线配置与成本/多模态提示。
+  - 新增只读能力探针 `GET /api/v1/capabilities`，自动探测本机 Node ≥22.8、`rpr_fit`、`scan_ocr` 与各 OCR Provider 生效限额，防止静默回退与前端硬编码误拒。
+- **阶段重试带参原地重渲染与诊断导出闭环**：
+  - 上传选项升级为单次任务覆写（词表/档位/引擎/仅翻译 `workflow=translate`）；阶段重试支持「调整排版参数并原地重渲染（`create_new_job=false`）」与「使用最新设置重翻」，状态主卡补齐「彻底重跑」。
+  - 状态详情与独立详情页 (`pages/detail`) 均接入 `render_diagnostics` 渲染诊断、翻译调试（含单条 `replay`）与统一产物导出中心（译文 PDF、双栏对照 PDF、双语 Markdown ZIP、整包 ZIP、归一化 JSON 与报告）。
+- **动态 OCR、运行环境治理与阅读协作闭环**：
+  - 接入 `GET /api/v1/providers/ocr` 动态发现，支持 `local` 命令式 Provider 只读选用；Paddle 面板开放 VL-1.8 形变矫正/阈值/公式拆分与跨页后处理风险提示；MinerU 面板补齐 `is_ocr` / 轮询 / `extra_formats` 配置。
+  - 新增「运行与存储」Tab 展示字体与 Typst 运行时资产状态与按需下载；桌面端支持系统代理、LLM 流式、私网端点放行、并发任务数、缓存保留天数设置及「重启本地后端服务」IPC。
+  - 新 `react-pdf` 阅读器打通服务端收藏 CRUD 闭环（选区摘录、备注编辑、删除），补齐 AI 问答独立模型配置（含 Full URL）与长会话「压缩历史记忆」（`force_compress=true`）。
+
+### 修复
+
+- **P0 伪配置与配置链路断链清零**：修复 `rules.ts` 静默丢弃 9 项翻译参数、`workers=0` 被强改为 `100`、请求超时与进程墙超时混淆、前后端 `context_mode` / `glossary_mode` 枚举值失配（`none/full` → `off/all`）与桌面端保存异步回刷。
+- **书架与上传/术语表/后端契约修复**：书架详情翻译补齐 `render`/`runtime`、术语表、凭据预检、`Idempotency-Key` 与 `409 derived_job_active` 切转；修复术语表编辑器「备注/语境」列错位与 `TXT_TEMPLATE` 缺换行；补齐 MinerU `/api/v4/file-urls/batch` 本地上传 `enable_formula`/`enable_table`/`language`/`extra_formats`/`is_ocr` 负载，修复 `SOURCE_CLEANUP_STRATEGIES` 重复项并补全原地重渲染参数安全校验与回滚。
+
+### 验证
+
+- 前端 `typecheck`、`build`、`npm test`（`836 passed`）、`visual:check`（`25/25 passed`）；桌面端 `npm test`（`35 passed`）与 `verify-frontend-sync` 全部通过。
+- Rust API `cargo test`（`417 passed / 0 warnings`）、`check_architecture.py` 通过；Python 全量测试 `1415 passed / 3 skipped`、`check_pipeline_architecture.py` 通过、`ai_service` `35 passed`。
+
+[v5.0.0]: https://github.com/Dongyurocket/retain-pdf/releases/tag/v5.0.0
+
 ## [v4.4.0] - 2026-12-09
 
 ### 变更

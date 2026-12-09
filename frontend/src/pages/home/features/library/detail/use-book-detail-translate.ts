@@ -2,6 +2,7 @@
 // 进度只在 bd-job-status-inner，不打开工作流弹窗。
 
 import { useEffect, useState } from "react";
+import { fetchGlossariesApi, API_PREFIX } from "../../../composition/external.js";
 
 /**
  * @param {object} options
@@ -22,6 +23,15 @@ export function useBookDetailTranslate({
   setError,
   onTranslateStarted,
 }: any) {
+  const [glossaries, setGlossaries] = useState<any[]>([]);
+  const [glossaryId, setGlossaryId] = useState("");
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    setGlossaryId("");
+    fetchGlossariesApi(API_PREFIX).then((result: any) => { if (active) setGlossaries(result.items || []); }).catch(() => { if (active) setGlossaries([]); });
+    return () => { active = false; };
+  }, [open, documentId]);
   const [rangeOn, setRangeOn] = useState(false);
   const [startPage, setStartPage] = useState("1");
   const [endPage, setEndPage] = useState("");
@@ -58,6 +68,7 @@ export function useBookDetailTranslate({
       payload.ocr = { page_ranges: `${s}-${e}` };
       payload.translation = { start_page: s, end_page: e };
     }
+    if (glossaryId) payload.translation = { ...payload.translation, glossary_id: glossaryId === "__off__" ? "" : glossaryId };
     // 先切到翻译 Tab，保证 bd-job-status-inner 在视口内再接进度
     onTranslateStarted?.();
     await withBusy(
@@ -73,6 +84,7 @@ export function useBookDetailTranslate({
   }
 
   return {
+    glossaries, glossaryId, setGlossaryId,
     rangeOn,
     startPage,
     endPage,

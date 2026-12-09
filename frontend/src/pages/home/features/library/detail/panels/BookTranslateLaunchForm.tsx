@@ -4,6 +4,9 @@
 import { btn, IconLanguages } from "./ui.jsx";
 
 export type BookTranslateLaunchFormProps = {
+  glossaries?: Array<{ glossary_id?: string; name?: string }>;
+  glossaryId?: string;
+  onGlossaryChange?: (value: string) => void;
   canTranslate: boolean;
   readerAvailable?: boolean;
   isActive?: boolean;
@@ -21,6 +24,7 @@ export type BookTranslateLaunchFormProps = {
 };
 
 export function BookTranslateLaunchForm({
+  glossaries = [], glossaryId = "", onGlossaryChange,
   canTranslate,
   readerAvailable = false,
   isActive = false,
@@ -86,6 +90,13 @@ export function BookTranslateLaunchForm({
               </span>
             </div>
           ) : null}
+          <label>术语表
+            <select aria-label="翻译术语表" value={glossaryId} onChange={(event) => onGlossaryChange?.(event.target.value)}>
+              <option value="">使用全局设置</option>
+              <option value="__off__">不使用术语表</option>
+              {glossaries.map((item) => <option key={item.glossary_id} value={item.glossary_id}>{item.name}</option>)}
+            </select>
+          </label>
           <button
             id="book-detail-translate-btn"
             type="button"

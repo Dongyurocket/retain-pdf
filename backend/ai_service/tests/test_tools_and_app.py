@@ -249,6 +249,49 @@ class FakeAgent(RetrievalAgent):
         )
 
 
+def test_ask_full_url_override_reaches_request_chat_without_leaking(monkeypatch):
+    import retainpdf_ai.app as app_module
+
+    captured = []
+    monkeypatch.setattr(
+        app_module, "build_deepseek_chat_fn",
+        lambda settings: captured.append(settings) or (lambda *_: {}),
+    )
+    settings = Settings(
+        api_keys=frozenset({"test-key"}),
+        llm_api_key="test", llm_url="https://default.example/chat",
+    )
+    agent = FakeAgent()
+    client = TestClient(build_app(settings, agent=agent, rust=FakeRust()))
+    response = client.post(
+        "/v1/ask",
+        json={"question": "q", "llm_url": "https://proxy.example/full/chat",
+              "llm_api_key": "separate-ask-key", "llm_model": "separate-ask-model",
+              "llm_base_url": "https://proxy.example/v1"},
+        headers={"X-API-Key": "test-key"},
+    )
+    assert response.status_code == 200
+    assert captured[-1].llm_url == "https://proxy.example/full/chat"
+    assert captured[-1].llm_api_key == "separate-ask-key"
+    assert captured[-1].llm_model == "separate-ask-model"
+    assert captured[-1].llm_base_url == "https://proxy.example/v1"
+    assert settings.llm_url == "https://default.example/chat"
+    assert settings.llm_api_key == "test"
+    response = client.post("/v1/ask", json={"question": "ordinary request", "llm_api_key": "test"},
+                           headers={"X-API-Key": "test-key"})
+    assert response.status_code == 200
+    assert captured[-1].llm_url == settings.llm_url
+    assert captured[-1].llm_api_key == settings.llm_api_key
+    response = client.post("/v1/ask", json={
+        "question": "separate base endpoint", "llm_api_key": "ask-key",
+        "llm_base_url": "https://independent.example/v1", "llm_model": "ask-model",
+    }, headers={"X-API-Key": "test-key"})
+    assert response.status_code == 200
+    assert captured[-1].llm_url == ""
+    assert captured[-1].llm_base_url == "https://independent.example/v1"
+    assert settings.llm_url == "https://default.example/chat"
+
+
 def test_ask_endpoint_requires_api_key_and_returns_citations():
     settings = Settings(api_keys=frozenset({"test-key"}), llm_api_key="env-llm-key")
     app = build_app(settings, agent=FakeAgent())
@@ -469,7 +512,7 @@ def test_persist_failure_surfaces_in_done_payload():
     assert ok.json()["data"]["persisted"] is True
 
 
-def test_ask_force_compress_emits_compress_event_and_summary():
+def test_ask_force_compress_emits_compress_event_and_summary(monkeypatch):
     """B2: force_compress 时 SSE 先 compress，再 tool/done；摘要落库。"""
     settings = Settings(
         api_keys=frozenset({"test-key"}),
@@ -478,6 +521,10 @@ def test_ask_force_compress_emits_compress_event_and_summary():
         memory_compress_after_turns=100,
     )
     rust = FakeRust()
+    import retainpdf_ai.app as app_module
+    request_settings = []
+    monkeypatch.setattr(app_module, "build_deepseek_chat_fn",
+                        lambda config, **_kwargs: request_settings.append(config) or (lambda *_: {}))
     # 预置长对话
     created = rust.create_conversation(title="t", document_id="doc-a")
     cid = created["conversation_id"]
@@ -501,6 +548,9 @@ def test_ask_force_compress_emits_compress_event_and_summary():
             "document_id": "doc-a",
             "conversation_id": cid,
             "force_compress": True,
+            "llm_url": "https://ask.example/full",
+            "llm_api_key": "independent-key",
+            "llm_model": "ask-model",
         },
         headers={"X-API-Key": "test-key"},
     ) as response:
@@ -516,6 +566,9 @@ def test_ask_force_compress_emits_compress_event_and_summary():
     assert compress["dropped_turns"] >= 1
     assert events[-1]["type"] == "done"
     assert events[-1]["memory"]["had_summary"] is True
+    assert request_settings[-1].llm_url == "https://ask.example/full"
+    assert request_settings[-1].llm_api_key == "independent-key"
+    assert request_settings[-1].llm_model == "ask-model"
     # 摘要已写入
     assert any(
         str(m.get("content") or "").startswith("【对话摘要】")

@@ -29,7 +29,9 @@ _STORE_LOCKS: dict[Path, threading.Lock] = {}
 
 
 def _lock_for_path(path: Path) -> threading.Lock:
-    resolved = path.resolve()
+    # Resolve the directory only: resolving an existing file briefly opens it
+    # on Windows, which can race another writer's atomic replacement.
+    resolved = path.parent.resolve() / path.name
     with _STORE_LOCKS_GUARD:
         lock = _STORE_LOCKS.get(resolved)
         if lock is None:

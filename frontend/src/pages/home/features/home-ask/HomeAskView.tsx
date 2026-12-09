@@ -47,6 +47,7 @@ export function HomeAskView() {
     switchSession,
     removeSession,
     renameSession,
+    compressHistory,
   } = useHomeAskRuntime();
   const [scopes, setScopes] = useState<HomeAskScope[]>([]);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(loadSidebarCollapsed);
@@ -145,6 +146,10 @@ export function HomeAskView() {
           </div>
         ) : (
           <>
+            <div className="home-ask-memory-actions">
+              <button type="button" className="app-button secondary" disabled={missingLlmKey || isRunning || sessionBusy || !conversationId}
+                onClick={() => void compressHistory()}>压缩历史记忆</button>
+            </div>
             <div className="home-ask-scroll">
               <HomeAskThread messages={messages} isRunning={isRunning} />
             </div>

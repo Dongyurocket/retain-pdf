@@ -10,9 +10,21 @@ import {
   getMockDocumentByJobId,
 } from "../mock/documents.js";
 import { buildJobDetailEndpoint, submitJson } from "./http.js";
+import { ensureRenderEngineAvailable } from "./capabilities.js";
+import { fetchJobPayload } from "./jobs-query.js";
 
 export async function fetchJobDiagnostics(jobId, apiPrefix) {
   if (isMockMode()) {
+    if (new URLSearchParams(window.location.search).get("diagnostics") === "render") {
+      return { job_id: jobId, render_diagnostics: {
+        render_engine_metadata: { requested: "rpr_fit", effective: "typst",
+          fallback_reason: "node_unavailable", fallback_message: "本机 Node 版本低于 22.8，已使用 Typst" },
+        typst_cover_fallback_pages: { count: 2, head: [2, 5], tail: [] },
+        typst_cover_fallback_items: { count: 3, head: ["p002-b002", "p005-b004", "p005-b007"], tail: [] },
+        toc_replace: { replaced_pages: 2, replaced_items: 8 },
+        symbol_replace: { replaced_pages: 1, replaced_items: 3 },
+      } };
+    }
     // 与 mock/job.js 的 failure 字段保持同源,避免详情弹窗(读 job.failure)
     // 与 detail 页(读本端点)在 mock 下显示不一致
     if (currentMockScenario() !== "failed") {
@@ -158,6 +170,12 @@ export async function retryJobStage(
     };
   }
   const url = `${buildJobDetailEndpoint(jobId, apiPrefix)}/retry-stage`;
+  let retryRender = payload?.overrides?.render;
+  if (!retryRender?.engine) {
+    const source = await fetchJobPayload(jobId, apiPrefix) as Record<string, any>;
+    retryRender = { ...source?.request_payload?.render, ...retryRender };
+  }
+  await ensureRenderEngineAvailable(retryRender);
   const request = {
     stage: normalizedStage,
     ...payload,

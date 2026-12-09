@@ -9,9 +9,12 @@ import {
   API_PREFIX,
   APP_EVENTS,
   fetchFavorites,
+  patchFavorite,
+  deleteFavorite,
 } from "../../../composition/external.js";
 import { useHomeServices } from "../../../home-services-context.js";
 import { EmptyState } from "../../../../../shared/icons/EmptyState.jsx";
+import { FavoriteActions } from "../../../../../shared/react/FavoriteActions.js";
 
 type FavoriteItem = {
   favorite_id?: string;
@@ -146,6 +149,13 @@ export function FavoritesView() {
                   <p className="favorites-card-quote">{quote || "（无摘录文本）"}</p>
                   {note ? <p className="favorites-card-note">{note}</p> : null}
                 </button>
+                <FavoriteActions note={note} onSave={async (nextNote) => {
+                  await patchFavorite(API_PREFIX, id, { note: nextNote });
+                  setItems((previous) => previous.map((entry) => entry.favorite_id === id ? { ...entry, note: nextNote } : entry));
+                }} onDelete={async () => {
+                  await deleteFavorite(API_PREFIX, id);
+                  setItems((previous) => previous.filter((entry) => entry.favorite_id !== id));
+                }} />
               </li>
             );
           })}

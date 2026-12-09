@@ -11,7 +11,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from services.translation.llm.domain_context import infer_domain_context
+from services.translation.llm.domain_context import infer_domain_context, active_llm_config_scope
 
 
 SCHEMA_VERSION = "domain-prewarm.stage.v1"
@@ -42,13 +42,14 @@ def run(spec: dict[str, Any]) -> str:
     if not api_key:
         return "skipped: translation API key is unavailable"
 
-    context = infer_domain_context(
-        source_pdf_path=source_pdf,
-        api_key=api_key,
-        model=str(params.get("model") or ""),
-        base_url=str(params.get("base_url") or ""),
-        output_dir=None,
-    )
+    with active_llm_config_scope(url=str(params.get("url") or "")):
+        context = infer_domain_context(
+            source_pdf_path=source_pdf,
+            api_key=api_key,
+            model=str(params.get("model") or ""),
+            base_url=str(params.get("base_url") or ""),
+            output_dir=None,
+        )
     domain = str(context.get("domain") or "").strip() or "unknown"
     return f"done: domain={domain}"
 

@@ -4,12 +4,15 @@ import { useCallback, useEffect, useState } from "react";
 import { Bookmark } from "lucide-react";
 import {
   API_PREFIX,
-  createReaderServerFavoritesPort,
+  fetchDocumentByJobId,
   fetchFavorites,
+  patchFavorite,
+  deleteFavorite,
   normalizeServerFavorite,
   type ServerFavorite,
 } from "../../external.js";
 import { ReaderFloatShell } from "./ReaderFloatShell.js";
+import { FavoriteActions } from "../../../../shared/react/FavoriteActions.js";
 
 export type ReaderFavoritesPanelProps = {
   open: boolean;
@@ -49,11 +52,10 @@ export function ReaderFavoritesPanel({
     setError("");
     try {
       let list: ServerFavorite[] = [];
-      if (jobId) {
-        const port = createReaderServerFavoritesPort({ jobId });
-        list = await port.loadServerFavorites();
-      } else if (documentId) {
-        const res = (await fetchFavorites(API_PREFIX, { documentId })) as { favorites?: unknown[] };
+      const resolvedDocumentId = documentId || (await fetchDocumentByJobId(API_PREFIX, jobId))?.document_id;
+      if (!resolvedDocumentId) throw new Error("无法关联当前文档，请刷新后重试。");
+      {
+        const res = (await fetchFavorites(API_PREFIX, { documentId: resolvedDocumentId })) as { favorites?: unknown[] };
         const { favorites = [] } = res || {};
         list = (Array.isArray(favorites) ? favorites : [])
           .map((raw) => normalizeServerFavorite(raw))
@@ -71,6 +73,9 @@ export function ReaderFavoritesPanel({
   useEffect(() => {
     if (!open) return;
     void reload();
+    const refresh = () => { void reload(); };
+    document.addEventListener("retainpdf:favorites-changed", refresh);
+    return () => document.removeEventListener("retainpdf:favorites-changed", refresh);
   }, [open, reload]);
 
   return (
@@ -78,7 +83,7 @@ export function ReaderFavoritesPanel({
       id="reader-favorites-panel"
       open={open}
       title="摘录"
-      subtitle="本书云端收藏 · 本地保存"
+      subtitle="本书服务端收藏"
       titleIcon={<Bookmark size={14} strokeWidth={2.25} aria-hidden />}
       storageKey="retainpdf.reader.favorites-float.pos.v1"
       ariaLabel="摘录"
@@ -105,7 +110,7 @@ export function ReaderFavoritesPanel({
         <p className="reader-notes-empty">正在加载摘录…</p>
       ) : items.length === 0 ? (
         <p className="reader-notes-empty">
-          暂无摘录。在阅读时选中文字添加批注，或从主页收藏跳转过来。
+          暂无摘录。选中文字后点击“加入收藏 / 摘录”。
         </p>
       ) : (
         items.map((item) => (
@@ -124,6 +129,13 @@ export function ReaderFavoritesPanel({
             </div>
             <p className="reader-notes-quote">{item.quoteText}</p>
             {item.note ? <p className="reader-notes-note" style={{ cursor: "default" }}>{item.note}</p> : null}
+            <FavoriteActions note={item.note} onSave={async (note) => {
+              await patchFavorite(API_PREFIX, item.favoriteId, { note });
+              setItems((previous) => previous.map((entry) => entry.favoriteId === item.favoriteId ? { ...entry, note } : entry));
+            }} onDelete={async () => {
+              await deleteFavorite(API_PREFIX, item.favoriteId);
+              setItems((previous) => previous.filter((entry) => entry.favoriteId !== item.favoriteId));
+            }} />
           </article>
         ))
       )}

@@ -32,8 +32,8 @@ export function GlossaryEditor({ entries, onFieldChange, onRemoveRow }) {
           <tr>
             <th className="glossary-col-source">原词</th>
             <th className="glossary-col-target">译文</th>
-            <th className="glossary-col-note">备注</th>
             <th>语境</th>
+            <th className="glossary-col-note">备注</th>
             <th className="glossary-col-level">类型</th>
             <th className="glossary-col-match">匹配</th>
             <th className="glossary-col-action"></th>

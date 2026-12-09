@@ -611,6 +611,14 @@ export function deleteMockFavorite(favoriteId: string): { favorite_id: string } 
   return { favorite_id: favoriteId };
 }
 
+export function patchMockFavorite(favoriteId: string, payload: { note?: string }): { updated: true } {
+  if (typeof payload.note !== "string") throw new Error("note 为必填。(400)");
+  const item = favorites().find((entry) => entry.favorite_id === favoriteId);
+  if (!item) throw new Error("未找到该收藏。(404)");
+  item.note = payload.note;
+  return { updated: true };
+}
+
 export function countMockFavoritesByJob(jobId: string): number {
   return favorites().filter((item) => item.job_id === `${jobId || ""}`.trim()).length;
 }

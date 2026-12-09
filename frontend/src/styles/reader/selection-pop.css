@@ -5,7 +5,7 @@
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   position: fixed;
   z-index: 55;
-  width: min(280px, calc(100vw - 24px));
+  width: min(320px, calc(100vw - 24px));
   transform: translateX(-50%);
   pointer-events: auto;
   filter: drop-shadow(0 14px 32px color-mix(in srgb, var(--shadow-color) 16%, transparent));

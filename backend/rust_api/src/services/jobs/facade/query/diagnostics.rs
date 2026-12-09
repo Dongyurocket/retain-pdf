@@ -70,11 +70,13 @@ fn load_render_diagnostics(
     let path = resolve_pipeline_summary(job, data_root)?;
     let data = std::fs::read_to_string(path).ok()?;
     let summary: serde_json::Value = serde_json::from_str(&data).ok()?;
-    let diagnostics = summary.get("render_diagnostics")?;
-    if diagnostics.is_null() {
-        return None;
+    let mut diagnostics = summary.get("render_diagnostics")
+        .filter(|value| value.is_object()).cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
+    if let Some(engine) = summary.get("render_engine").filter(|value| value.is_object()) {
+        diagnostics["render_engine_metadata"] = engine.clone();
     }
-    Some(diagnostics.clone())
+    if diagnostics.as_object()?.is_empty() { None } else { Some(diagnostics) }
 }
 
 fn build_resume_plan_view(job: &JobSnapshot) -> JobResumePlanView {

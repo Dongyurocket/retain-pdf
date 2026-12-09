@@ -12,6 +12,7 @@ import { useCallback } from "react";
 import { useStoreSnapshot } from "../../../../shared/react/use-store.js";
 import { useHomeServices } from "../../home-services-context.js";
 import { APP_EVENTS } from "../../composition/external.js";
+import { useOcrUploadLimits } from "./use-ocr-upload-limits.js";
 
 function CredentialGate({ visible }) {
   function handleGateAction(event) {
@@ -112,6 +113,7 @@ function TranslationBudgetNote({ budget }) {
 }
 
 export function HeroUpload() {
+  const limits = useOcrUploadLimits();
   const services = useHomeServices();
   const upload = useStoreSnapshot(services.stores.uploadView);
   const workflow = useStoreSnapshot(services.stores.workflowView);
@@ -178,8 +180,8 @@ export function HeroUpload() {
         <em id="upload-help" className={upload.helpVisible ? "" : "hidden"}>{upload.help}</em>
         <div className={`upload-meta upload-meta-inline${upload.tileEnabled ? "" : " hidden"}`}>
           <span>单个 PDF</span>
-          <span>最大 50MB</span>
-          <span>最多 999 页</span>
+          <span>{limits.byteLabel}</span>
+          <span>{limits.pageLabel}</span>
         </div>
         <div id="upload-status" className={`upload-status${upload.statusVisible ? "" : " hidden"}`}>
           {upload.status}

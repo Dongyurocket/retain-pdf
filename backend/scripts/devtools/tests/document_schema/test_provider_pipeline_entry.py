@@ -352,6 +352,7 @@ def test_provider_pipeline_discovers_configured_local_provider(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-local-provider-key")
     job_root = tmp_path / "20260616-provider-local-dynamic"
     job_dirs = resolve_job_dirs(job_root)
     ensure_job_dirs(job_dirs)

@@ -45,6 +45,8 @@ export function ReaderAiPanel({
     removeSession,
     renameSession,
     branchFromAnswer,
+    compressHistory,
+    messages,
   } = useReaderAskRuntime({
     jobId,
     enabled,
@@ -100,6 +102,10 @@ export function ReaderAiPanel({
             onDelete={removeSession}
             onRename={renameSession}
           />
+          <div className="reader-ai-memory-actions">
+            <button type="button" className="reader-notes-export" disabled={sessionBusy || isRunning || messages.length === 0}
+              onClick={() => void compressHistory()}>压缩历史记忆</button>
+          </div>
           {branchNotice ? (
             <div className="aui-session-banner" role="status">
               {branchNotice}

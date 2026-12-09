@@ -31,12 +31,15 @@ export type AppStore = Store;
 // ── Features ──────────────────────────────────────────────────────────
 
 export type WorkflowFeature = {
+  saveConfiguration: (patch: Record<string, unknown>) => Promise<void>;
+  getTaskOverrides: () => Record<string, any>;
+  setTaskOverrides: (patch: Record<string, unknown>) => void;
   applyWorkflowMode: () => void;
   buildTranslateJobConfig: (pageRanges?: string) => TranslateDocumentPayload | Record<string, unknown>;
   collectRunPayload: () => unknown;
   currentRenderSourceJobId: () => string;
   currentWorkflow: () => string;
-  currentBudgetState: (workflow?: string) => unknown;
+  currentBudgetState: (workflow?: string, documentOptions?: { pageRanges?: string; pageCount?: number }) => unknown;
   developerConfigWithDefaults: () => Record<string, unknown>;
   loadGlossaryOptions: (options?: unknown) => unknown;
   refreshSubmitControls: () => void;
@@ -60,6 +63,7 @@ export type UploadFeature = {
   renderPageRangeSummary: () => void;
   resetUploadSession: () => void;
   validatePageRanges: () => boolean;
+  validateUploadLimits?: () => Promise<boolean>;
 };
 
 export type BrowserCredentialsFeature = {
@@ -101,7 +105,7 @@ export type JobRuntimeFeature = {
   cancelCurrentJob: () => unknown;
   currentJobId: () => string;
   fetchJob: (jobId?: string) => Promise<unknown> | unknown;
-  retryStage: (stage: string, options?: { jobId?: string; forceFullReprocess?: boolean }) => unknown;
+  retryStage: (stage: string, options?: { jobId?: string; forceFullReprocess?: boolean; createNewJob?: boolean; overrides?: Record<string, unknown> }) => unknown;
   returnToHome: () => void;
   startPolling: (jobId: string, options?: StartPollingOptions) => unknown;
   stopPolling: () => void;

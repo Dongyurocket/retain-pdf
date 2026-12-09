@@ -22,6 +22,7 @@ class Settings:
     rust_api_base: str = "http://127.0.0.1:41000"
     rust_api_key: str = ""
     # LLM(DeepSeek 或兼容端点)
+    llm_url: str = ""
     llm_base_url: str = "https://api.deepseek.com/v1"
     llm_model: str = "deepseek-flash"
     llm_api_key: str = ""

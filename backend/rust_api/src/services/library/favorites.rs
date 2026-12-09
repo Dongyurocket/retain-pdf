@@ -37,9 +37,9 @@ pub fn create_favorite(
     };
     let job_id = requested_job_id
         .or(document.active_job_id.clone())
-        .ok_or_else(|| {
-            AppError::bad_request("document has no active job; pass job_id explicitly")
-        })?;
+        // Source-only library documents can also hold persistent excerpts.
+        // An empty job anchor keeps the favorite attached to document_id/page.
+        .unwrap_or_default();
     if payload.quote_text.trim().is_empty() {
         return Err(AppError::bad_request("quote_text must not be empty"));
     }

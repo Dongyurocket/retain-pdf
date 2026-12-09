@@ -137,9 +137,10 @@ def _node_version(node: str, *, electron_as_node: bool) -> str:
             [node, "-p", "process.versions.node"],
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=1,
             env=env,
             shell=False,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise RprEngineUnavailable("node_not_runnable", f"node 无法运行：{type(exc).__name__}: {exc}") from exc
@@ -185,6 +186,17 @@ def resolve_engine_runtime(entry_script: str = "rpr-fit.js") -> RprEngineRuntime
     node, electron_as_node = _resolve_node()
     version_text = _node_version(node, electron_as_node=electron_as_node)
     version = _parse_version(version_text)
+    # Desktop currently bundles Node 20 via Electron. Option A permits a ready
+    # system Node without upgrading Electron; use the same resolver for probing
+    # and execution so the advertised capability is actually runnable.
+    if version is not None and version < MIN_NODE_VERSION and electron_as_node:
+        system_node = shutil.which("node")
+        if system_node and Path(system_node).resolve() != Path(node).resolve():
+            system_version_text = _node_version(system_node, electron_as_node=False)
+            system_version = _parse_version(system_version_text)
+            if system_version is not None and system_version >= MIN_NODE_VERSION:
+                node, electron_as_node = system_node, False
+                version_text, version = system_version_text, system_version
     if version is None:
         raise RprEngineUnavailable("node_version_unknown", f"读不出 node 版本：{version_text!r}")
     if version < MIN_NODE_VERSION:

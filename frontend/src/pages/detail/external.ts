@@ -36,3 +36,20 @@ export {
   showDownloadPreparing,
   updateDownloadProgress,
 } from "../../js/utils/download-feedback.js";
+export { API_PREFIX } from "../../js/config/api-constants.js";
+export { fetchJobStageActions, retryJobStage } from "../../js/api/jobs-actions.js";
+export {
+  fetchTranslationDiagnostics, fetchTranslationItems, fetchTranslationItem, replayTranslationItem,
+} from "../../js/api/translation-debug.js";
+export { createTranslationState } from "../../js/features/status-detail/translation-state.js";
+export { createStatusDetailTranslationDataPort } from "../../js/features/status-detail/translation-data-port.js";
+export { createStatusDetailTranslationTabCoordinator } from "../../js/features/status-detail/translation-tab-coordinator.js";
+export {
+  buildJobArtifactUrl, fetchJobSideBySide, fetchJobBundle, fetchJobNormalizedDocument,
+  fetchJobNormalizationReport,
+} from "../../js/api/jobs-artifacts.js";
+export { RenderDiagnosticsPanel } from "../../shared/react/RenderDiagnosticsPanel.jsx";
+export { ArtifactExportPanel } from "../../shared/react/ArtifactExportPanel.jsx";
+export { TranslationDebugTab } from "../home/features/status-detail/TranslationDebugTab.jsx";
+
+export { downloadJobArtifact } from "../../js/features/artifact-downloads/job-export.js";

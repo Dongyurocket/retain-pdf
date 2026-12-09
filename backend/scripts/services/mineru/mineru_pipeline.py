@@ -7,6 +7,7 @@ import json
 sys.path.append(str(Path(__file__).resolve().parents[2]))
 
 from foundation.config import layout
+from foundation.config.render_options import apply_worker_render_options
 from foundation.shared.job_dirs import job_dirs_from_explicit_args
 from foundation.shared.stage_specs import build_stage_invocation_metadata
 from foundation.shared.stage_specs import ProviderStageSpec
@@ -100,6 +101,7 @@ def _args_from_spec(spec: ProviderStageSpec) -> SimpleNamespace:
 def main() -> None:
     args = parse_args()
     spec = ProviderStageSpec.load(Path(args.spec))
+    apply_worker_render_options(spec.render)
     stage_spec_schema_version = spec.schema_version
     args = _args_from_spec(spec)
     job_dirs = job_dirs_from_explicit_args(args)

@@ -1,0 +1,40 @@
+import { API_PREFIX } from "../config/api-constants.js";
+import { buildApiEndpoint, fetchProtected } from "./http.js";
+import { unwrapEnvelope } from "../job/core.js";
+import { isMockMode } from "../config/runtime.js";
+
+export interface Capabilities {
+  render_engines: { rpr_fit: { available: boolean; reason?: string; node_version?: string } };
+  ocr: { scan_ocr_installed: boolean; providers: Record<string, {
+    max_bytes: number; max_pages: number; supports_auto_chunking: boolean;
+  }> };
+  runtime_assets: { downloads_enabled: boolean; assets: unknown[] };
+}
+
+export async function ensureRenderEngineAvailable(render: any) {
+  if (isMockMode() || !["rpr", "rpr_fit"].includes(render?.engine)) return;
+  const capability = (await fetchCapabilities())?.render_engines?.rpr_fit;
+  if (!capability) throw new Error("能力探测响应无效，请稍后重试。");
+  if (!capability.available) throw new Error(capability.reason || "rpr_fit 未就绪，请选择 Typst 或修复本地运行环境。");
+}
+
+let pendingProbe: Promise<Capabilities> | undefined;
+
+export function fetchCapabilities(): Promise<Capabilities> {
+  // Settings and retry forms share one in-flight probe, but the next opening
+  // checks again so installing Node/dependencies takes effect immediately.
+  if (!pendingProbe) {
+    pendingProbe = (async () => {
+      const response = await fetchProtected(buildApiEndpoint(API_PREFIX, "capabilities"), {
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!response.ok) throw new Error(`能力探测失败 (${response.status})`);
+      const value = unwrapEnvelope(await response.json()) as Capabilities;
+      if (typeof value?.render_engines?.rpr_fit?.available !== "boolean") {
+        throw new Error("能力探测响应无效，请稍后重试。");
+      }
+      return value;
+    })().finally(() => { pendingProbe = undefined; });
+  }
+  return pendingProbe;
+}

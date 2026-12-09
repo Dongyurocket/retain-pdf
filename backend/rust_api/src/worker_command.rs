@@ -237,6 +237,7 @@ mod tests {
         let config = test_config();
         let mut request = build_request(WorkflowKind::Book);
         request.ocr.no_cache = true;
+        request.translation.url = "https://proxy.example/custom/chat".into();
         let job_paths = build_paths(config.as_ref());
         let source_pdf = Path::new("source.pdf");
         let command = build_worker_stage_command(
@@ -258,6 +259,7 @@ mod tests {
                 .to_string()
         ));
         let prewarm = read_spec_from_command(&command);
+        assert_eq!(prewarm["params"]["url"], request.translation.url);
         assert_eq!(prewarm["schema_version"], "domain-prewarm.stage.v1");
         assert_eq!(prewarm["inputs"]["source_pdf"], "source.pdf");
         assert_eq!(prewarm["params"]["no_cache"], true);
@@ -374,6 +376,10 @@ mod tests {
         let config = test_config();
         let mut request = build_request(WorkflowKind::Render);
         request.render.engine = "rpr".to_string();
+        request.render.toc_mode = Some("replace".into());
+        request.render.symbol_replace = Some(false);
+        request.render.rpr_font_weight = Some(400);
+        request.translation.options.insert("repair_profile".into(), serde_json::json!("quality"));
         let job_paths = build_paths(config.as_ref());
         let command = render_command(
             config.as_ref(),
@@ -384,6 +390,15 @@ mod tests {
         );
         let payload = read_spec_from_command(&command);
         assert_eq!(payload["params"]["engine"], "rpr_fit");
+        for (field, expected) in [("toc_mode", serde_json::json!("replace")), ("symbol_replace", serde_json::json!(false)), ("rpr_font_weight", serde_json::json!(400))] {
+            assert_eq!(payload["params"][field], expected);
+        }
+        let provider = read_spec_from_command(&build_legacy_provider_case_command(&config.worker_command_runtime(), Path::new("/tmp/source.pdf"), &request, &job_paths));
+        assert_eq!(provider["render"]["toc_mode"], "replace");
+        assert_eq!(provider["render"]["symbol_replace"], false);
+        assert_eq!(provider["render"]["rpr_font_weight"], 400);
+        assert_eq!(provider["translation"]["options"]["repair_profile"], "quality");
+
     }
 
     #[test]
@@ -565,6 +580,9 @@ mod tests {
             "custom_option".to_string(),
             serde_json::Value::String("custom-value".to_string()),
         );
+        request.ocr.options.insert("use_layout_deform".to_string(), serde_json::json!(true));
+        request.ocr.options.insert("layout_deform_conf_thresh".to_string(), serde_json::json!(0.65));
+        request.ocr.options.insert("restructure_pages".to_string(), serde_json::json!(false));
         let job_paths = build_paths(config.as_ref());
         let cmd = build_legacy_provider_case_command(
             &config.worker_command_runtime(),
@@ -582,6 +600,9 @@ mod tests {
             "PaddleOCR-VL-1.5"
         );
         assert_eq!(payload["ocr"]["options"]["custom_option"], "custom-value");
+        assert_eq!(payload["ocr"]["options"]["use_layout_deform"], true);
+        assert_eq!(payload["ocr"]["options"]["layout_deform_conf_thresh"], 0.65);
+        assert_eq!(payload["ocr"]["options"]["restructure_pages"], false);
     }
 
     #[test]

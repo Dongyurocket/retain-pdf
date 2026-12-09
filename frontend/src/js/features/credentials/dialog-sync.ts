@@ -9,8 +9,13 @@ function syncOptionInputs(optionInputs: any = {}, ocrOptions: any = {}) {
         continue;
       }
       const value = saved[key];
+      if ((node as HTMLElement).dataset && "optionPresent" in (node as HTMLElement).dataset) {
+        (node as HTMLElement).dataset.optionPresent = value === undefined ? "false" : "true";
+      }
       if ((node as HTMLInputElement).type === "checkbox") {
-        (node as HTMLInputElement).checked = Boolean(value);
+        const legacyDefault = providerId === "paddle" && saved.paddleModel !== "PaddleOCR-VL-1.8"
+          && ["restructure_pages", "merge_tables", "relevel_titles"].includes(key);
+        (node as HTMLInputElement).checked = value === undefined ? legacyDefault : Boolean(value);
       } else if (value !== undefined) {
         (node as HTMLInputElement).value = `${value}`;
       }

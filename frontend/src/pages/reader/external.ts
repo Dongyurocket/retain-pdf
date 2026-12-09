@@ -52,6 +52,7 @@ export { parseMarkdownWithMath } from "../../js/reader/markdown-math.js";
 export { buildMarkdownZip } from "../../js/reader/markdown-export.js";
 export { downloadBlob } from "../../js/utils/downloads.js";
 export { fetchJobPayload } from "../../js/api/jobs-query.js";
+export { fetchDocumentByJobId } from "../../js/api/documents.js";
 
 // —— AI 追问（react-pdf assistant）——
 export { createReaderAskAnswerer } from "../../js/reader/ai/ask-answerer.js";
@@ -118,7 +119,7 @@ export {
 // —— 服务端收藏面板 ——
 export { API_PREFIX } from "../../js/config/api-constants.js";
 export { fetchReaderRegions } from "../../js/api/reader.js";
-export { fetchFavorites } from "../../js/api/favorites.js";
+export { createFavorite, patchFavorite, deleteFavorite, fetchFavorites } from "../../js/api/favorites.js";
 export {
   createReaderServerFavoritesPort,
   normalizeServerFavorite,

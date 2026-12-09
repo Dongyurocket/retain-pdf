@@ -8,6 +8,30 @@ from retainpdf_ai.agent import RetrievalAgent
 from retainpdf_ai.tools import Tool, ToolRegistry
 
 
+def test_chat_uses_full_url_verbatim_and_base_url_when_unset():
+    import httpx
+    from retainpdf_ai.agent import build_deepseek_chat_fn
+    from retainpdf_ai.config import Settings
+
+    seen = []
+
+    def respond(request):
+        seen.append(str(request.url))
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        for full_url in ["https://proxy.example/custom/chat?version=2", ""]:
+            chat = build_deepseek_chat_fn(
+                Settings(llm_api_key="test", llm_base_url="https://base.example/v1", llm_url=full_url),
+                client=client,
+            )
+            assert chat([], [])["content"] == "ok"
+    assert seen == [
+        "https://proxy.example/custom/chat?version=2",
+        "https://base.example/v1/chat/completions",
+    ]
+
+
 def _search_tool(hits):
     def handler(arguments):
         selected = [dict(hit) for hit in hits]

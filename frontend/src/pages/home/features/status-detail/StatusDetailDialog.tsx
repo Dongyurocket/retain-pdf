@@ -49,6 +49,8 @@ import { useHomeServices } from "../../home-services-context.js";
 import { useStoreSnapshot } from "../../../../shared/react/use-store.js";
 import { useArtifactDownloadBusy } from "../../state/use-artifact-download-busy.js";
 import { Button } from "../../../../components/Button.jsx";
+import { RenderDiagnosticsPanel } from "../../../../shared/react/RenderDiagnosticsPanel.jsx";
+import { ArtifactExportPanel } from "../../../../shared/react/ArtifactExportPanel.jsx";
 
 const TABS = [
   { key: "overview", label: "概览" },
@@ -128,6 +130,8 @@ function OverviewPanel({ overview, active }) {
         <div className="status-panel-head"><h3>过程时间线</h3></div>
         <StageHistoryList job={overview.job} finishedAtFallback={overview.finishedAtFallback} />
       </div>
+      <RenderDiagnosticsPanel diagnostics={overview.job?.diagnostics} />
+      <ArtifactExportPanel jobId={overview.job?.job_id || ""} />
     </TabsPrimitive.Content>
   );
 }

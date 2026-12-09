@@ -1111,3 +1111,4 @@
     padding: 14px 14px 8px;
   }
 }
+.home-ask-memory-actions { display: flex; justify-content: flex-end; padding: 8px 16px; }

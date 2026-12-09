@@ -375,6 +375,44 @@ async fn favorite_note_patch_updates_in_place() {
     // favorite_id 不变,note 原子更新
     assert_eq!(favorites[0].favorite_id, favorite_id);
     assert_eq!(favorites[0].note, "改后的笔记");
+    let response = app.oneshot(Request::builder().method("PATCH")
+        .uri(format!("/api/v1/favorites/{favorite_id}"))
+        .header("X-API-Key", "test-key").header("content-type", "application/json")
+        .body(Body::from(r#"{"note":""}"#)).unwrap()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(state.db.list_favorites(Some(&document_id)).unwrap()[0].note, "");
+}
+
+#[tokio::test]
+async fn source_only_document_favorites_survive_note_edits_and_delete() {
+    let state = test_state("source-only-favorites");
+    let document_id = seed_document(&state, b"source-only-excerpt");
+    let app = build_app(state.clone());
+    let response = app.clone().oneshot(Request::builder().method("POST")
+        .uri("/api/v1/favorites").header("X-API-Key", "test-key")
+        .header("content-type", "application/json")
+        .body(Body::from(serde_json::json!({
+            "document_id": document_id, "page_idx": 2, "block_id": "page-2",
+            "quote_text": "source PDF selection"
+        }).to_string())).unwrap()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let payload = json_response(response).await;
+    assert_eq!(payload["data"]["job_id"], "");
+    assert_eq!(payload["data"]["page_idx"], 2);
+    let favorite_id = payload["data"]["favorite_id"].as_str().unwrap();
+    let response = app.clone().oneshot(Request::builder().method("PATCH")
+        .uri(format!("/api/v1/favorites/{favorite_id}"))
+        .header("X-API-Key", "test-key").header("content-type", "application/json")
+        .body(Body::from(r#"{"note":"server note"}"#)).unwrap()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let records = state.db.list_favorites(Some(&document_id)).unwrap();
+    assert_eq!(records[0].note, "server note");
+    assert_eq!(records[0].favorite_id, favorite_id);
+    let response = app.oneshot(Request::builder().method("DELETE")
+        .uri(format!("/api/v1/favorites/{favorite_id}"))
+        .header("X-API-Key", "test-key").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(state.db.list_favorites(Some(&document_id)).unwrap().is_empty());
 }
 
 #[tokio::test]

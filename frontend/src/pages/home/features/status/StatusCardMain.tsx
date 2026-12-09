@@ -5,6 +5,7 @@ import { SubstageFlow } from "./SubstageFlow.jsx";
 import { ProgressBlock } from "./ProgressBlock.jsx";
 import { ResultActions } from "./ResultActions.jsx";
 import { StageRetry } from "./StageRetry.jsx";
+import { dispatchStageRetry } from "./StageRetryTools.jsx";
 import { StatusCardIdsContext } from "./status-card-ids-context.js";
 import { useStatusCardModel, type StatusCardPrimaryActions } from "./use-status-card-model.js";
 
@@ -104,6 +105,14 @@ export function StatusCardMain({
               selectedStageKey={selectedForFlow}
               onSelectStage={selection.selectStage}
             />
+            {snapshot.jobId && ["succeeded", "failed", "cancelled"].includes(snapshot.status) ? (
+              <button type="button" className="status-stage-retry-btn" data-force-full-reprocess="true"
+                disabled={!snapshot.stageRetryActions?.ocr?.canRetry}
+                title={snapshot.stageRetryActions?.ocr?.disabledReason || "重新执行 OCR、翻译与渲染，绕过缓存"}
+                onClick={() => dispatchStageRetry("ocr", { jobId: snapshot.jobId, forceFullReprocess: true })}>
+                彻底重跑
+              </button>
+            ) : null}
 
             <div
               id={ids.stageErrorSummary}

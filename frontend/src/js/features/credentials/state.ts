@@ -11,7 +11,7 @@ export interface CredentialsFields {
   ocrProvider: string;
   paddleToken: string;
   mineruToken: string;
-  ocrOptions: Record<string, Record<string, string | boolean>>;
+  ocrOptions: Record<string, Record<string, string | number | boolean>>;
   modelApiKey: string;
 }
 
@@ -240,6 +240,7 @@ export function ocrTokenFromCredentials(
   { providerId = "", defaultPaddleToken, defaultMineruToken }: OcrTokenOptions = {},
 ): string {
   const provider = normalizeOcrProvider(providerId || credentials.ocrProvider);
+  if (!["paddle", "mineru"].includes(provider)) return "";
   if (provider === "mineru") {
     return credentials.mineruToken || defaultMineruToken?.() || "";
   }
@@ -254,7 +255,8 @@ export function hasCompleteCredentials(
   credentials: Partial<CredentialsFields> = {},
   options: OcrTokenOptions = {},
 ): boolean {
-  return Boolean(ocrTokenFromCredentials(credentials, options) && credentials.modelApiKey);
+  const provider = normalizeOcrProvider(credentials.ocrProvider);
+  return Boolean((!["paddle", "mineru"].includes(provider) || ocrTokenFromCredentials(credentials, options)) && credentials.modelApiKey);
 }
 
 export function createCredentialsStatePort({

@@ -341,6 +341,7 @@ def build_translation_control_context(
 
 def _normalize_context_mode(value: str) -> str:
     normalized = str(value or "needed").strip().lower()
+    normalized = {"none": "off", "full": "all"}.get(normalized, normalized)
     if normalized in {"needed", "all", "off"}:
         return normalized
     return "needed"
@@ -348,6 +349,7 @@ def _normalize_context_mode(value: str) -> str:
 
 def _normalize_glossary_mode(value: str) -> str:
     normalized = str(value or "matched").strip().lower()
+    normalized = {"none": "off", "full": "all"}.get(normalized, normalized)
     if normalized in {"matched", "all", "off"}:
         return normalized
     return "matched"

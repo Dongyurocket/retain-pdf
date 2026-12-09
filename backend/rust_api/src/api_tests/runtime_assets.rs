@@ -6,6 +6,31 @@ use crate::api_tests::jobs_common::{read_json, test_state};
 use crate::app::build_app;
 
 #[tokio::test]
+async fn capabilities_route_is_authenticated_read_only_and_reports_unavailable_runtime() {
+    let mut state = test_state("capabilities-status");
+    std::sync::Arc::make_mut(&mut state.config).python_bin = "retainpdf-missing-python".into();
+    let data_root = state.config.data_root.clone();
+    let app = build_app(state);
+    for (key, status) in [(false, StatusCode::UNAUTHORIZED), (true, StatusCode::OK)] {
+        let mut request = Request::builder().uri("/api/v1/capabilities");
+        if key { request = request.header("X-API-Key", "test-key"); }
+        let response = app.clone().oneshot(request.body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(response.status(), status);
+        if key {
+            let payload = read_json(response).await;
+            assert_eq!(payload["data"]["render_engines"]["rpr_fit"]["available"], false);
+            assert!(payload["data"]["render_engines"]["rpr_fit"]["reason"].is_string());
+            assert!(payload["data"]["ocr"]["providers"]["paddle"]["max_bytes"].is_number());
+            assert!(payload["data"]["runtime_assets"]["assets"].is_array());
+        }
+    }
+    let response = app.oneshot(Request::builder().method("POST").uri("/api/v1/capabilities")
+        .header("X-API-Key", "test-key").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert!(!data_root.join("runtime-assets/.download.lock").exists());
+}
+
+#[tokio::test]
 async fn runtime_assets_status_and_trigger_routes_stay_offline_in_tests() {
     let state = test_state("runtime-assets-status");
     let data_root = state.config.data_root.clone();
@@ -26,6 +51,16 @@ async fn runtime_assets_status_and_trigger_routes_stay_offline_in_tests() {
     let payload = read_json(response).await;
     assert_eq!(payload["data"]["downloads_enabled"], false);
     let assets = payload["data"]["assets"].as_array().expect("asset list");
+    for asset in assets {
+        assert!(asset["title"].is_string());
+        assert!(asset["version"].is_string());
+        assert!(asset["source"].is_string());
+        assert!(asset["error"].is_string());
+        assert!(asset["bytes_done"].is_u64());
+        assert!(asset["bytes_total"].is_u64());
+        assert!(["bundled", "ready", "missing", "downloading", "failed"]
+            .contains(&asset["state"].as_str().expect("state")));
+    }
     let fonts = assets
         .iter()
         .find(|asset| asset["id"] == "fonts")
@@ -53,7 +88,8 @@ async fn runtime_assets_status_and_trigger_routes_stay_offline_in_tests() {
 
 #[tokio::test]
 async fn runtime_assets_routes_require_the_api_key() {
-    let response = build_app(test_state("runtime-assets-auth"))
+    let app = build_app(test_state("runtime-assets-auth"));
+    let response = app.clone()
         .oneshot(
             Request::builder()
                 .uri("/api/v1/runtime-assets")
@@ -62,5 +98,9 @@ async fn runtime_assets_routes_require_the_api_key() {
         )
         .await
         .expect("route response");
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let response = app.oneshot(Request::builder().method("POST")
+        .uri("/api/v1/runtime-assets/download").body(Body::empty()).unwrap())
+        .await.unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }

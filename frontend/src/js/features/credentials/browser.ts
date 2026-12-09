@@ -12,6 +12,7 @@ import { handleBrowserDeepSeekValidate as runBrowserDeepSeekValidate } from "./d
 import {
   ocrTokenFromDialogValues,
   readCredentialDialogValues,
+  buildTaskOptionsFromDialogValues,
 } from "./dialog-values.js";
 import {
   defaultCredentialsStatePort,
@@ -24,7 +25,7 @@ import {
 } from "./persistence.js";
 import { createCredentialRuntimeEnvPort } from "./runtime-env-port.js";
 import { createCredentialUploadReadinessPort } from "./upload-readiness-port.js";
-import { savePersistedBrowserStoredConfig } from "../../config/persisted-config.js";
+import { loadBrowserStoredConfig, savePersistedBrowserStoredConfig } from "../../config/persisted-config.js";
 import { notifyCredentialsChanged } from "../../reader/ai/config.js";
 import type {
   CredentialsFields,
@@ -134,7 +135,7 @@ export interface MountBrowserCredentialsFeatureOptions {
     apiPrefix?: unknown,
     providerId?: unknown,
     token?: unknown,
-    providerOptions?: Record<string, string | boolean> | unknown,
+    providerOptions?: Record<string, string | number | boolean> | unknown,
   ) => Promise<ProviderValidationResult | unknown> | ProviderValidationResult | unknown;
   validateDeepSeekToken?: (
     apiPrefix?: unknown,
@@ -432,8 +433,8 @@ export function mountBrowserCredentialsFeature({
     };
     const ocrToken = ocrTokenFromDialogValues(values, currentOcrProvider());
     const modelApiKey = `${values.modelApiKey || ""}`.trim();
-    if (!ocrToken || !modelApiKey) {
-      if (!ocrToken) {
+    if ((definition.tokenField && !ocrToken) || !modelApiKey) {
+      if (definition.tokenField && !ocrToken) {
         viewPort.setOcrValidationMessage(definition.validationMissingMessage, "error", definition.id);
       }
       if (!modelApiKey) {
@@ -444,11 +445,16 @@ export function mountBrowserCredentialsFeature({
     }
 
     const nextCredentials = {
+      ...loadBrowserStoredConfig(),
       ocrProvider: currentOcrProvider(),
       paddleToken: values.paddleToken,
       mineruToken: values.mineruToken,
       ocrOptions: values.ocrOptions,
       modelApiKey,
+      model: values.modelName,
+      baseUrl: values.modelBaseUrl,
+      url: values.modelUrl,
+      translationOptions: buildTaskOptionsFromDialogValues({ values, defaultModelBaseUrl }),
     };
 
     // 保存只做落盘；联网校验留给「检测」按钮。
@@ -476,7 +482,7 @@ export function mountBrowserCredentialsFeature({
           setupModePort,
         });
       } else {
-        persistBrowserCredentials({
+        await persistBrowserCredentials({
           applyCredentialInputs: applyHiddenCredentialInputs,
           currentOcrProvider,
           defaultModelApiKey,

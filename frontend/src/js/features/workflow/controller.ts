@@ -11,7 +11,6 @@ import {
   buildRenderPayload as buildRenderPayloadRequest,
   buildSourcePayload as buildSourcePayloadRequest,
   buildTranslationPayload as buildTranslationPayloadRequest,
-  resolveProcessTimeoutSeconds,
   type WorkflowDeveloperConfig,
   type WorkflowPayloadConstants,
 } from "./payload.js";
@@ -28,7 +27,7 @@ import { isOfficialDeepSeekEndpoint } from "../../config/providers.js";
 export interface WorkflowSubmitValues {
   ocrProvider?: string;
   ocrToken?: string;
-  ocrOptions?: Record<string, Record<string, string | boolean>>;
+  ocrOptions?: Record<string, Record<string, string | number | boolean>>;
   modelApiKey?: string;
   selectedGlossaryId?: string;
 }
@@ -184,6 +183,42 @@ export function mountWorkflowFeature({
 
   let refreshSubmitControlsRef = null;
   let applyWorkflowModeRef = null;
+  let taskOverrides: Record<string, any> = {};
+  let taskUploadId: string | undefined;
+
+  function getTaskOverrides() {
+    const uploadId = getUploadState().uploadId;
+    if (taskUploadId !== uploadId) {
+      taskOverrides = {};
+      taskUploadId = uploadId;
+    }
+    return { ...taskOverrides };
+  }
+
+  function setTaskOverrides(patch: Record<string, unknown>) {
+    taskOverrides = { ...getTaskOverrides(), ...patch };
+    for (const key of Object.keys(taskOverrides)) {
+      if (taskOverrides[key] === undefined) delete taskOverrides[key];
+    }
+    applyWorkflowMode();
+  }
+
+  function taskConfigWithDefaults() {
+    const config = developerConfigWithDefaults();
+    const overrides = getTaskOverrides();
+    return {
+      ...config, ...overrides,
+      renderConfig: { ...config.renderConfig, ...overrides.renderConfig },
+    };
+  }
+
+  async function saveConfiguration(patch: Record<string, unknown>) {
+    const next = { ...getDeveloperConfig(), ...patch };
+    await saveDeveloperStoredConfig(next);
+    setDeveloperConfig(next);
+    syncDeveloperDialogFromState();
+    applyWorkflowMode();
+  }
   const glossaryOptionsLoader = createGlossaryOptionsLoader({
     fetchGlossaries,
     apiPrefix,
@@ -218,7 +253,7 @@ export function mountWorkflowFeature({
   }
 
   function currentWorkflow() {
-    return developerConfigWithDefaults().workflow;
+    return taskConfigWithDefaults().workflow;
   }
 
   function currentRenderSourceJobId() {
@@ -278,7 +313,7 @@ export function mountWorkflowFeature({
     viewPort.setSubmitControls(submitState);
   }
 
-  function currentBudgetState(workflow = currentWorkflow()) {
+  function currentBudgetState(workflow = currentWorkflow(), documentOptions?: { pageRanges?: string; pageCount?: number }) {
     const uploadState = getUploadState();
     const balanceState = getDeepSeekBalanceState();
     // 自定义 OpenAI 兼容接口不做余额校验：余额接口是 DeepSeek 官方私有接口，
@@ -289,12 +324,12 @@ export function mountWorkflowFeature({
     const balanceUnsupported = Boolean(balanceState.balanceUnsupported)
       || !isOfficialDeepSeekEndpoint(configuredEndpoint);
     return resolveTranslationBudgetState({
-      pageRanges: currentPageRanges(),
-      uploadedPageCount: uploadState.uploadedPageCount,
+      pageRanges: documentOptions?.pageRanges ?? currentPageRanges(),
+      uploadedPageCount: documentOptions?.pageCount ?? uploadState.uploadedPageCount,
       balanceCny: balanceState.balanceCny,
       balanceChecked: balanceState.balanceChecked,
       balanceUnsupported,
-      needsTranslation: workflowNeedsUpload(workflow) && workflowUsesTranslation(workflow) && Boolean(uploadState.uploadId),
+      needsTranslation: workflowUsesTranslation(workflow) && (Boolean(documentOptions) || Boolean(uploadState.uploadId)),
     });
   }
 
@@ -418,19 +453,23 @@ export function mountWorkflowFeature({
   // 空串=整本。
   function buildTranslateJobConfig(pageRanges = "") {
     const developerConfig = developerConfigWithDefaults();
-    const submitValues = currentWorkflowSubmitValues();
+    const submitValues = { ...currentWorkflowSubmitValues(), selectedGlossaryId: developerConfig.glossaryId };
     return {
+      workflow: WORKFLOW_BOOK,
       ocr: buildOcrPayload(pageRanges, submitValues),
       translation: buildTranslationPayload(developerConfig, submitValues),
+      render: buildRenderPayload(developerConfig),
+      runtime: { job_id: "", timeout_seconds: developerConfig.processTimeoutSeconds },
     };
   }
 
   function collectRunPayload(): WorkflowRunPayload {
     const pageRanges = currentPageRanges();
-    const developerConfig = developerConfigWithDefaults();
+    const developerConfig = taskConfigWithDefaults();
     const workflow = developerConfig.workflow;
     const uploadState = getUploadState();
-    const submitValues = currentWorkflowSubmitValues();
+    const submitValues = { ...currentWorkflowSubmitValues() };
+    if ("glossaryId" in getTaskOverrides()) submitValues.selectedGlossaryId = developerConfig.glossaryId;
     const payload: WorkflowRunPayload = {
       workflow,
       source: buildSourcePayloadRequest({
@@ -443,10 +482,7 @@ export function mountWorkflowFeature({
         job_id: "",
         // timeoutSeconds 是单次请求超时，只进 translation.timeout_seconds。
         // 进程墙单独取默认 1800，避免 120 秒把仍在渲染的 worker 杀掉。
-        timeout_seconds: resolveProcessTimeoutSeconds(
-          developerConfig.timeoutSeconds,
-          DEFAULT_TIMEOUT_SECONDS,
-        ),
+        timeout_seconds: developerConfig.processTimeoutSeconds,
       },
     };
     if (workflow === WORKFLOW_BOOK || workflow === WORKFLOW_TRANSLATE) {
@@ -460,6 +496,9 @@ export function mountWorkflowFeature({
   }
 
   return {
+    saveConfiguration,
+    getTaskOverrides,
+    setTaskOverrides,
     applyWorkflowMode,
     buildTranslateJobConfig,
     collectRunPayload,

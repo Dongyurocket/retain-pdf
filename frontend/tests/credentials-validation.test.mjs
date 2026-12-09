@@ -275,7 +275,7 @@ test("credentials state port owns credential source of truth and token helpers",
   });
 
   assert.equal(port.getOcrToken({ providerId: "paddle" }), "paddle-token");
-  assert.equal(port.getOcrToken({ providerId: "unknown-provider" }), "paddle-token");
+  assert.equal(port.getOcrToken({ providerId: "unknown-provider" }), "", "服务端配置引擎不复用 Paddle Token");
   assert.equal(port.hasComplete(), true);
   assert.equal(ocrTokenFromCredentials({ ocrProvider: "paddle" }, {
     defaultPaddleToken: () => "paddle-default",
@@ -284,7 +284,7 @@ test("credentials state port owns credential source of truth and token helpers",
     defaultPaddleToken: () => "paddle-default",
   }), true);
 
-  port.patchCredentials({ ocrProvider: "bad-provider", paddleToken: "" });
+  port.patchCredentials({ ocrProvider: "bad/provider", paddleToken: "" });
 
   assert.equal(port.getCredentials().ocrProvider, "paddle");
   assert.equal(port.getCredentials().paddleToken, "");

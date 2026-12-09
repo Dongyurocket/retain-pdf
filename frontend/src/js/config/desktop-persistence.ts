@@ -1,5 +1,6 @@
 import { getDesktopHost, isDesktopHostAvailable } from "../desktop/host.js";
 import { runtimeConfig, setRuntimeConfig } from "./runtime.js";
+import { normalizeDesktopRuntimeSettings } from "./runtime-settings.js";
 import {
   buildRuntimeConfig,
   desktopRuntimeToBrowserConfig,
@@ -31,9 +32,17 @@ function normalizeDesktopPersistedConfig(payload: any = {}, fallback: any = {}) 
     ...(isObject(base.runtimeConfig) ? base.runtimeConfig : {}),
     ...(isObject(source.runtimeConfig) ? source.runtimeConfig : {}),
   };
+  // A partial IPC response must not replace browser shadow values with
+  // defaults manufactured for fields that were never sent.
+  const presentBrowserFields = (value) => Object.fromEntries(
+    Object.entries(desktopRuntimeToBrowserConfig(value))
+      .filter(([key]) => Object.hasOwn(value, key)),
+  );
   const browserConfig = normalizeBrowserStoredConfig({
+    ...presentBrowserFields(base),
     ...(isObject(base.browserConfig) ? base.browserConfig : {}),
-    ...desktopRuntimeToBrowserConfig(runtimeSource),
+    ...presentBrowserFields(runtimeSource),
+    ...presentBrowserFields(source),
     ...(isObject(source.browserConfig) ? source.browserConfig : {}),
   });
   const developerConfig = normalizeDeveloperStoredConfig(
@@ -43,6 +52,10 @@ function normalizeDesktopPersistedConfig(payload: any = {}, fallback: any = {}) 
       ?? {},
   );
   return {
+    desktopRuntimeConfig: normalizeDesktopRuntimeSettings({
+      ...(isObject(base.desktopRuntimeConfig) ? base.desktopRuntimeConfig : {}),
+      ...(isObject(source.desktopRuntimeConfig) ? source.desktopRuntimeConfig : {}),
+    }),
     firstRunCompleted: source.firstRunCompleted ?? base.firstRunCompleted ?? false,
     closeToTrayHintShown: source.closeToTrayHintShown ?? base.closeToTrayHintShown ?? false,
     browserConfig,
@@ -71,12 +84,25 @@ async function saveDesktopPersistedConfig(partial: any = {}) {
     developerConfig: partial.developerConfig
       ? { ...baseline.developerConfig, ...partial.developerConfig }
       : baseline.developerConfig,
+    desktopRuntimeConfig: {
+      ...baseline.desktopRuntimeConfig,
+      ...(isObject(partial.desktopRuntimeConfig) ? partial.desktopRuntimeConfig : {}),
+    },
     runtimeConfig: {
       ...baseline.runtimeConfig,
       ...(isObject(partial.runtimeConfig) ? partial.runtimeConfig : {}),
     },
   });
+  // Advanced settings live in developerConfig. Mirror explicitly saved sections
+  // into the browser/runtime shadow so desktop reload and web use the same values.
+  for (const key of ["renderConfig", "translationOptions"]) {
+    if (partial.developerConfig && Object.hasOwn(partial.developerConfig, key)) {
+      merged.browserConfig[key] = { ...partial.developerConfig[key] };
+    }
+  }
   const savePayload = {
+    aiAskConfig: merged.browserConfig.aiAskConfig,
+    desktopRuntimeConfig: merged.desktopRuntimeConfig,
     firstRunCompleted: merged.firstRunCompleted,
     closeToTrayHintShown: merged.closeToTrayHintShown,
     ocrProvider: merged.browserConfig.ocrProvider,
@@ -84,6 +110,11 @@ async function saveDesktopPersistedConfig(partial: any = {}) {
     mineruToken: merged.browserConfig.mineruToken,
     ocrOptions: merged.browserConfig.ocrOptions,
     modelApiKey: merged.browserConfig.modelApiKey,
+    model: merged.browserConfig.model,
+    baseUrl: merged.browserConfig.baseUrl,
+    url: merged.browserConfig.url,
+    translationOptions: merged.browserConfig.translationOptions,
+    renderConfig: merged.browserConfig.renderConfig,
     developerConfig: merged.developerConfig,
     runtimeConfig: merged.runtimeConfig,
   };
@@ -172,4 +203,9 @@ export async function openDesktopOutputDirectory() {
     throw new Error("桌面接口不可用");
   }
   return desktopBridge.openOutputDirectory();
+}
+
+export async function restartDesktopBackend() {
+  await desktopInvoke("restart_backend");
+  return loadPersistedConfig();
 }

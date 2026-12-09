@@ -86,8 +86,9 @@ impl MineruClient {
         model_version: &str,
         page_ranges: &str,
         data_id: &str,
+        ocr: &crate::models::OcrInput,
     ) -> Result<MineruUploadTarget> {
-        let payload = build_apply_upload_payload(file_name, model_version, page_ranges, data_id);
+        let payload = build_apply_upload_payload(file_name, model_version, page_ranges, data_id, ocr);
         let envelope: MineruApiEnvelope<MineruApplyUploadUrlsData> = self
             .post_json("/api/v4/file-urls/batch", &payload)
             .await
@@ -350,9 +351,27 @@ fn validate_bundle_entry_name(name: &str) -> Result<()> {
 
 #[cfg(test)]
 mod bundle_path_tests {
-    use super::{validate_bundle_entry_name, MineruClient};
+    use super::{build_apply_upload_payload, validate_bundle_entry_name, MineruClient};
     use std::fs;
     use zip::write::FileOptions;
+
+    #[test]
+    fn local_upload_v4_options_preserve_formula_table_language_and_formats() {
+        for disabled in [false, true] {
+            let ocr = crate::models::OcrInput {
+                is_ocr: true, disable_formula: disabled, disable_table: !disabled,
+                language: "en".into(), extra_formats: "docx, html".into(),
+                ..Default::default()
+            };
+            let payload = build_apply_upload_payload("scan.pdf", "vlm", "2-5", "id", &ocr);
+            assert_eq!(payload["enable_formula"], !disabled);
+            assert_eq!(payload["enable_table"], disabled);
+            assert_eq!(payload["language"], "en");
+            assert_eq!(payload["extra_formats"], serde_json::json!(["docx", "html"]));
+            assert_eq!(payload["files"][0]["is_ocr"], true);
+            assert_eq!(payload["files"][0]["page_ranges"], "2-5");
+        }
+    }
 
     #[test]
     fn rejects_unsafe_bundle_paths_and_accepts_relative_paths() {
@@ -423,6 +442,7 @@ fn build_apply_upload_payload(
     model_version: &str,
     page_ranges: &str,
     data_id: &str,
+    ocr: &crate::models::OcrInput,
 ) -> Value {
     let mut file_spec = if data_id.trim().is_empty() {
         json!({ "name": file_name })
@@ -432,7 +452,12 @@ fn build_apply_upload_payload(
     if !page_ranges.trim().is_empty() {
         file_spec["page_ranges"] = Value::String(page_ranges.trim().to_string());
     }
+    file_spec["is_ocr"] = json!(ocr.is_ocr);
     json!({
+        "enable_formula": !ocr.disable_formula,
+        "enable_table": !ocr.disable_table,
+        "language": ocr.language,
+        "extra_formats": parse_extra_formats(&ocr.extra_formats),
         "files": [file_spec],
         "model_version": model_version,
     })
@@ -516,7 +541,7 @@ mod tests {
 
     #[test]
     fn build_apply_upload_payload_includes_page_ranges_when_present() {
-        let payload = build_apply_upload_payload("sample.pdf", "doclayout_yolo", "1-5", "data-1");
+        let payload = build_apply_upload_payload("sample.pdf", "doclayout_yolo", "1-5", "data-1", &crate::models::OcrInput::default());
 
         assert_eq!(payload["model_version"], "doclayout_yolo");
         assert_eq!(payload["files"][0]["name"], "sample.pdf");

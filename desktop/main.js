@@ -7,6 +7,7 @@ const {
   createBackendStartupDiagnostics,
   waitForPort,
 } = require("./src/main/backend-startup-diagnostics");
+const { createBackendRestarter, stopOwnedChild } = require("./src/main/backend-restart");
 const { buildBackendEnv } = require("./src/main/backend-env");
 const { createBackendHttp } = require("./src/main/backend-http");
 const { createBackendRuntime } = require("./src/main/backend-runtime");
@@ -397,6 +398,7 @@ async function startBundledBackend() {
       );
     }
     const reuseEnv = buildBackendEnv({
+      desktopRuntimeConfig: loadDesktopConfig().desktopRuntimeConfig,
       apiPort,
       aiServicePort,
       aiServiceRoot,
@@ -475,6 +477,7 @@ async function startBundledBackend() {
 
   const bundledPythonHome = resolveBundledPythonHome(pythonRuntime.bundledHome);
   const env = buildBackendEnv({
+    desktopRuntimeConfig: loadDesktopConfig().desktopRuntimeConfig,
     apiPort,
     aiServicePort,
     aiServiceRoot,
@@ -519,8 +522,9 @@ async function startBundledBackend() {
     appendDesktopLog(message.trimEnd());
   });
 
+  const spawnedBackend = backendChild;
   backendChild.once("exit", (code, signal) => {
-    backendChild = null;
+    if (backendChild === spawnedBackend) backendChild = null;
     if (backendStopping) {
       return;
     }
@@ -600,8 +604,9 @@ async function startRetainpdfAiService({
     process.stderr.write(message);
     appendDesktopLog(message.trimEnd());
   });
+  const spawnedAiService = aiServiceChild;
   aiServiceChild.once("exit", (code, signal) => {
-    aiServiceChild = null;
+    if (aiServiceChild === spawnedAiService) aiServiceChild = null;
     if (backendStopping || isQuitting) {
       return;
     }
@@ -680,6 +685,19 @@ app.on("before-quit", () => {
   }
 });
 
+const restartBackend = createBackendRestarter({
+  isExternal: () => usingExternalBackend,
+  getChildren: () => [aiServiceChild, backendChild],
+  setStopping: (value) => { backendStopping = value; },
+  stop: (child) => stopOwnedChild(child, killProcessTreeSync),
+  start: async () => {
+    aiServiceChild = null;
+    backendChild = null;
+    usingExternalBackend = false;
+    await startBundledBackend();
+  },
+});
+
 ipcMain.handle("desktop:invoke", async (_event, command, args = {}) => {
   switch (command) {
     case "load_desktop_config": {
@@ -690,6 +708,8 @@ ipcMain.handle("desktop:invoke", async (_event, command, args = {}) => {
       const config = saveDesktopConfig(args?.payload || {});
       return buildDesktopConfigResponse(config);
     }
+    case "restart_backend":
+      return restartBackend();
     case "open_output_directory": {
       const outputDir = path.join(app.getPath("userData"), "data", "jobs");
       fs.mkdirSync(outputDir, { recursive: true });

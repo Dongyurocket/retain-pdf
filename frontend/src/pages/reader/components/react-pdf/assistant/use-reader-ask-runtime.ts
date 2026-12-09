@@ -654,6 +654,7 @@ export function useReaderAskRuntime(options: {
       parentId?: string | null;
       userMessageId?: string;
       regenerate?: boolean;
+      forceCompress?: boolean;
     } = {},
   ) => {
     if (!remoteAnswerer && !localAnswerer) {
@@ -695,6 +696,7 @@ export function useReaderAskRuntime(options: {
           scope: "document",
           parentId: opts.parentId || "",
           regenerate: Boolean(opts.regenerate),
+          forceCompress: Boolean(opts.forceCompress),
           userMessageId: opts.userMessageId || "",
           assistantMessageId: assistantId,
           onToolEvent: (event) => {
@@ -716,7 +718,7 @@ export function useReaderAskRuntime(options: {
       } catch (error) {
         // 主动取消：不降级、不报错，气泡状态已由 onCancel 定格
         if (controller.signal.aborted) return;
-        if (!localAnswerer || !shouldFallbackToLocal(error)) throw error;
+        if (opts.forceCompress || !localAnswerer || !shouldFallbackToLocal(error)) throw error;
         usedFallback = true;
         if (!answerStartedRef.current) {
           patchAssistant(assistantId, {
@@ -784,13 +786,9 @@ export function useReaderAskRuntime(options: {
     }
   }, [jobId, localAnswerer, patchAssistant, remoteAnswerer, scheduleAnswerText]);
 
-  const onNew = useCallback(async (message: AppendMessage) => {
-    if (runningRef.current) return;
-    const question = textFromAppend(message);
-    if (!question) return;
-
-    // 优先 append 自带的 parentId：从某条答案「分支」时 parent = 该 assistant id
-    const parentId = message.parentId ?? headIdRef.current;
+  const sendQuestion = useCallback(async (question: string, requestedParentId?: string | null, forceCompress = false) => {
+    if (runningRef.current || !question) return;
+    const parentId = requestedParentId ?? headIdRef.current;
     const userId = makeId("u");
     const assistantId = makeId("a");
 
@@ -814,8 +812,12 @@ export function useReaderAskRuntime(options: {
       parentId,
       userMessageId: userId,
       regenerate: false,
+      forceCompress,
     });
   }, [runAssistant]);
+
+  const onNew = useCallback((message: AppendMessage) =>
+    sendQuestion(textFromAppend(message), message.parentId), [sendQuestion]);
 
   /** 重新生成：parentId 为被替换助手消息的父节点（通常是 user）。 */
   const onReload = useCallback(async (parentId: string | null) => {
@@ -1404,5 +1406,9 @@ export function useReaderAskRuntime(options: {
     removeSession,
     renameSession,
     branchFromAnswer,
+    compressHistory: () => {
+      if (sessionBusy || runningRef.current || !headIdRef.current) return;
+      return sendQuestion("请压缩并整理此前对话的关键记忆。", undefined, true);
+    },
   };
 }

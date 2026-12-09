@@ -834,6 +834,15 @@ def _prepare_agent_payloads(
     return translation_paths, page_payloads
 
 
+def _review_option(options: dict[str, Any]) -> bool | str:
+    raw = options.get("review", True)
+    review = raw.strip().lower() if isinstance(raw, str) else raw
+    review = review if review in ("split", "rewrite", "tickets") else _option_bool(options, "review", True)
+    if review and "split_review" in options:
+        return "split" if _option_bool(options, "split_review", True) else "tickets"
+    return review
+
+
 def _option_bool(options: dict[str, Any], key: str, default: bool) -> bool:
     value = options.get(key, default)
     if isinstance(value, str):
@@ -917,7 +926,7 @@ def translate_book_with_agent(
     state_dir = output_dir / AGENT_STATE_DIR
     structure = _agent_structure(options)
     read_first = _option_bool(options, "read_first", True)
-    review = _option_bool(options, "review", True)
+    review = _review_option(options)
     run_identity = json.dumps(
         {"model": model, "structure": structure, "read_first": read_first, "review": review},
         sort_keys=True,

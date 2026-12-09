@@ -1,4 +1,5 @@
 pub mod artifacts;
+pub mod capabilities;
 pub(crate) mod book_projection;
 pub(crate) mod derived_artifacts;
 pub mod glossaries;

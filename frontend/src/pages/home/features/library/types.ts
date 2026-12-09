@@ -211,6 +211,7 @@ export type LibraryControllerDeps = {
   /** 乐观更新网格行元数据 */
   patchLibraryDocumentItem?: PatchLibraryDocumentItemFn | null;
   deleteJob?: (jobId: string) => void | Promise<void>;
+  beforeTranslate?: (payload: TranslateDocumentPayload, pageCount?: number) => Promise<void>;
   buildTranslateConfig?: (
     pageRanges?: string,
   ) => TranslateDocumentPayload | Record<string, unknown>;

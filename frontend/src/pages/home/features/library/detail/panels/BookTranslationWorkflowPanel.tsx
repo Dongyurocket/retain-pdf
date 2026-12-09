@@ -15,6 +15,9 @@ import type { LibraryCardItem } from "../../types.js";
 export type BookTranslationWorkflowPanelProps = {
   item?: LibraryCardItem;
   status: { label: string; tone: string };
+  glossaries?: Array<{ glossary_id?: string; name?: string }>;
+  glossaryId?: string;
+  onGlossaryChange?: (value: string) => void;
   canTranslate: boolean;
   readerAvailable?: boolean;
   isActive?: boolean;
@@ -39,6 +42,7 @@ export type BookTranslationWorkflowPanelProps = {
 export function BookTranslationWorkflowPanel({
   item = {},
   status,
+  glossaries = [], glossaryId = "", onGlossaryChange,
   canTranslate,
   readerAvailable = false,
   isActive = false,
@@ -89,6 +93,7 @@ export function BookTranslationWorkflowPanel({
       </section>
 
       <BookTranslateLaunchForm
+        glossaries={glossaries} glossaryId={glossaryId} onGlossaryChange={onGlossaryChange}
         canTranslate={canTranslate}
         readerAvailable={readerAvailable}
         isActive={isActive}

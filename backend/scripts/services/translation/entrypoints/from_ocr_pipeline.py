@@ -7,7 +7,10 @@ from types import SimpleNamespace
 
 sys.path.append(str(Path(__file__).resolve().parents[2]))
 
+from services.translation.llm.shared.provider_runtime import active_llm_config_scope
+from services.translation.llm.shared.stage_options import translation_options_extra_body
 from foundation.config import layout
+from foundation.config.render_options import apply_worker_render_options
 from foundation.shared.job_dirs import job_dirs_from_explicit_args
 from foundation.shared.stage_specs import build_stage_invocation_metadata
 from foundation.shared.stage_specs import BookStageSpec
@@ -90,6 +93,7 @@ def _args_from_spec(spec: BookStageSpec) -> SimpleNamespace:
 def main() -> None:
     args = parse_args()
     spec = BookStageSpec.load(Path(args.spec))
+    apply_worker_render_options(spec.render)
     stage_spec_schema_version = spec.schema_version
     args = _args_from_spec(spec)
     layout.apply_layout_tuning(
@@ -119,7 +123,12 @@ def main() -> None:
     translated_pdf_name = args.translated_pdf_name.strip() or f"{source_pdf_path.stem}-translated.pdf"
     output_pdf_path = job_dirs.rendered_dir / translated_pdf_name
 
-    with pipeline_event_writer_scope(event_writer):
+    with pipeline_event_writer_scope(event_writer), active_llm_config_scope(
+        url=spec.translation.url, temperature=spec.translation.temperature,
+        top_p=spec.translation.top_p, timeout=spec.translation.timeout_seconds,
+        max_attempts=spec.translation.max_retries, reasoning_effort=spec.translation.reasoning_effort,
+        extra_body=translation_options_extra_body(spec.translation.options),
+    ):
         emit_stage_transition(
             stage="startup",
             message="translate-from-ocr worker 已启动",

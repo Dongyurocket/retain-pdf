@@ -195,7 +195,9 @@ class RetryingTranslatorFallbacksTests(unittest.TestCase):
         def fake_plain(*args, **kwargs):
             sentence_item = args[0]
             seen.append(sentence_item["translation_unit_protected_source_text"])
-            return {item["item_id"]: result_entry("translate", "已翻译片段")}
+            # A real chunk translation must also pass the truncation guard.
+            translated = "词语" * len(sentence_item["translation_unit_protected_source_text"].split())
+            return {item["item_id"]: result_entry("translate", translated)}
 
         result = sentence_level_fallback(
             item,

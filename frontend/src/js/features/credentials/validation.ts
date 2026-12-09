@@ -38,12 +38,12 @@ export interface RunOcrTokenValidationOptions {
   credentialsStatePort?: CredentialsStatePortLike | CredentialsStatePort;
   providerId?: string;
   token?: string;
-  providerOptions?: Record<string, string | boolean>;
+  providerOptions?: Record<string, string | number | boolean>;
   validateOcrToken?: (
     apiPrefix?: unknown,
     providerId?: unknown,
     token?: unknown,
-    providerOptions?: Record<string, string | boolean> | unknown,
+    providerOptions?: Record<string, string | number | boolean> | unknown,
   ) => Promise<ProviderValidationResult | unknown> | ProviderValidationResult | unknown;
   setOcrValidationMessage?: (message?: string, tone?: string, providerId?: string) => void;
   showResult?: boolean;

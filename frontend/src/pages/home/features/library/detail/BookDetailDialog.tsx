@@ -178,6 +178,9 @@ export function BookDetailDialog() {
               readerAvailable={readerAvailable}
               dialogOpen={open}
               tabActive={activeTab === "translate"}
+              glossaries={translateState.glossaries}
+              glossaryId={translateState.glossaryId}
+              onGlossaryChange={translateState.setGlossaryId}
               rangeOn={translateState.rangeOn}
               startPage={translateState.startPage}
               endPage={translateState.endPage}
@@ -192,6 +195,7 @@ export function BookDetailDialog() {
           )}
           moreTab={(
             <BookDetailMoreTab
+              jobId={resourceItem.job_id || ""}
               readingStatus={docState.readingStatus}
               busy={docState.busy}
               onReadingStatusChange={docState.handleReadingStatus}

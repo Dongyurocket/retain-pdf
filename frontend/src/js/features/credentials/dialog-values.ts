@@ -5,8 +5,8 @@ import { createCredentialDialogElementsPort } from "./dialog-elements-port.js";
 export interface CredentialDialogValues {
   paddleToken: string;
   mineruToken: string;
-  /** { [providerId]: { [optionKey]: string | boolean } } — OCR provider 选项草稿 */
-  ocrOptions: Record<string, Record<string, string | boolean>>;
+  /** { [providerId]: { [optionKey]: string | number | boolean } } — OCR provider 选项草稿 */
+  ocrOptions: Record<string, Record<string, string | number | boolean>>;
   modelApiKey: string;
   modelBaseUrl: string;
   modelName: string;
@@ -28,7 +28,7 @@ export interface CredentialDialogElementsLike {
   paddleInput?: { value?: string } | null;
   mineruInput?: { value?: string } | null;
   /** { [providerId]: { [optionKey]: HTMLInputElement | HTMLSelectElement | null } } */
-  optionInputs?: Record<string, Record<string, { value?: string; checked?: boolean; type?: string } | null>>;
+  optionInputs?: Record<string, Record<string, { value?: string; checked?: boolean; type?: string; dataset?: DOMStringMap } | null>>;
   apiKeyInput?: { value?: string } | null;
   modelBaseUrlInput?: { value?: string } | null;
   modelNameInput?: { value?: string } | null;
@@ -101,16 +101,19 @@ export interface BuildTaskOptionsFromDialogValuesOptions {
 
 function readOptionInputs(
   optionInputs: CredentialDialogElementsLike["optionInputs"] = {},
-): Record<string, Record<string, string | boolean>> {
-  const values: Record<string, Record<string, string | boolean>> = {};
+): Record<string, Record<string, string | number | boolean>> {
+  const values: Record<string, Record<string, string | number | boolean>> = {};
   for (const [providerId, inputs] of Object.entries(optionInputs || {})) {
-    const draft: Record<string, string | boolean> = {};
+    const draft: Record<string, string | number | boolean> = {};
     for (const [key, node] of Object.entries(inputs || {})) {
       if (!node) {
         continue;
       }
+      if (node.dataset?.optionPresent === "false") continue;
       if (node.type === "checkbox") {
         draft[key] = Boolean(node.checked);
+      } else if (node.type === "number") {
+        if (node.value?.trim()) draft[key] = Number(node.value);
       } else if (typeof node.value === "string") {
         draft[key] = node.value.trim();
       }
@@ -208,6 +211,7 @@ export function buildTaskOptionsFromDialogValues({
     temperature: parseFloat(values.temperature || "0.2"),
     topP: parseFloat(values.topP || "1.0"),
     timeoutSeconds: parseInt(values.timeoutSeconds || "120", 10),
+    translationTimeoutSeconds: parseInt(values.timeoutSeconds || "120", 10),
     maxRetries: parseInt(values.maxRetries || "2", 10),
     reasoningEffort: values.reasoningEffort || "auto",
     translationMode: values.translationMode || "sci",
@@ -215,7 +219,6 @@ export function buildTaskOptionsFromDialogValues({
     contextMode: values.contextMode || "needed",
     glossaryMode: values.glossaryMode || "matched",
     customRulesText: values.customRulesText || "",
-    translateTitles: true,
   };
 }
 
@@ -224,7 +227,6 @@ export function ocrTokenFromDialogValues(
   values: Partial<Pick<CredentialDialogValues, "paddleToken" | "mineruToken">> = {},
   providerId = "",
 ) {
-  return normalizeOcrProvider(providerId) === "mineru"
-    ? values.mineruToken
-    : values.paddleToken;
+  const id = normalizeOcrProvider(providerId);
+  return id === "mineru" ? values.mineruToken : id === "paddle" ? values.paddleToken : "";
 }

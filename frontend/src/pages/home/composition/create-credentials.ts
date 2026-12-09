@@ -65,9 +65,9 @@ export function createCredentials({
   const settingsHubDialogStore = createSettingsHubDialogStore();
   const credentialsView = createCredentialsViewFeature({ dialogStore: credentialsDialogStore });
 
-  function saveCredentialTaskOptions(options: Record<string, unknown> = {}) {
+  async function saveCredentialTaskOptions(options: Record<string, unknown> = {}) {
     setDeveloperConfig(legacyState, { ...getDeveloperConfig(legacyState), ...options });
-    void savePersistedDeveloperStoredConfig(getDeveloperConfig(legacyState));
+    await savePersistedDeveloperStoredConfig(getDeveloperConfig(legacyState));
   }
 
   async function saveDesktopCredentialConfig(
@@ -89,7 +89,7 @@ export function createCredentials({
     apiPrefixArg: unknown,
     providerId: unknown,
     token: unknown,
-    providerOptions: Record<string, string | boolean> | unknown = {},
+    providerOptions: Record<string, string | number | boolean> | unknown = {},
   ) {
     const options = providerOptions && typeof providerOptions === "object"
       ? providerOptions as Record<string, unknown>

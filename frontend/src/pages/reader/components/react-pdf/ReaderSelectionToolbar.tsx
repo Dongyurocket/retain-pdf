@@ -1,7 +1,9 @@
 // 选文浮条：添加批注（新阅读器专用）
 
 import { StickyNote, X } from "lucide-react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { ReaderTextSelection } from "../../hooks/use-reader-text-selection.js";
+import { useServerExcerpt } from "../../hooks/use-server-excerpt.js";
 
 export type ReaderSelectionToolbarProps = {
   selection: ReaderTextSelection | null;
@@ -20,6 +22,13 @@ export function ReaderSelectionToolbar({
   onAddNote,
   onDismiss,
 }: ReaderSelectionToolbarProps) {
+  const excerpt = useServerExcerpt(selection);
+  const toolbarRef = useRef<HTMLDivElement | null>(null);
+  const [height, setHeight] = useState(160);
+  useLayoutEffect(() => {
+    const measured = toolbarRef.current?.getBoundingClientRect().height;
+    if (measured && measured !== height) setHeight(measured);
+  }, [selection, excerpt.status, height]);
   if (!selection) {
     return null;
   }
@@ -27,13 +36,14 @@ export function ReaderSelectionToolbar({
   const vw = typeof window !== "undefined" ? window.innerWidth : 800;
   const vh = typeof window !== "undefined" ? window.innerHeight : 600;
   const midX = selection.rect.left + selection.rect.width / 2;
-  const left = Math.min(Math.max(16, midX), vw - 16);
+  const halfWidth = Math.min(320, vw - 24) / 2;
+  const left = Math.min(Math.max(12 + halfWidth, midX), vw - halfWidth - 12);
 
   // 优先选区上方；空间不够则翻到下方
-  const preferAbove = selection.rect.top > 72;
+  const preferAbove = selection.rect.top > height + 16;
   const top = preferAbove
     ? Math.max(12, selection.rect.top - 8)
-    : Math.min(vh - 12, selection.rect.top + selection.rect.height + 8);
+    : Math.max(12, Math.min(vh - height - 12, selection.rect.top + selection.rect.height + 8));
   const place = preferAbove ? "above" : "below";
 
   const paneLabel = selection.pane === "translated" ? "译文" : "原文";
@@ -41,6 +51,7 @@ export function ReaderSelectionToolbar({
 
   return (
     <div
+      ref={toolbarRef}
       className={`reader-sel-pop reader-sel-pop--${place}`}
       style={{ left, top }}
       role="toolbar"
@@ -60,6 +71,8 @@ export function ReaderSelectionToolbar({
         </div>
 
         <div className="reader-sel-pop-actions">
+          <button type="button" className="reader-sel-pop-btn reader-sel-pop-btn--primary" disabled={excerpt.busy}
+            onClick={() => excerpt.save(selection)}>{excerpt.busy ? "收藏中…" : "加入收藏 / 摘录"}</button>
           <button
             type="button"
             className="reader-sel-pop-btn reader-sel-pop-btn--primary"
@@ -78,6 +91,7 @@ export function ReaderSelectionToolbar({
             <X size={15} strokeWidth={2.5} aria-hidden />
           </button>
         </div>
+        {excerpt.status ? <p role="status">{excerpt.status}</p> : null}
       </div>
       <span className="reader-sel-pop-caret" aria-hidden="true" />
     </div>

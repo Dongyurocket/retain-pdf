@@ -38,10 +38,11 @@ class AskInput(BaseModel):
     user_message_id: str = ""
     assistant_message_id: str = ""
     stream: bool = False
-    # B2: 强制触发抽取式压缩（测试/调试）
+    # 手动压缩历史记忆（抽取式摘要）。
     force_compress: bool = False
     # 前端按请求传入的 LLM 凭据:留空则回退启动期 env 配置
     llm_api_key: str = ""
+    llm_url: str = ""
     llm_base_url: str = ""
     llm_model: str = ""
 
@@ -326,6 +327,9 @@ def build_app(
         return replace(
             settings,
             llm_api_key=api_key,
+            # An explicitly selected base endpoint must not inherit an
+            # unrelated server Full URL (e.g. a separate reader model).
+            llm_url=payload.llm_url or ("" if payload.llm_base_url else settings.llm_url),
             llm_base_url=(payload.llm_base_url or settings.llm_base_url).rstrip("/"),
             llm_model=payload.llm_model or settings.llm_model,
         )
@@ -333,7 +337,7 @@ def build_app(
     def _request_chat_fn(payload: AskInput):
         # 非流式路径:请求未覆盖任何 LLM 参数时回退启动期 chat_fn(返回 None)。
         resolved = _resolve_llm_settings(payload)  # 顺带做缺 key 守卫
-        if not payload.llm_api_key and not payload.llm_base_url and not payload.llm_model:
+        if not payload.llm_api_key and not payload.llm_base_url and not payload.llm_model and not payload.llm_url:
             return None
         return build_deepseek_chat_fn(resolved)
 

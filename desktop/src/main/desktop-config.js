@@ -1,5 +1,6 @@
 const fs = require("fs");
 const path = require("path");
+const { normalizeDesktopRuntimeSettings, normalizeAiAskConfig } = require("./runtime-settings");
 
 const DEFAULT_OCR_PROVIDER = "paddle";
 const DEFAULT_MODEL = "deepseek-flash";
@@ -32,6 +33,9 @@ function createDesktopConfigStore(app, options = {}) {
       baseUrl: DEFAULT_BASE_URL,
       url: "",
       translationOptions: {},
+      renderConfig: {},
+      aiAskConfig: normalizeAiAskConfig(),
+      desktopRuntimeConfig: normalizeDesktopRuntimeSettings(),
       developerConfig: {},
       closeToTrayHintShown: false,
     };
@@ -72,6 +76,7 @@ function createDesktopConfigStore(app, options = {}) {
       baseUrl: config.baseUrl || DEFAULT_BASE_URL,
       url: config.url || "",
       translationOptions: config.translationOptions || {},
+      renderConfig: config.renderConfig || {},
       developerConfig: config.developerConfig || {},
     };
   }
@@ -79,6 +84,7 @@ function createDesktopConfigStore(app, options = {}) {
   function buildDesktopConfigResponse(config) {
     return {
       firstRunCompleted: config.firstRunCompleted,
+      desktopRuntimeConfig: normalizeDesktopRuntimeSettings(config.desktopRuntimeConfig),
       closeToTrayHintShown: config.closeToTrayHintShown,
       browserConfig: buildBrowserConfig(config),
       developerConfig: config.developerConfig || {},
@@ -99,6 +105,7 @@ function createDesktopConfigStore(app, options = {}) {
 
 function buildBrowserConfig(config) {
   return {
+    aiAskConfig: normalizeAiAskConfig(config.aiAskConfig),
     ocrProvider: config.ocrProvider || DEFAULT_OCR_PROVIDER,
     mineruToken: config.mineruToken || "",
     paddleToken: config.paddleToken || "",
@@ -108,6 +115,7 @@ function buildBrowserConfig(config) {
     baseUrl: config.baseUrl || DEFAULT_BASE_URL,
     url: config.url || "",
     translationOptions: config.translationOptions || {},
+    renderConfig: config.renderConfig || {},
   };
 }
 
@@ -116,7 +124,8 @@ function hasOwn(target, key) {
 }
 
 function normalizeOcrProvider(value) {
-  return value === "mineru" || value === "paddle" ? value : DEFAULT_OCR_PROVIDER;
+  const provider = typeof value === "string" ? value.trim().toLowerCase() : "";
+  return /^[a-z][a-z0-9_-]*$/.test(provider) ? provider : DEFAULT_OCR_PROVIDER;
 }
 
 function normalizeOcrOptions(value) {
@@ -126,7 +135,11 @@ function normalizeOcrOptions(value) {
   const normalized = {};
   for (const [providerId, options] of Object.entries(value)) {
     if (typeof options === "object" && options !== null && !Array.isArray(options)) {
-      normalized[providerId] = { ...options };
+      if (!/^[a-z][a-z0-9_-]*$/.test(providerId)) continue;
+      normalized[providerId] = Object.fromEntries(Object.entries(options).filter(([key, entry]) =>
+        !["command", "raw_provider", "__proto__", "constructor", "prototype"].includes(key)
+        && (typeof entry === "string" || typeof entry === "boolean"
+          || (typeof entry === "number" && Number.isFinite(entry)))));
     }
   }
   return normalized;
@@ -149,6 +162,8 @@ function normalizeDesktopConfig(raw = {}) {
   };
   return {
     firstRunCompleted: !!raw.firstRunCompleted,
+    aiAskConfig: normalizeAiAskConfig(raw.aiAskConfig),
+    desktopRuntimeConfig: normalizeDesktopRuntimeSettings(raw.desktopRuntimeConfig),
     ocrProvider: normalizeOcrProvider(raw.ocrProvider),
     mineruToken: normalizeTrimmedString(raw.mineruToken, defaults.mineruToken),
     paddleToken: normalizeTrimmedString(raw.paddleToken, defaults.paddleToken),
@@ -163,6 +178,8 @@ function normalizeDesktopConfig(raw = {}) {
     developerConfig: typeof raw.developerConfig === "object" && raw.developerConfig !== null
       ? { ...raw.developerConfig }
       : {},
+    renderConfig: typeof raw.renderConfig === "object" && raw.renderConfig !== null && !Array.isArray(raw.renderConfig)
+      ? { ...raw.renderConfig } : {},
     closeToTrayHintShown: !!raw.closeToTrayHintShown,
   };
 }
@@ -174,6 +191,7 @@ function mergeDesktopConfig(currentConfig, payload = {}) {
     : {};
   const keys = [
     "ocrProvider",
+    "aiAskConfig",
     "mineruToken",
     "paddleToken",
     "ocrOptions",
@@ -182,6 +200,7 @@ function mergeDesktopConfig(currentConfig, payload = {}) {
     "baseUrl",
     "url",
     "translationOptions",
+    "renderConfig",
     "closeToTrayHintShown",
   ];
   for (const key of keys) {
@@ -195,9 +214,17 @@ function mergeDesktopConfig(currentConfig, payload = {}) {
   }
   if (typeof payload.developerConfig === "object" && payload.developerConfig !== null) {
     merged.developerConfig = { ...payload.developerConfig };
+    for (const key of ["renderConfig", "translationOptions"]) {
+      if (!hasOwn(payload, key) && hasOwn(payload.developerConfig, key)) {
+        merged[key] = { ...payload.developerConfig[key] };
+      }
+    }
   }
   if (hasOwn(payload, "firstRunCompleted")) {
     merged.firstRunCompleted = !!payload.firstRunCompleted;
+  }
+  if (hasOwn(payload, "desktopRuntimeConfig")) {
+    merged.desktopRuntimeConfig = { ...currentConfig.desktopRuntimeConfig, ...payload.desktopRuntimeConfig };
   }
   return normalizeDesktopConfig(merged);
 }

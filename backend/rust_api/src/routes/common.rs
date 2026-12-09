@@ -115,6 +115,24 @@ pub struct RuntimeAssetsRouteDeps<'a> {
     pub project_root: &'a Path,
 }
 
+pub struct CapabilitiesRouteDeps<'a> {
+    pub python_bin: &'a str,
+    pub scripts_dir: &'a Path,
+    pub data_root: &'a Path,
+    pub project_root: &'a Path,
+    pub limits: &'a crate::config::ProviderLimitsConfig,
+}
+
+pub fn build_capabilities_route_deps(state: &AppState) -> CapabilitiesRouteDeps<'_> {
+    CapabilitiesRouteDeps {
+        python_bin: &state.config.python_bin,
+        scripts_dir: &state.config.scripts_dir,
+        data_root: &state.config.data_root,
+        project_root: &state.config.project_root,
+        limits: &state.config.provider_limits,
+    }
+}
+
 pub fn build_runtime_assets_route_deps(state: &AppState) -> RuntimeAssetsRouteDeps<'_> {
     RuntimeAssetsRouteDeps {
         data_root: &state.config.data_root,

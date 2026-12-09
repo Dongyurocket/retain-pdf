@@ -9,7 +9,10 @@ from types import SimpleNamespace
 
 sys.path.append(str(Path(__file__).resolve().parents[2]))
 
+from services.translation.public import active_llm_config_scope
+from services.translation.public import translation_options_extra_body
 from foundation.config import layout
+from foundation.config.render_options import apply_worker_render_options
 from foundation.shared.job_dirs import job_dirs_from_explicit_args
 from foundation.shared.stage_specs import ProviderStageSpec
 from foundation.shared.stage_specs import build_stage_invocation_metadata
@@ -327,6 +330,7 @@ def _finish_ocr_only_provider_job(
 def main() -> None:
     parsed = parse_args()
     spec = ProviderStageSpec.load(Path(parsed.spec))
+    apply_worker_render_options(spec.render)
     stage_spec_schema_version = spec.schema_version
     args = _args_from_spec(spec)
     _materialize_local_source(args)
@@ -350,7 +354,12 @@ def main() -> None:
         font_unify_mode=args.font_unify_mode,
         source_cleanup_strategy=args.source_cleanup_strategy,
     )
-    with pipeline_event_writer_scope(event_writer):
+    with pipeline_event_writer_scope(event_writer), active_llm_config_scope(
+        url=spec.translation.url, temperature=spec.translation.temperature,
+        top_p=spec.translation.top_p, timeout=spec.translation.timeout_seconds,
+        max_attempts=spec.translation.max_retries, reasoning_effort=spec.translation.reasoning_effort,
+        extra_body=translation_options_extra_body(spec.translation.options),
+    ):
         emit_stage_transition(
             stage="startup",
             message="provider worker 已启动",
@@ -452,6 +461,9 @@ def main() -> None:
             ),
             render_visual_prewarm_handle=render_visual_prewarm_handle,
             translation_options=spec.translation.options,
+            context_mode=spec.translation.context_mode,
+            glossary_mode=spec.translation.glossary_mode,
+            memory_mode=spec.translation.memory_mode,
         )
         summary_path = job_dirs.artifacts_dir / PIPELINE_SUMMARY_FILE_NAME
         write_pipeline_summary(

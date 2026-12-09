@@ -47,6 +47,7 @@ export function createLibraryController({
   patchLibraryDocumentItem,
   deleteJob,
   buildTranslateConfig,
+  beforeTranslate,
   startPolling,
   hideStatusArea,
 }: LibraryControllerDeps = {}): LibraryController {
@@ -113,6 +114,7 @@ export function createLibraryController({
     const pageRanges = `${overrides?.ocr?.page_ranges || ""}`.trim();
     const base = (buildTranslateConfig?.(pageRanges) || {}) as TranslateDocumentPayload;
     return {
+      ...base, ...overrides,
       ...(base.ocr ? { ocr: { ...base.ocr, ...(overrides.ocr || {}) } } : (overrides.ocr ? { ocr: overrides.ocr } : {})),
       ...(base.translation ? { translation: { ...base.translation, ...(overrides.translation || {}) } } : (overrides.translation ? { translation: overrides.translation } : {})),
     };
@@ -197,10 +199,12 @@ export function createLibraryController({
     translatingDocumentIds.add(normalizedId);
     let result: JobSubmissionView | null = null;
     try {
+      const assembled = assembleTranslatePayload(payload);
+      await beforeTranslate?.(assembled, Number(bookDetailStore.getState().payload?.page_count) || 0);
       result = (await translateDocument(
         API_PREFIX,
         normalizedId,
-        assembleTranslatePayload(payload),
+        assembled,
       )) as JobSubmissionView;
     } catch (error) {
       throw new Error(friendlyTranslateError(error as ErrorLike));

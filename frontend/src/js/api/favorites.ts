@@ -4,6 +4,7 @@ import {
   createMockFavorite,
   deleteMockFavorite,
   getMockFavorites,
+  patchMockFavorite,
 } from "../mock/documents.js";
 import { buildApiEndpoint } from "./http.js";
 
@@ -63,4 +64,23 @@ export async function deleteFavorite(apiPrefix, favoriteId) {
     throw new Error(`删除收藏失败，请稍后重试。(${resp.status})`);
   }
   return unwrapEnvelope(await resp.json());
+}
+
+export async function patchFavorite(apiPrefix, favoriteId, payload: { note?: string } = {}) {
+  const id = `${favoriteId || ""}`.trim();
+  if (!id) throw new Error("缺少 favorite_id。");
+  // Match the PATCH contract; never forward arbitrary identifiers or anchors.
+  const update = {
+    ...(typeof payload.note === "string" ? { note: payload.note } : {}),
+  };
+  if (isMockMode()) return patchMockFavorite(id, update);
+  const response = await fetch(buildApiEndpoint(apiPrefix, `favorites/${encodeURIComponent(id)}`), {
+    method: "PATCH", headers: buildApiHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify(update),
+  });
+  if (!response.ok) {
+    const envelope = await response.json().catch(() => null);
+    throw new Error(`${envelope?.message || "修改收藏失败，请重试。"}(${response.status})`);
+  }
+  return unwrapEnvelope(await response.json());
 }

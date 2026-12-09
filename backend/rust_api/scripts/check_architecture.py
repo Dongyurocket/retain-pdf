@@ -92,6 +92,9 @@ ROUTE_SERVICE_IMPORT_ALLOWLIST = {
     Path("src/routes/providers.rs"): (
         "crate::services::provider_probe::",
     ),
+    Path("src/routes/capabilities.rs"): (
+        "crate::services::capabilities::",
+    ),
 }
 
 ARTIFACT_BOUNDARY_FILES = {

@@ -1,9 +1,13 @@
 import json
+import os
+import shlex
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import fitz
+import pytest
 
 
 REPO_SCRIPTS_ROOT = Path(__file__).resolve().parents[3]
@@ -24,13 +28,15 @@ def _write_source_pdf(path: Path) -> None:
     doc.close()
 
 
-def test_local_command_ocr_driver_accepts_document_v1_output(tmp_path: Path, monkeypatch) -> None:
+@pytest.mark.parametrize("script_folder", ["", "with spaces"])
+def test_local_command_ocr_driver_accepts_document_v1_output(tmp_path: Path, monkeypatch, script_folder) -> None:
     job_root = tmp_path / "20260606-local-ocr"
     job_dirs = resolve_job_dirs(job_root)
     ensure_job_dirs(job_dirs)
     source_pdf = job_dirs.source_dir / "book.pdf"
     _write_source_pdf(source_pdf)
-    script_path = tmp_path / "fake_local_ocr.py"
+    script_path = tmp_path / script_folder / "fake_local_ocr.py"
+    script_path.parent.mkdir(parents=True, exist_ok=True)
     script_path.write_text(
         """
 import json
@@ -79,7 +85,11 @@ target.write_text(json.dumps({
 """.strip(),
         encoding="utf-8",
     )
-    monkeypatch.setenv(LOCAL_OCR_COMMAND_ENV, f"{sys.executable} {script_path}")
+    command = f"{sys.executable} {script_path}"
+    if script_folder:
+        argv = [sys.executable, str(script_path)]
+        command = subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv)
+    monkeypatch.setenv(LOCAL_OCR_COMMAND_ENV, command)
 
     result = run_local_command_ocr_to_job_dir(
         SimpleNamespace(
