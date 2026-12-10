@@ -7,6 +7,9 @@ from foundation.config.toc_mode import TOC_MODE_REPLACE
 from foundation.config.toc_mode import resolve_toc_mode
 from services.document_schema.defaults import normalize_block_continuation_hint
 from services.document_schema.adapters import adapt_path_to_document_v1
+from services.document_schema.legacy_geometry import build_noop_geometry_report
+from services.document_schema.legacy_geometry import is_legacy_geometry_error
+from services.document_schema.legacy_geometry import repair_legacy_geometry
 from services.document_schema.semantics import is_algorithm_semantic
 from services.document_schema.semantics import is_caption_semantic
 from services.document_schema.semantics import is_reference_entry_semantic
@@ -33,19 +36,47 @@ from services.translation.core.ocr.normalized_reader import (
     iter_page_blocks as _iter_page_blocks,
     is_normalized_document,
 )
+from services.document_schema.validator import DocumentSchemaValidationError
 from services.document_schema.validator import validate_document_payload
 
 
-def load_ocr_json(json_path: Path) -> dict:
+def load_ocr_json_with_migration_report(json_path: Path) -> tuple[dict, dict]:
+    """Load OCR JSON and repair legacy geometry in memory when needed.
+
+    The source ``document.v1.json`` is only read. When validation fails with a
+    geometry bounds/consistency error, the document is repaired in memory and
+    validated again. The returned report is suitable for the sidecar artifact
+    ``artifacts/document_geometry_migration.json`` and never contains body text.
+    """
+
     with json_path.open("r", encoding="utf-8") as f:
         data = json.load(f)
     if is_normalized_document(data):
-        validate_document_payload(data)
-        return data
-    return adapt_path_to_document_v1(
+        try:
+            validate_document_payload(data)
+        except DocumentSchemaValidationError as exc:
+            if not is_legacy_geometry_error(exc):
+                raise
+            data, report = repair_legacy_geometry(data, source_json_path=json_path)
+            validate_document_payload(data)
+            print(
+                "legacy geometry migrated: "
+                f"pages_scanned={report.get('pages_scanned', 0)} "
+                f"blocks_repaired={report.get('blocks_repaired', 0)}",
+                flush=True,
+            )
+            return data, report
+        return data, build_noop_geometry_report(data, source_json_path=json_path)
+    adapted = adapt_path_to_document_v1(
         source_json_path=json_path,
         document_id=json_path.stem,
     )
+    return adapted, build_noop_geometry_report(adapted, source_json_path=json_path)
+
+
+def load_ocr_json(json_path: Path) -> dict:
+    data, _report = load_ocr_json_with_migration_report(json_path)
+    return data
 
 
 def get_pages(data: dict) -> list[dict]:

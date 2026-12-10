@@ -15,6 +15,7 @@ from urllib3.util.retry import Retry
 
 from services.translation.artifacts import get_active_translation_run_diagnostics
 from services.translation.llm.shared import upstream_resilience as _resilience
+from services.translation.llm.shared.stream_errors import StreamFrameDecodeError
 
 
 DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
@@ -213,6 +214,10 @@ def drop_session(session_key: str) -> None:
 
 
 def is_transport_error(exc: Exception) -> bool:
+    if isinstance(exc, StreamFrameDecodeError):
+        # Truncated or non-UTF-8 SSE frames are transport-level corruption,
+        # not model output validation failures.
+        return True
     if isinstance(exc, (ValueError, KeyError, json.JSONDecodeError)):
         return False
     status = _resilience.http_status_of(exc)
@@ -231,6 +236,9 @@ def is_transport_error(exc: Exception) -> bool:
 
 
 def should_drop_session_after_error(exc: Exception) -> bool:
+    if isinstance(exc, StreamFrameDecodeError):
+        # The connection may have been cut mid-frame; never reuse its pool.
+        return True
     if isinstance(exc, requests.HTTPError):
         return False
     return isinstance(exc, (requests.ConnectionError, requests.Timeout, socket.gaierror)) or is_dns_resolution_error(exc)

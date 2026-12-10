@@ -112,6 +112,19 @@ def parse_glossary_json_json(entries: list[dict]) -> str:
     return json.dumps(entries, ensure_ascii=False)
 
 
+def _write_document_geometry_migration(path: Path, report: dict, *, job_id: str) -> bool:
+    if int(report.get("blocks_repaired", 0) or 0) <= 0:
+        return False
+    save_json(
+        path,
+        {
+            **report,
+            "job_id": job_id,
+        },
+    )
+    return True
+
+
 def main() -> None:
     args = parse_args()
     spec = TranslateStageSpec.load(Path(args.spec))
@@ -192,6 +205,26 @@ def main() -> None:
             force_full_reprocess=bool(spec.params.options.get("bypass_cache", False)),
             translation_options=spec.params.options,
         )
+        geometry_migration = result.get("document_geometry_migration") or {}
+        geometry_migration_path = job_dirs.artifacts_dir / "document_geometry_migration.json"
+        geometry_migration_written = _write_document_geometry_migration(
+            geometry_migration_path,
+            geometry_migration,
+            job_id=spec.job.job_id,
+        )
+        if geometry_migration_written:
+            emit_artifact_published(
+                artifact_key="document_geometry_migration_json",
+                path=geometry_migration_path,
+                stage="saving",
+                message="旧 OCR 产物几何迁移报告已发布",
+            )
+            print(
+                "legacy geometry migration: "
+                f"pages_scanned={geometry_migration.get('pages_scanned', 0)} "
+                f"blocks_repaired={geometry_migration.get('blocks_repaired', 0)}",
+                flush=True,
+            )
         elapsed = time.perf_counter() - started
         diagnostics_path = job_dirs.artifacts_dir / "translation_diagnostics.json"
         diagnostics_summary = write_translation_diagnostics(
@@ -282,6 +315,12 @@ def main() -> None:
                 "translation_review_path": str(review_path),
                 "translation_review_issue_count": review_summary.get("issue_count", 0),
                 "translation_review_has_errors": review_summary.get("has_errors", False),
+                "document_geometry_migration_path": (
+                    str(geometry_migration_path) if geometry_migration_written else ""
+                ),
+                "document_geometry_migration_blocks_repaired": int(
+                    geometry_migration.get("blocks_repaired", 0) or 0
+                ),
                 "translation_provider_family": diagnostics_summary.get("provider_family", ""),
                 "translation_peak_inflight_requests": diagnostics_summary.get("concurrency_observed", {}).get(
                     "peak_inflight_all_llm_requests",

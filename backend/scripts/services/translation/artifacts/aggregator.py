@@ -11,6 +11,8 @@ from dataclasses import field
 from statistics import mean
 from typing import Any
 
+from .models import StreamDecodeDiagnostics
+
 
 _ACTIVE_RUN_LOCK = threading.RLock()
 _ACTIVE_RUN: "TranslationRunDiagnostics | None" = None
@@ -123,6 +125,7 @@ class TranslationRunDiagnostics:
     _flush_stats: dict[str, int] = field(default_factory=dict, init=False, repr=False)
     _tail_retry_stats: dict[str, int] = field(default_factory=dict, init=False, repr=False)
     _credential_rejections: dict[str, tuple[int, str]] = field(default_factory=dict, init=False, repr=False)
+    _stream_decode: StreamDecodeDiagnostics = field(default_factory=StreamDecodeDiagnostics, init=False, repr=False)
     _token_usage: dict[str, int] = field(
         default_factory=lambda: {
             "requests_with_usage": 0,
@@ -482,6 +485,14 @@ class TranslationRunDiagnostics:
         with self._lock:
             return self._credential_rejections.get(self._credential_key(base_url, api_key))
 
+    def record_stream_decode_error(self, *, content_type: str, line_length: int, attempt: int) -> None:
+        with self._lock:
+            self._stream_decode.record(
+                content_type=content_type,
+                line_length=line_length,
+                attempt=attempt,
+            )
+
     def record_token_usage(self, usage: dict[str, Any]) -> None:
         # Accumulates the provider-reported `usage` block (OpenAI-compatible),
         # including DeepSeek's prompt cache hit/miss split, so runs can be
@@ -553,6 +564,7 @@ class TranslationRunDiagnostics:
                 **self._effective,
                 **self._workload,
                 "request_counts": dict(self._request_counts),
+                **self._stream_decode.to_dict(),
                 "latency_summary_ms": self._latency_summary(),
                 "retry_summary": {
                     "retrying_request_labels": retrying_labels,

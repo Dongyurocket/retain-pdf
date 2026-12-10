@@ -76,6 +76,36 @@ class TranslationDiagnosticsCollector:
         return [item.to_dict() for item in self.diagnostics]
 
 
+@dataclass
+class StreamDecodeDiagnostics:
+    """Aggregate counters for malformed SSE frames seen by the transport."""
+
+    stream_decode_errors: int = 0
+    last_stream_error: dict[str, object] | None = None
+
+    def record(self, *, content_type: str, line_length: int, attempt: int) -> None:
+        try:
+            safe_line_length = max(0, int(line_length or 0))
+        except (TypeError, ValueError):
+            safe_line_length = 0
+        try:
+            safe_attempt = max(0, int(attempt or 0))
+        except (TypeError, ValueError):
+            safe_attempt = 0
+        self.stream_decode_errors += 1
+        self.last_stream_error = {
+            "content_type": str(content_type or ""),
+            "line_length": safe_line_length,
+            "attempt": safe_attempt,
+        }
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "stream_decode_errors": self.stream_decode_errors,
+            "last_stream_error": dict(self.last_stream_error) if self.last_stream_error is not None else None,
+        }
+
+
 def classify_error_taxonomy(error: BaseException | str, *, status_code: int | None = None) -> str:
     if status_code == 429:
         return ErrorTaxonomy.RATE_LIMIT_ERROR.value

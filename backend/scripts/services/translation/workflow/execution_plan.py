@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from dataclasses import field
 import logging
 from typing import TYPE_CHECKING
 
@@ -8,7 +9,7 @@ from services.translation.artifacts import TranslationRunDiagnostics
 from services.translation.artifacts import classify_provider_family
 from services.translation.llm.shared.control_context import TranslationControlContext
 from services.translation.core.ocr.json_extractor import get_page_count
-from services.translation.core.ocr.json_extractor import load_ocr_json
+from services.translation.core.ocr.json_extractor import load_ocr_json_with_migration_report
 from services.translation.services.policy import TranslationPolicyConfig
 from services.translation.services.policy import build_book_translation_policy_config
 from services.translation.services.context.session_context import build_translation_context_from_policy
@@ -39,10 +40,11 @@ class TranslationExecutionPlan:
     fixed_translations: dict[str, str]
     agent_book_terms: list[GlossaryEntry]
     agent_summary: dict
+    geometry_migration_report: dict = field(default_factory=dict)
 
 
 def build_translation_execution_plan(request: TranslationExecutionRequest) -> TranslationExecutionPlan:
-    data = load_ocr_json(request.source_json_path)
+    data, geometry_migration_report = load_ocr_json_with_migration_report(request.source_json_path)
     page_count = get_page_count(data)
     if not page_count:
         raise RuntimeError("No pages found in OCR JSON.")
@@ -153,4 +155,5 @@ def build_translation_execution_plan(request: TranslationExecutionRequest) -> Tr
         fixed_translations=fixed_translations,
         agent_book_terms=agent_book_terms,
         agent_summary=agent_summary,
+        geometry_migration_report=geometry_migration_report,
     )

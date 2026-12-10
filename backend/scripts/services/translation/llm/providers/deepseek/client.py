@@ -8,6 +8,7 @@ import socket
 import threading
 import time
 from typing import Any
+from typing import Iterator
 
 import requests
 
@@ -15,6 +16,8 @@ from foundation.shared.local_env import get_secret
 from services.translation.artifacts import get_active_translation_run_diagnostics
 from services.translation.artifacts import infer_stage_from_request_label
 from services.translation.llm.shared import upstream_resilience as _resilience
+from services.translation.llm.shared.stream_errors import PREVIEW_CHARS
+from services.translation.llm.shared.stream_errors import StreamFrameDecodeError
 from services.translation.llm.providers.deepseek import transport
 from services.translation.llm.shared.prompt_building import build_messages
 from services.translation.llm.shared.prompt_building import build_single_item_fallback_messages
@@ -31,6 +34,11 @@ DEFAULT_MODEL = "deepseek-flash"
 DEFAULT_API_KEY_ENV = "DEEPSEEK_API_KEY"
 DEFAULT_API_KEY_FILE = "deepseek.env"
 STREAM_RESPONSES_ENV = "PDF_TRANSLATOR_DEEPSEEK_STREAM"
+SSE_READER_ENV = "RETAIN_TRANSLATION_SSE_READER"
+SSE_READER_RAW = "raw"
+SSE_READER_LEGACY = "legacy"
+SSE_MAX_BUFFER_BYTES = 8 * 1024 * 1024
+STREAM_FRAME_RETRY_ATTEMPTS = 3
 HTTP_RETRY_ATTEMPTS = transport.HTTP_RETRY_ATTEMPTS
 DNS_RETRY_MIN_ATTEMPTS = transport.DNS_RETRY_MIN_ATTEMPTS
 HTTP_RATE_LIMIT_WAIT_MAX_SECS = transport.HTTP_RATE_LIMIT_WAIT_MAX_SECS
@@ -278,9 +286,96 @@ def _extract_stream_delta_text(data: dict[str, Any]) -> str:
     return "".join(chunks)
 
 
-def _read_streaming_chat_content(response: requests.Response) -> tuple[str, dict | None]:
-    chunks: list[str] = []
-    usage: dict | None = None
+def _response_content_type(response: requests.Response | Any) -> str:
+    headers = getattr(response, "headers", None) or {}
+    try:
+        return str(headers.get("Content-Type", "") or "")
+    except Exception:  # noqa: BLE001 - header lookup must never mask the frame error
+        return ""
+
+
+def _frame_preview(payload: bytes) -> tuple[str, str]:
+    preview_bytes = max(1, PREVIEW_CHARS * 4)
+    prefix = payload[:preview_bytes].decode("utf-8", errors="replace")[:PREVIEW_CHARS]
+    suffix = payload[-preview_bytes:].decode("utf-8", errors="replace")[-PREVIEW_CHARS:]
+    return prefix, suffix
+
+
+def _stream_frame_error(
+    message: str,
+    *,
+    response: requests.Response | Any,
+    payload: bytes,
+    line_length: int | None = None,
+) -> StreamFrameDecodeError:
+    prefix, suffix = _frame_preview(payload)
+    return StreamFrameDecodeError(
+        message,
+        content_type=_response_content_type(response),
+        line_length=len(payload) if line_length is None else line_length,
+        prefix=prefix,
+        suffix=suffix,
+    )
+
+
+def _sse_reader_mode() -> str:
+    mode = os.environ.get(SSE_READER_ENV, "").strip().lower()
+    return SSE_READER_LEGACY if mode == SSE_READER_LEGACY else SSE_READER_RAW
+
+
+def _iter_sse_data_raw(response: requests.Response | Any) -> Iterator[bytes]:
+    """Yield ``data:`` payloads as raw UTF-8 bytes.
+
+    Splitting happens on the byte newline only. ``str.splitlines()`` must not
+    be used here: it also splits on characters such as U+0085 and U+2028 that
+    may legitimately appear inside a JSON string.
+    """
+    buffer = b""
+    for chunk in response.iter_content(chunk_size=8192):
+        if not chunk:
+            continue
+        if isinstance(chunk, str):
+            chunk = chunk.encode("utf-8")
+        buffer += chunk
+        while b"\n" in buffer:
+            line, buffer = buffer.split(b"\n", 1)
+            line = line.rstrip(b"\r")
+            if len(line) > SSE_MAX_BUFFER_BYTES:
+                raise _stream_frame_error(
+                    f"SSE frame line exceeded {SSE_MAX_BUFFER_BYTES} bytes",
+                    response=response,
+                    payload=line,
+                    line_length=len(line),
+                )
+            if line.startswith(b"data:"):
+                payload = line[5:].strip()
+                if payload:
+                    yield payload
+        if len(buffer) > SSE_MAX_BUFFER_BYTES:
+            raise _stream_frame_error(
+                f"SSE frame buffer exceeded {SSE_MAX_BUFFER_BYTES} bytes without a newline",
+                response=response,
+                payload=buffer,
+                line_length=len(buffer),
+            )
+    tail = buffer.rstrip(b"\r").strip()
+    if not tail:
+        return
+    if len(tail) > SSE_MAX_BUFFER_BYTES:
+        raise _stream_frame_error(
+            f"SSE trailing frame exceeded {SSE_MAX_BUFFER_BYTES} bytes",
+            response=response,
+            payload=tail,
+            line_length=len(tail),
+        )
+    if tail.startswith(b"data:"):
+        payload = tail[5:].strip()
+        if payload:
+            yield payload
+
+
+def _iter_sse_data_legacy(response: requests.Response | Any) -> Iterator[bytes]:
+    """Rollback reader kept behind RETAIN_TRANSLATION_SSE_READER=legacy."""
     for raw_line in response.iter_lines(decode_unicode=True):
         if raw_line is None:
             continue
@@ -288,9 +383,49 @@ def _read_streaming_chat_content(response: requests.Response) -> tuple[str, dict
         if not line or not line.startswith("data:"):
             continue
         payload = line[5:].strip()
-        if not payload or payload == "[DONE]":
+        if not payload:
             continue
-        data = json.loads(payload)
+        if isinstance(payload, bytes):
+            yield payload
+        else:
+            yield payload.encode("utf-8")
+
+
+def _iter_sse_data(response: requests.Response | Any) -> Iterator[bytes]:
+    if _sse_reader_mode() == SSE_READER_LEGACY:
+        yield from _iter_sse_data_legacy(response)
+        return
+    yield from _iter_sse_data_raw(response)
+
+
+def _read_streaming_chat_content(response: requests.Response | Any) -> tuple[str, dict | None]:
+    chunks: list[str] = []
+    usage: dict | None = None
+    for payload in _iter_sse_data(response):
+        if payload == b"[DONE]":
+            break
+        try:
+            text = payload.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise _stream_frame_error(
+                f"SSE data frame is not valid UTF-8: {exc}",
+                response=response,
+                payload=payload,
+            ) from exc
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise _stream_frame_error(
+                f"SSE data frame is not valid JSON: {exc}",
+                response=response,
+                payload=payload,
+            ) from exc
+        if not isinstance(data, dict):
+            raise _stream_frame_error(
+                "SSE data frame JSON is not an object",
+                response=response,
+                payload=payload,
+            )
         piece = _extract_stream_delta_text(data)
         if piece:
             chunks.append(piece)
@@ -441,7 +576,7 @@ def request_chat_content(
                     elapsed_ms=int(round((time.perf_counter() - started) * 1000)),
                 )
             return content
-        except (requests.RequestException, ValueError, KeyError, json.JSONDecodeError, socket.gaierror) as exc:
+        except (requests.RequestException, StreamFrameDecodeError, ValueError, KeyError, json.JSONDecodeError, socket.gaierror) as exc:
             last_error = exc
             elapsed = time.perf_counter() - started
             status_code = exc.response.status_code if isinstance(exc, requests.HTTPError) and exc.response is not None else None
@@ -450,6 +585,12 @@ def request_chat_content(
                 response_text = str(getattr(exc.response, "text", "") or "").lower()
             quota_markers = ("insufficient_quota", "credit_balance_exhausted", "arrearage", "prepaidbilloverdue", "postpaidbilloverdue", "budgetlimitexceeded", "quota exhausted", "欠费", "额度已用完")
             business_failure_code = _resilience.business_failure_code(exc)
+            if diagnostics is not None and isinstance(exc, StreamFrameDecodeError):
+                diagnostics.record_stream_decode_error(
+                    content_type=exc.content_type,
+                    line_length=exc.line_length,
+                    attempt=attempt,
+                )
             if diagnostics is not None and api_key and (
                 status_code in {401, 403, 402}
                 or (status_code == 429 and any(marker in response_text for marker in quota_markers))
@@ -501,10 +642,17 @@ def request_chat_content(
             dns_failure = is_dns_resolution_error(exc)
             if dns_failure and attempt_limit < dns_retry_limit:
                 attempt_limit = dns_retry_limit
-            if attempt >= attempt_limit or not _is_retryable_http_error(exc):
-                raise
+            # Frame decoding has a dedicated budget of at most three attempts,
+            # even when the caller configured a larger HTTP retry budget.
+            # 401/402/403 and quota failures still return before this branch.
+            if isinstance(exc, StreamFrameDecodeError):
+                attempt_limit = STREAM_FRAME_RETRY_ATTEMPTS
+            # Drop a possibly truncated connection even when this is the last
+            # attempt; the next request must not reuse the poisoned session.
             if _should_drop_session_after_error(exc):
                 _drop_session(_request_session_key())
+            if attempt >= attempt_limit or not _is_retryable_http_error(exc):
+                raise
             if dns_failure:
                 transport.clear_dns_cache_for_base_url(base_url)
             delay_secs, delay_kind = _retry_after_delay(exc, attempt)

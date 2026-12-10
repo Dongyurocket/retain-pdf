@@ -48,4 +48,6 @@ class TranslationExecutionRequest:
 def execute_translation_request(request: TranslationExecutionRequest) -> dict:
     with repair_profile_scope((request.options or {}).get("repair_profile")):
         plan = build_translation_execution_plan(request)
-        return run_translation_execution_plan(request, plan)
+        result = run_translation_execution_plan(request, plan)
+        result["document_geometry_migration"] = plan.geometry_migration_report
+        return result
