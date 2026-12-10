@@ -398,6 +398,7 @@ async function startBundledBackend() {
       );
     }
     const reuseEnv = buildBackendEnv({
+      nodeBin: process.env.RETAINPDF_NODE_BIN || process.execPath,
       desktopRuntimeConfig: loadDesktopConfig().desktopRuntimeConfig,
       apiPort,
       aiServicePort,
@@ -477,6 +478,7 @@ async function startBundledBackend() {
 
   const bundledPythonHome = resolveBundledPythonHome(pythonRuntime.bundledHome);
   const env = buildBackendEnv({
+    nodeBin: process.env.RETAINPDF_NODE_BIN || process.execPath,
     desktopRuntimeConfig: loadDesktopConfig().desktopRuntimeConfig,
     apiPort,
     aiServicePort,

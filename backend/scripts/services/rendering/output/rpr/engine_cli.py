@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from dataclasses import field
 from pathlib import Path
 
-from foundation.config import fonts
+from foundation.config import fonts, runtime_assets
 from foundation.config.external_tools import resolve_typst_bin
 
 ENGINE_DIR_ENV_VAR = "RETAIN_RPR_ENGINE_DIR"
@@ -103,7 +103,19 @@ def resolve_engine_dir() -> Path:
     configured = os.environ.get(ENGINE_DIR_ENV_VAR, "").strip()
     if configured:
         return Path(configured).expanduser()
+    if _engine_is_complete(_REPO_ENGINE_DIR):
+        return _REPO_ENGINE_DIR
+    cached = runtime_assets.cached_asset_dir("rpr_fit")
+    if cached is not None and _engine_is_complete(cached):
+        return cached
     return _REPO_ENGINE_DIR
+
+
+def _engine_is_complete(directory: Path) -> bool:
+    return (directory / ENGINE_ENTRY_RELATIVE).is_file() and all(
+        (directory / "node_modules" / name / "package.json").is_file()
+        for name in RUNTIME_PACKAGES
+    )
 
 
 def _parse_version(text: str) -> tuple[int, int, int] | None:
@@ -131,13 +143,13 @@ def _resolve_node() -> tuple[str, bool]:
 def _node_version(node: str, *, electron_as_node: bool) -> str:
     env = dict(os.environ)
     if electron_as_node:
-        env.setdefault("ELECTRON_RUN_AS_NODE", "1")
+        env["ELECTRON_RUN_AS_NODE"] = "1"
     try:
         result = subprocess.run(
             [node, "-p", "process.versions.node"],
             capture_output=True,
             text=True,
-            timeout=1,
+            timeout=3,
             env=env,
             shell=False,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
@@ -183,12 +195,24 @@ def resolve_engine_runtime(entry_script: str = "rpr-fit.js") -> RprEngineRuntime
             "engine_dependencies_missing",
             f"rpr 引擎缺运行时依赖 {', '.join(missing)}：在 {engine_dir} 下运行 npm ci --omit=dev",
         )
+    node, version_text, electron_as_node = resolve_node_runtime()
+    return RprEngineRuntime(
+        engine_dir=engine_dir,
+        entry=entry,
+        node=node,
+        node_version=version_text,
+        electron_as_node=electron_as_node,
+        engine_version=_engine_version(engine_dir),
+    )
+
+
+def resolve_node_runtime() -> tuple[str, str, bool]:
+    """Probe Node independently, using the same version checks as rendering."""
     node, electron_as_node = _resolve_node()
     version_text = _node_version(node, electron_as_node=electron_as_node)
     version = _parse_version(version_text)
-    # Desktop currently bundles Node 20 via Electron. Option A permits a ready
-    # system Node without upgrading Electron; use the same resolver for probing
-    # and execution so the advertised capability is actually runnable.
+    # Preserve compatibility with older desktop bundles that can use a ready
+    # system Node. Capability discovery uses this same resolver.
     if version is not None and version < MIN_NODE_VERSION and electron_as_node:
         system_node = shutil.which("node")
         if system_node and Path(system_node).resolve() != Path(node).resolve():
@@ -204,14 +228,7 @@ def resolve_engine_runtime(entry_script: str = "rpr-fit.js") -> RprEngineRuntime
             "node_too_old",
             f"node {version_text} 太旧，rpr 引擎需要 >= {'.'.join(map(str, MIN_NODE_VERSION))}",
         )
-    return RprEngineRuntime(
-        engine_dir=engine_dir,
-        entry=entry,
-        node=node,
-        node_version=version_text,
-        electron_as_node=electron_as_node,
-        engine_version=_engine_version(engine_dir),
-    )
+    return node, version_text, electron_as_node
 
 
 def _timeout_seconds() -> int:
@@ -334,5 +351,6 @@ __all__ = [
     "engine_output",
     "resolve_engine_dir",
     "resolve_engine_runtime",
+    "resolve_node_runtime",
     "run_engine",
 ]

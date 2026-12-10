@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::manifest::{safe_relative_path, AssetSpec};
+use super::manifest::{safe_relative_path, AssetSpec, VerifyMode};
 
 pub(crate) const ROOT_DIR_NAME: &str = "runtime-assets";
 const CURRENT_FILE: &str = "current.json";
@@ -69,10 +69,27 @@ pub(crate) fn installed_dir(data_root: &Path, spec: &AssetSpec) -> Option<PathBu
     let canonical_root = cache_root.canonicalize().ok()?;
     let dir = cache_root.join(&entry.dir);
     let canonical_dir = dir.canonicalize().ok()?;
-    if !canonical_dir.starts_with(&canonical_root) {
+    if canonical_dir == canonical_root || !canonical_dir.starts_with(&canonical_root) {
         return None;
     }
 
+    if spec.package.verify_mode == VerifyMode::ArchiveTree {
+        spec.validate_archive_tree().ok()?;
+        let marker = contained_file(&dir, ".verified-sha256")?;
+        if std::fs::read_to_string(marker).ok()? != spec.package.archive_sha256 {
+            return None;
+        }
+        return spec
+            .package
+            .required_entries
+            .iter()
+            .all(|entry| contained_file(&dir, entry).is_some())
+            .then_some(dir);
+    }
+
+    if spec.package.files.is_empty() {
+        return None;
+    }
     let complete = spec.package.files.iter().all(|file| {
         if !safe_relative_path(&file.path, false) {
             return false;
@@ -100,6 +117,17 @@ pub(crate) fn installed_dir(data_root: &Path, spec: &AssetSpec) -> Option<PathBu
         digest == file.sha256
     });
     complete.then_some(dir)
+}
+
+/// Canonical containment also rejects entries redirected outside by a symlink
+/// or Windows junction, including the verification marker itself.
+pub(crate) fn contained_file(dir: &Path, relative: &str) -> Option<PathBuf> {
+    if !safe_relative_path(relative, false) {
+        return None;
+    }
+    let root = dir.canonicalize().ok()?;
+    let candidate = dir.join(relative).canonicalize().ok()?;
+    (candidate != root && candidate.starts_with(&root) && candidate.is_file()).then_some(candidate)
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -253,8 +281,38 @@ pub(crate) fn bundled_elsewhere(spec: &AssetSpec, project_root: Option<&Path>) -
     match spec.id {
         "fonts" => bundled_fonts(spec, project_root),
         "typst" => bundled_typst(project_root),
+        "rpr_fit" => bundled_rpr(project_root),
         _ => false,
     }
+}
+
+fn bundled_rpr(project_root: Option<&Path>) -> bool {
+    bundled_rpr_in(
+        std::env::var("RETAIN_RPR_ENGINE_DIR").ok().as_deref(),
+        project_root,
+    )
+}
+
+pub(super) fn bundled_rpr_in(configured: Option<&str>, project_root: Option<&Path>) -> bool {
+    let mut dirs = Vec::new();
+    if let Some(raw) = configured {
+        if !raw.trim().is_empty() {
+            dirs.push(PathBuf::from(raw.trim()));
+        }
+    }
+    if let Some(root) = project_root {
+        dirs.push(root.join("backend/rendering-engine"));
+        dirs.push(root.join("rendering-engine"));
+    }
+    dirs.iter().any(|dir| {
+        [
+            "engine/bin/rpr-fit.js",
+            "node_modules/fontkit/package.json",
+            "node_modules/mathjax-full/package.json",
+        ]
+        .iter()
+        .all(|relative| dir.join(relative).is_file())
+    })
 }
 
 fn bundled_fonts(spec: &AssetSpec, project_root: Option<&Path>) -> bool {

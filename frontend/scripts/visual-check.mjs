@@ -245,7 +245,7 @@ try {
       };
     });
     await page.route("**/api/v1/capabilities", (route) => route.fulfill({ json: { code: 0, data: {
-      render_engines: { rpr_fit: { available: false, reason: "未安装 rendering-engine 或 Node ≥22.8" } },
+      render_engines: { rpr_fit: { available: false, reason: String.raw`找不到 rpr 引擎入口 \\?\C:\Users\yusen\AppData\Local\Programs\RetainPDF\resources\backend\rendering-engine\engine\bin\rpr-fit.js（RETAIN_RPR_ENGINE_DIR 未设置时用仓库里的 backend/rendering-engine）` } },
       ocr: { scan_ocr_installed: false, providers: {} }, runtime_assets: { assets: [] },
     } } }));
     await page.emulateMedia({ reducedMotion: "reduce" });
@@ -253,6 +253,18 @@ try {
     page.on("pageerror", (error) => consoleErrors.push(error.message));
     await page.goto(`http://127.0.0.1:${PORT}${state.url}`, { waitUntil: "networkidle" });
     await state.prepare(page);
+    const checkCardOverflow = async () => {
+      const overflowing = await page.locator(".credential-card:visible, .setting-section:visible").evaluateAll((cards) =>
+        cards.filter((card) => card.scrollWidth > card.clientWidth + 1).map((card) => ({ text: card.textContent.slice(0, 80), scrollWidth: card.scrollWidth, clientWidth: card.clientWidth })));
+      if (overflowing.length) throw new Error(`设置卡片横向溢出: ${JSON.stringify(overflowing)}`);
+    };
+    await checkCardOverflow();
+    if (state.name === "settings-rendering") {
+      await page.locator(".render-probe-details").evaluate((node) => { node.open = true; });
+      await checkCardOverflow();
+      await page.locator(".render-probe-details").evaluate((node) => { node.open = false; });
+      console.log("✔ settings-rendering: 长路径展开和收起时卡片均无横向溢出");
+    }
     const shot = await page.screenshot();
     writeFileSync(join(OUTPUT_DIR, `${state.name}.current.png`), shot);
     await page.close();
@@ -268,9 +280,14 @@ try {
     }
 
     const baselinePath = join(BASELINE_DIR, `${state.name}.png`);
-    if (update || !existsSync(baselinePath)) {
+    if (update) {
       writeFileSync(baselinePath, shot);
-      console.log(`● ${state.name}: 基线已${update ? "更新" : "创建"}`);
+      console.log(`● ${state.name}: 基线已更新`);
+      continue;
+    }
+    if (!existsSync(baselinePath)) {
+      console.error(`✖ ${state.name}: 缺少基线，实际截图见 tests/visual/output/`);
+      failures += 1;
       continue;
     }
 

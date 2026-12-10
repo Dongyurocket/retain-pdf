@@ -7,6 +7,30 @@
 
 ## [Unreleased]
 
+## [v5.0.2] - 2026-12-10
+
+### 新增与优化
+
+- **`rpr_fit` 排版引擎按需一键下载安装闭环（路线 A1）**：
+  - 桌面端 Electron 升级至 **`45.7.0`**（内置 Node **`24.23.0`** ≥ 22.8），在 `backend-env.js` 默认注入 `RETAINPDF_NODE_BIN` 与 `RETAIN_PDF_OPTIONAL_ASSETS=on_demand`，`prepare-app.mjs` 增设 Node ≥ 22.8 校验并保持安装包体积极简（不内置引擎）。
+  - 新增可复现裁剪打包脚本 `backend/rendering-engine/scripts/pack-runtime.mjs`（产出 7.18 MB 零链接 `.tgz` 归档，经 GitHub Releases 静态直链分发）。
+  - Rust `runtime_assets` 扩展可选资产（`optional`）与整包校验模式（`archive_tree`），支持流式 SHA-256 / 解压容量上限 / 路径穿越与链接拒绝、`POST /api/v1/runtime-assets/download` 兼容空 body 与 `asset_ids` 过滤、`bundled_elsewhere` 双路径+依赖校验；`capabilities.rs` 显式透传数据目录并放宽探针超时至 6 秒。
+  - Python `engine_cli.py` 支持 `runtime-assets/rpr_fit` 缓存目录兜底与 3 秒 Node 探活超时，`runtime_capabilities.py` 输出结构化错误码与 `node_ok` / `node_version`。
+  - 前端「渲染与排版」与「运行与存储」双入口提供一键安装 `rpr_fit`、实时进度条轮询、失败重试、Node ≥ 22.8 前置拦截及就绪后自动刷新解锁下拉选项；消除 `useCapabilities` 父子重复探测。
+- **设置中心四项 UI/文案问题修复与全局排版标尺拉齐**：
+  - PaddleOCR 折叠标题按模型去歧义（`VL-1.8` 显示 `PaddleOCR 版面（DocLayoutV4）与后处理参数`，其他 VL 显示 `PaddleOCR 识别与后处理参数`），补齐 `use_layout_deform` / `layout_split_formula` 作用域说明。
+  - 修复「渲染与排版」超长 Windows 路径撑爆左列 Grid 穿入右列的问题，补全 `minmax(0, 1fr)` 与 `overflow-wrap: anywhere`，将原始探测路径收敛至默认收起的「环境探测详情」并均衡左右列卡片（完整保留 `compact` 原地重渲染模式与测试契约）。
+  - 重构「运行与存储」面板：`SettingSection` 新增 `actions` 插槽收纳紧凑「刷新资产状态」按钮、资产列表升级为 2 列结构化卡片、运行参数改为 3 列网格、状态提示改为条件渲染 `SettingAlert`。
+  - 在 `#app-settings-dialog` 作用域内统一全部 7 个设置 Tab 的标题、标签、元信息、徽标与按钮标尺（隔离独立弹窗 `#browser-credentials-dialog`），并在 `visual-check.mjs` 新增真实超长路径 Mock 与卡片横向溢出断言。
+
+### 验证
+
+- `npm --prefix frontend run build`、`typecheck`、`test`（`843 passed`）、`visual:check`（`26/26 passed`，含长路径展开/收起零溢出断言）。
+- `npm --prefix desktop test`（`36 passed`）与 `npm --prefix desktop run verify-frontend-sync`（`Electron Node runtime verified: 24.23.0`）。
+- Rust `cargo test`（`434 passed`，含 `runtime_assets` 27/27 与 `capabilities` 5/5）及 Python `test_rpr_engine_runtime.py`（`53 passed`）。
+
+[v5.0.2]: https://github.com/Dongyurocket/retain-pdf/releases/tag/v5.0.2
+
 ## [v5.0.1] - 2026-12-10
 
 ### 优化与修复

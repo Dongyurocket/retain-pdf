@@ -100,6 +100,13 @@ test("Runtime Assets GET/POST preserve server envelope, auth, and errors without
     assert.equal(requests[1][1].method, "POST");
     assert.equal(requests[1][1].body, undefined);
     assert.equal(requests[0][1].headers["X-API-Key"], "phase3-auth");
+    const controller = new AbortController();
+    await downloadRuntimeAssets(controller.signal);
+    await downloadRuntimeAssets({ assetIds: ["rpr_fit"] });
+    assert.equal(requests[2][1].body, undefined, "AbortSignal 旧签名保持无请求体");
+    assert.ok(requests[2][1].signal, "AbortSignal 旧签名继续传递取消信号");
+    assert.deepEqual(JSON.parse(requests[3][1].body), { asset_ids: ["rpr_fit"] });
+    assert.equal(requests[3][1].headers["Content-Type"], "application/json");
     globalThis.fetch = async () => Response.json({}, { status: 503 });
     await assert.rejects(downloadRuntimeAssets(), /503/);
   } finally { globalThis.fetch = before; }

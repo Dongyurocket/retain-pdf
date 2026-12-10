@@ -1,7 +1,7 @@
 // composition 层对 src/js/* 的统一出口。
 export { fetchCapabilities } from "../../../js/api/capabilities.js";
 export { fetchRuntimeAssets, downloadRuntimeAssets } from "../../../js/api/runtime-assets.js";
-export type { RuntimeAssets } from "../../../js/api/runtime-assets.js";
+export type { RuntimeAsset, RuntimeAssets } from "../../../js/api/runtime-assets.js";
 export { normalizeAiAskConfig, normalizeDesktopRuntimeSettings } from "../../../js/config/runtime-settings.js";
 export { isDesktopMode as isDesktopRuntime, loadPersistedConfig, persistedDesktopSnapshot, savePersistedDesktopConfig, restartDesktopBackend } from "../../../js/config/desktop-persistence.js";
 export type { Capabilities } from "../../../js/api/capabilities.js";

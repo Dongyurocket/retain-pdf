@@ -39,9 +39,21 @@ backend/rendering-engine/sync.sh <ref> <引擎仓库路径>
 - 字体：目录与 Typst 路线相同（`RETAIN_PDF_TYPST_FONT_DIRS` 等，含 `resources/fonts` 的思源宋体），用 `--font-path` 传给引擎；引擎再找自带的 `data/fonts/fallback`（Typst 内置的那几个后备字体，授权见其 NOTICE）。
 - 输出：默认 `--output pdf`（引擎直接写 PDF）；`RETAIN_RPR_ENGINE_OUTPUT=typst` 改用引擎的 Typst 输出（需要 `TYPST_BIN` → PATH），只用于对照。
 
-打包：Docker（`ops/deployment/docker/backend/Dockerfile.app` 的 `rprengine` 阶段，拷到
-`/app/services/rendering-engine`）与桌面端（`frontend/desktop/scripts/prepare-app.mjs`，拷到
-`app/backend/rendering-engine`）都会删掉 `mathjax-full` 里用不到的 `es5/`、`ts/`、`components/`。
+Docker 构建与下述运行时归档都会删掉 `mathjax-full` 中不用的 `es5/`、`ts/`、`components/`。
+桌面端 `desktop/scripts/prepare-app.mjs` 不内置本目录；引擎通过可选资产按需安装。
+
+## 按需分发归档
+
+分发源采用 `Dongyurocket/retain-pdf` GitHub Releases 静态 `.tgz` 资产。先在 `desktop/` 安装依赖，再从仓库根执行：
+
+```sh
+node backend/rendering-engine/scripts/pack-runtime.mjs
+node backend/rendering-engine/scripts/pack-runtime.mjs <输出目录>
+```
+
+默认输出为忽略跟踪的 `data/rpr-fit-runtime-dist/rpr-fit-runtime-<引擎版本>-<COMMIT前12位>.tgz`，旁边保存同名 `.json` 元数据。脚本在临时目录执行 `npm ci --omit=dev --ignore-scripts`，裁剪声明、source map、文档/测试及 bin 链接，保留许可证、NOTICE、字体与运行时代码。同一源码、lockfile 和 Node/zlib 版本下，文件排序、权限、UID/GID、时间戳固定，归档可逐字节复现。
+
+归档根直接是 `engine/`、`node_modules/` 和根 package 文件，**`strip_prefix` 为 `""`**；`required_entries` 均相对此根。脚本逐项解析 USTAR header，检查 checksum、路径穿越、必需文件，并显式断言软/硬链接均为 0；解压到干净目录后用 Electron（`ELECTRON_RUN_AS_NODE=1`、Node ≥22.8）验证 CLI 输入错误契约、MathJax 公式 SVG 和 fontkit 后备字体整形。JSON 给出 SHA-256、归档字节数、解压文件总字节数及 `max_unpacked_bytes` 建议上限（总量的 125% + 16 MiB，向上取整至 MiB）。脚本只生成本地产物，不发布 Release，也不修改资产清单。
 
 ## CLI 契约
 

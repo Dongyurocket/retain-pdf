@@ -2,6 +2,7 @@ import fs from "fs";
 import path from "path";
 import { spawnSync } from "child_process";
 import { fileURLToPath } from "url";
+import { createRequire } from "node:module";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -26,6 +27,24 @@ const linuxIconsRoot = path.join(buildRoot, "icons");
 const desktopIconSource = path.join(desktopRoot, "assets", "RetainPDF-logo.png");
 const desktopPackagePath = path.join(desktopRoot, "package.json");
 const desktopPackage = JSON.parse(fs.readFileSync(desktopPackagePath, "utf8"));
+
+// The optional rpr_fit engine uses Electron as Node, including in packaged apps.
+const require = createRequire(import.meta.url);
+const electronBin = require("electron");
+const nodeProbe = spawnSync(electronBin, ["-p", "process.versions.node"], {
+  env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+  encoding: "utf8",
+  timeout: 30_000,
+  windowsHide: true,
+});
+const nodeVersion = nodeProbe.stdout?.trim() || "";
+const nodeParts = /^([0-9]+)\.([0-9]+)\.([0-9]+)$/.exec(nodeVersion);
+if (nodeProbe.status !== 0 || !nodeParts
+  || Number(nodeParts[1]) < 22
+  || (Number(nodeParts[1]) === 22 && Number(nodeParts[2]) < 8)) {
+  throw new Error(`Electron must run as Node >=22.8.0; got ${nodeVersion || "no version"}: ${nodeProbe.error?.message || nodeProbe.stderr || ""}`);
+}
+console.log(`[prepare-app] Electron Node runtime verified: ${nodeVersion}`);
 
 function normalizeTargetPlatformName(platform = targetPlatform) {
   if (platform === "darwin" || platform === "mac") {
@@ -853,4 +872,8 @@ if (!frontendOnly) {
     JSON.stringify(manifest, null, 2),
     "utf8",
   );
+}
+
+if (!frontendOnly && fs.existsSync(path.join(outputBackendRoot, "rendering-engine"))) {
+  throw new Error("rpr_fit rendering-engine must remain an on-demand runtime asset, not a desktop bundle resource");
 }

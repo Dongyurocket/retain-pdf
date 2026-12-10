@@ -7,14 +7,15 @@ const ALERT_CLASSES = {
   error: "setting-alert setting-alert-error",
 };
 
-export function SettingSection({ title, description, badge, children, className = "", ...attributes }: {
-  title: string; description?: string; badge?: ReactNode; children: ReactNode; className?: string;
+export function SettingSection({ title, description, badge, actions, children, className = "", ...attributes }: {
+  title: string; description?: string; badge?: ReactNode; actions?: ReactNode; children: ReactNode; className?: string;
   [attribute: `data-${string}`]: string | undefined;
 }) {
   return <section className={`credential-card setting-section ${className}`.trim()} {...attributes}>
     <header className="setting-section-head">
       <div><h3>{title}</h3>{description ? <p>{description}</p> : null}</div>
       {badge ? <span className="setting-section-badge">{badge}</span> : null}
+      {actions}
     </header>
     {children}
   </section>;

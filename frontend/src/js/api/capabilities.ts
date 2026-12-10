@@ -2,13 +2,17 @@ import { API_PREFIX } from "../config/api-constants.js";
 import { buildApiEndpoint, fetchProtected } from "./http.js";
 import { unwrapEnvelope } from "../job/core.js";
 import { isMockMode } from "../config/runtime.js";
+import type { RuntimeAsset } from "./runtime-assets.js";
 
 export interface Capabilities {
-  render_engines: { rpr_fit: { available: boolean; reason?: string; node_version?: string } };
+  render_engines: { rpr_fit: {
+    available: boolean; reason?: string;
+    code?: string; node_ok?: boolean; node_version?: string | null; node_error_code?: string | null;
+  } };
   ocr: { scan_ocr_installed: boolean; providers: Record<string, {
     max_bytes: number; max_pages: number; supports_auto_chunking: boolean;
   }> };
-  runtime_assets: { downloads_enabled: boolean; assets: unknown[] };
+  runtime_assets: { downloads_enabled: boolean; assets: RuntimeAsset[] };
 }
 
 export async function ensureRenderEngineAvailable(render: any) {

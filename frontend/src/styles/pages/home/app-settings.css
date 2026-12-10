@@ -369,3 +369,49 @@
   font-weight: 700;
   box-shadow: 0 2px 6px color-mix(in srgb, var(--shadow-color) 18%, transparent);
 }
+
+/* Shared settings scale; the standalone credentials dialog retains its own styling. */
+#app-settings-dialog .app-settings-pane-head p { line-height: 1.55; }
+#app-settings-dialog .credential-card,
+#app-settings-dialog .credential-card-grid-compact .credential-card {
+  padding: 14px 16px; border-radius: 14px; gap: 10px;
+}
+#app-settings-dialog .credential-card-head { flex-wrap: wrap; align-items: baseline; }
+#app-settings-dialog .credential-card-head h3,
+#app-settings-dialog .setting-section-head h3 { font-size: 14px; font-weight: 700; color: var(--ink); }
+#app-settings-dialog .credential-card-head p,
+#app-settings-dialog .credential-card-grid-compact .credential-card-head p {
+  display: block; flex-basis: 100%; order: 3; margin: 0;
+  color: var(--muted); font-size: 12px; line-height: 1.5;
+}
+#app-settings-dialog .credential-api-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#app-settings-dialog .credential-option-field,
+#app-settings-dialog .developer-label,
+#app-settings-dialog .credential-card label { color: var(--ink); font-size: 12px; font-weight: 550; }
+#app-settings-dialog .credential-card input:not([type="checkbox"]):not([type="radio"]),
+#app-settings-dialog .credential-card select {
+  min-width: 0; max-width: 100%; height: 36px; min-height: 36px;
+  padding: 0 10px; border-radius: 9px; font-size: 12.5px;
+}
+#app-settings-dialog .credential-dialog-note,
+#app-settings-dialog .credential-option-hint { color: var(--muted); font-size: 12px; line-height: 1.5; }
+#app-settings-dialog .setting-section-badge,
+#app-settings-dialog .setting-disclosure-badge,
+#app-settings-dialog .runtime-asset-state,
+#app-settings-dialog .credential-card-link,
+#app-settings-dialog .credential-top-up-link {
+  min-height: 22px; padding: 2px 8px; font-size: 11px; font-weight: 600; border-radius: 999px;
+}
+#app-settings-dialog .capability-actions-bar button,
+#app-settings-dialog .credential-dialog-actions button,
+#app-settings-dialog .app-settings-action {
+  min-height: 34px; padding: 0 14px; font-size: 13px; font-weight: 600; border-radius: 10px;
+}
+#app-settings-dialog .credential-card-actions button.secondary,
+#app-settings-dialog .runtime-refresh,
+#app-settings-dialog [data-ai-ask-options] button {
+  min-height: 30px; padding: 0 11px; font-size: 12px; font-weight: 600; border-radius: 8px;
+}
+@media (max-width: 620px) {
+  #app-settings-dialog .credential-api-grid { grid-template-columns: minmax(0, 1fr); }
+}

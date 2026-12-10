@@ -25,20 +25,35 @@ pub async fn capabilities(
     project_root: &Path,
     limits: &ProviderLimitsConfig,
 ) -> CapabilitiesView {
-    // Run the exact resolver used by rendering, with no shell. kill_on_drop also
-    // terminates it on timeout or when the requesting task is cancelled.
-    let mut command = Command::new(python_bin);
-    command.args(["-m", "services.rendering.output.runtime_capabilities"])
-        .env("PYTHONPATH", scripts_dir)
-        .env("PYTHONUTF8", "1")
-        .kill_on_drop(true);
-    #[cfg(windows)]
-    command.creation_flags(0x08000000);
-    let probe = match tokio::time::timeout(Duration::from_secs(4), command.output()).await {
+    let mut command = probe_command(python_bin, scripts_dir, data_root);
+    let probe = match tokio::time::timeout(Duration::from_secs(6), command.output()).await {
         Ok(Ok(output)) if output.status.success() => serde_json::from_slice(&output.stdout).ok(),
         _ => None,
     };
-    build_view(probe, limits, runtime_assets_status(data_root, Some(project_root)))
+    build_view(
+        probe,
+        limits,
+        runtime_assets_status(data_root, Some(project_root)),
+    )
+}
+
+fn probe_command(python_bin: &str, scripts_dir: &Path, data_root: &Path) -> Command {
+    // Run the exact resolver used by rendering, with no shell. kill_on_drop also
+    // terminates it on timeout or when the requesting task is cancelled.
+    let mut command = Command::new(python_bin);
+    command
+        .args(["-m", "services.rendering.output.runtime_capabilities"])
+        .env("PYTHONPATH", scripts_dir)
+        .env("PYTHONUTF8", "1")
+        .env("RUST_API_DATA_ROOT", data_root)
+        .env(
+            "RETAIN_PDF_RUNTIME_ASSETS_DIR",
+            data_root.join("runtime-assets"),
+        )
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(0x08000000);
+    command
 }
 
 fn build_view(
@@ -54,14 +69,17 @@ fn build_view(
             "paddle" => (limits.paddle_max_bytes, limits.paddle_max_pages, true),
             _ => (0, 0, false),
         };
-        providers.insert(definition.key, json!({
-            "max_bytes": max_bytes, "max_pages": max_pages,
-            "supports_auto_chunking": chunking,
-        }));
+        providers.insert(
+            definition.key,
+            json!({
+                "max_bytes": max_bytes, "max_pages": max_pages,
+                "supports_auto_chunking": chunking,
+            }),
+        );
     }
     CapabilitiesView {
         render_engines: probe.get("render_engines").cloned().unwrap_or_else(|| json!({
-            "rpr_fit": {"available": false, "reason": "运行环境探测失败或超时，请检查本地 Python、Node ≥22.8 与 rendering-engine。"}
+            "rpr_fit": {"available": false, "code": "probe_failed", "reason": "运行环境探测失败或超时，请检查本地 Python、Node ≥22.8 与 rendering-engine。"}
         })),
         ocr: json!({
             "scan_ocr_installed": probe.get("scan_ocr_installed").and_then(Value::as_bool).unwrap_or(false),
@@ -76,18 +94,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn probe_command_receives_effective_data_root_and_cache_directory() {
+        use std::ffi::OsStr;
+        let root = std::env::temp_dir().join("retainpdf-custom-data-root");
+        let scripts = root.join("scripts");
+        let command = probe_command("python-custom", &scripts, &root);
+        let env: BTreeMap<_, _> = command.as_std().get_envs().collect();
+        assert_eq!(
+            env[OsStr::new("RUST_API_DATA_ROOT")],
+            Some(root.as_os_str())
+        );
+        assert_eq!(
+            env[OsStr::new("RETAIN_PDF_RUNTIME_ASSETS_DIR")],
+            Some(root.join("runtime-assets").as_os_str())
+        );
+        assert_eq!(env[OsStr::new("PYTHONPATH")], Some(scripts.as_os_str()));
+    }
+
+    #[test]
     fn failed_probe_is_explicit_and_limits_use_effective_configuration() {
         let limits = ProviderLimitsConfig {
-            mineru_max_bytes: 1234, mineru_max_pages: 23,
-            paddle_max_bytes: 5678, paddle_max_pages: 45,
+            mineru_max_bytes: 1234,
+            mineru_max_pages: 23,
+            paddle_max_bytes: 5678,
+            paddle_max_pages: 45,
         };
-        let assets = RuntimeAssetsView { downloads_enabled: false, assets: vec![] };
+        let assets = RuntimeAssetsView {
+            downloads_enabled: false,
+            assets: vec![],
+        };
         let view = build_view(None, &limits, assets.clone());
         assert_eq!(view.render_engines["rpr_fit"]["available"], false);
-        assert!(view.render_engines["rpr_fit"]["reason"].as_str().unwrap().contains("Node"));
+        assert_eq!(view.render_engines["rpr_fit"]["code"], "probe_failed");
+        assert!(view.render_engines["rpr_fit"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("Node"));
         assert_eq!(view.ocr["providers"]["paddle"]["max_pages"], 45);
         assert_eq!(view.ocr["providers"]["mineru"]["max_bytes"], 1234);
-        assert_eq!(view.ocr["providers"]["paddle"]["supports_auto_chunking"], true);
+        assert_eq!(
+            view.ocr["providers"]["paddle"]["supports_auto_chunking"],
+            true
+        );
         assert_eq!(view.ocr["scan_ocr_installed"], false);
         assert_eq!(view.runtime_assets, assets);
     }
@@ -98,8 +146,14 @@ mod tests {
             "render_engines": {"rpr_fit": {"available": true, "node_version": "22.8.0"}},
             "scan_ocr_installed": true
         });
-        let view = build_view(Some(probe), &ProviderLimitsConfig::default(),
-            RuntimeAssetsView { downloads_enabled: false, assets: vec![] });
+        let view = build_view(
+            Some(probe),
+            &ProviderLimitsConfig::default(),
+            RuntimeAssetsView {
+                downloads_enabled: false,
+                assets: vec![],
+            },
+        );
         assert_eq!(view.render_engines["rpr_fit"]["node_version"], "22.8.0");
         assert_eq!(view.ocr["scan_ocr_installed"], true);
     }

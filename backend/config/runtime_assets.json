@@ -1,6 +1,6 @@
 {
   "schema": "runtime_assets.v1",
-  "comment": "按需下载的运行时资源（字体、Typst）。仅在 RETAIN_PDF_RUNTIME_ASSETS=download 时下载，缓存在 <数据目录>/runtime-assets/。Windows x64 用于桌面端，Linux x64 用于服务器部署。",
+  "comment": "运行时资源缓存在 <数据目录>/runtime-assets/。核心字体、Typst 仅在 RETAIN_PDF_RUNTIME_ASSETS=download 时自动下载；可选 rpr_fit 通过 RETAIN_PDF_OPTIONAL_ASSETS=on_demand 启用手动下载。Windows x64 用于桌面端，Linux x64 用于服务器部署。",
   "registries": [
     {
       "name": "npmmirror",
@@ -13,6 +13,28 @@
     }
   ],
   "assets": {
+    "rpr_fit": {
+      "title": "rpr_fit 排版引擎",
+      "optional": true,
+      "verify_mode": "archive_tree",
+      "version": "0.1.0-aba7be899676",
+      "urls": ["https://github.com/Dongyurocket/retain-pdf/releases/download/rpr-fit-runtime-v0.1.0-aba7be899676/rpr-fit-runtime-0.1.0-aba7be899676.tgz"],
+      "archive_sha256": "6078046a824a4ac56d62cd4eefd6141ed3a2fb8af2d5492260e5dcfff3f46650",
+      "archive_size": 7176553,
+      "max_unpacked_bytes": 47185920,
+      "strip_prefix": "",
+      "required_entries": [
+        "engine/bin/rpr-fit.js",
+        "engine/package.json",
+        "engine/COMMIT",
+        "engine/data/fonts/source-han-serif-sc-regular.json",
+        "engine/data/fonts/fallback/LibertinusSerif-Regular.otf",
+        "package.json",
+        "package-lock.json",
+        "node_modules/fontkit/package.json",
+        "node_modules/mathjax-full/package.json"
+      ]
+    },
     "fonts": {
       "title": "思源宋体",
       "version": "2.003R",

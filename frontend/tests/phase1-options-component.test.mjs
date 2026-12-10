@@ -149,6 +149,73 @@ test("ready rpr exposes font weight; translation panel saves all three Agents an
   } finally { stop(); services.dispose(); probe.restore(); }
 });
 
+test("rpr one-click install polls progress, refreshes capabilities and unlocks save", async () => {
+  const before = globalThis.fetch;
+  let probeCount = 0;
+  let assetPollCount = 0;
+  const asset = (state, bytes_done = 0) => ({
+    id: "rpr_fit", title: "rpr_fit", version: "1.0", state, bytes_done,
+    bytes_total: 100, source: "", error: "", optional: true, downloadable: true,
+  });
+  globalThis.fetch = async (url, options = {}) => {
+    const path = String(url);
+    if (path.endsWith("/capabilities")) {
+      probeCount++;
+      const ready = probeCount > 1;
+      return Response.json({ code: 0, data: { render_engines: { rpr_fit: {
+        available: ready, reason: ready ? "就绪" : "尚未安装", code: ready ? undefined : "engine_not_installed",
+        node_ok: true,
+      } }, runtime_assets: { downloads_enabled: false, assets: [asset(ready ? "ready" : "missing")] } } });
+    }
+    if (path.endsWith("/runtime-assets/download")) {
+      assert.deepEqual(JSON.parse(options.body), { asset_ids: ["rpr_fit"] });
+      assert.equal(options.headers["Content-Type"], "application/json");
+      return Response.json({ code: 0, data: { downloads_enabled: false, assets: [asset("downloading", 10)] } });
+    }
+    if (path.endsWith("/runtime-assets")) {
+      assetPollCount++;
+      return Response.json({ code: 0, data: { downloads_enabled: false,
+        assets: [asset(assetPollCount > 2 ? "ready" : assetPollCount > 1 ? "downloading" : "missing",
+          assetPollCount > 2 ? 100 : assetPollCount > 1 ? 55 : 0)] } });
+    }
+    return Response.json({ code: 0, data: {} });
+  };
+  const probe = { count: () => probeCount };
+  const services = composition();
+  const stop = mount(RenderOptionsPanel, services);
+  try {
+    await until(() => document.body.textContent.includes("快速安装 rpr_fit"));
+    assert.equal(probe.count(), 1, "渲染面板父子共用一次能力探测");
+    click([...document.querySelectorAll("button")].find((element) => element.textContent === "快速安装 rpr_fit"));
+    await until(() => document.body.textContent.includes("rpr_fit 已就绪，可切换使用"));
+    await until(() => field("排版引擎").querySelector('[value="rpr_fit"]').disabled === false);
+    assert.ok(assetPollCount >= 2, "轮询展示下载进度并观察到 ready");
+    assert.equal(field("排版引擎").querySelector('[value="rpr_fit"]').disabled, false);
+    select("排版引擎", "rpr_fit");
+    submit("[data-render-options-panel]");
+    await until(() => services.features.workflowFeature.developerConfigWithDefaults().renderConfig.engine === "rpr_fit");
+  } finally { stop(); services.dispose(); globalThis.fetch = before; }
+});
+
+test("node runtime errors hide the rpr installer and explain Node 22.8 requirement", async () => {
+  const before = globalThis.fetch;
+  globalThis.fetch = async (url) => String(url).endsWith("/capabilities")
+    ? Response.json({ code: 0, data: { render_engines: { rpr_fit: {
+      available: false, code: "node_too_old", node_ok: false, node_version: "20.0.0",
+      reason: "Node runtime too old",
+    } }, runtime_assets: { downloads_enabled: true, assets: [{
+      id: "rpr_fit", title: "rpr_fit", version: "1", state: "missing", bytes_done: 0, bytes_total: 1,
+      source: "", error: "", optional: true, downloadable: true,
+    }] } } })
+    : Response.json({ code: 0, data: { downloads_enabled: true, assets: [] } });
+  const services = composition();
+  const stop = mount(RenderOptionsPanel, services);
+  try {
+    await until(() => document.body.textContent.includes("Node ≥ 22.8"));
+    assert.equal([...document.querySelectorAll("button")].some((element) => /安装 rpr_fit/.test(element.textContent)), false);
+  } finally { stop(); services.dispose(); globalThis.fetch = before; }
+});
+
 test("settings keeps existing IDs and force-mounted hidden panels while adding two tabs", async () => {
   const probe = mockProbe(false);
   const services = composition();
@@ -239,4 +306,26 @@ test("main status exposes thorough rerun and emits OCR plus forceFullReprocess",
     click(document.querySelector("[data-force-full-reprocess]"));
     assert.deepEqual(events, [{ stage: "ocr", jobId: "rerun-source", forceFullReprocess: true }]);
   } finally { stop(); services.dispose(); document.removeEventListener(APP_EVENTS.retryStage, listener); }
+});
+
+
+test("Paddle OCR disclosure identifies the selected model", async () => {
+  const probe = mockProbe(false);
+  const services = composition();
+  services.initialize();
+  services.settingsHub.dialogStore.open({ tab: "api" });
+  const stop = mount(HomeApp, services, { services });
+  try {
+    await until(() => document.querySelector("#browser-paddle-option-paddleModel"));
+    const model = document.querySelector("#browser-paddle-option-paddleModel");
+    const panel = document.querySelector('[data-ocr-provider-panel="paddle"]');
+    for (const [value, title] of [["PaddleOCR-VL-1.6", "PaddleOCR 识别与后处理参数"], ["PaddleOCR-VL-1.8", "PaddleOCR 版面（DocLayoutV4）与后处理参数"]]) {
+      model.value = value; model.dispatchEvent(new Event("change", { bubbles: true }));
+      await until(() => panel.querySelector(":scope > details > summary")?.textContent === title);
+      assert.match(panel.textContent, /use_layout_deform.*layout_split_formula.*PaddleOCR-VL-1.8/);
+    }
+    model.value = "PP-StructureV3"; model.dispatchEvent(new Event("change", { bubbles: true }));
+    await until(() => panel.textContent.includes("PP-StructureV3 使用固定识别参数；版面与后处理参数适用于 PaddleOCR-VL 模型。"));
+    assert.equal(panel.querySelector(":scope > details"), null);
+  } finally { stop(); services.dispose(); probe.restore(); }
 });

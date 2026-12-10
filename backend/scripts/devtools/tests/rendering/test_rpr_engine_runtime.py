@@ -25,6 +25,7 @@ from devtools.tests.rendering_support.fake_rpr_engine import install_fake_rpr_en
 from foundation.shared.stage_specs import RenderStageSpec
 from foundation.shared.stage_specs import normalize_render_engine
 from services.rendering.output.rpr import engine_cli
+from services.rendering.output.runtime_capabilities import probe_capabilities
 from services.rendering.output.rpr.text import markdown_to_engine_text
 from services.rendering.output.rpr.text import plain_to_engine_text
 from services.rendering.output.rpr_fit.report import fit_report_scope
@@ -348,3 +349,154 @@ def test_the_pdf_font_weight_can_be_set_back_to_regular(tmp_path: Path, monkeypa
     fonts = _light_font_setup(tmp_path, monkeypatch)
     monkeypatch.setenv(engine_cli.PDF_FONT_WEIGHT_ENV_VAR, "400")
     assert "--pdf-font-weight" not in _engine_argv(tmp_path, fonts)
+
+
+def _complete_engine(directory: Path) -> Path:
+    for relative in [
+        engine_cli.ENGINE_ENTRY_RELATIVE,
+        *(Path("node_modules") / name / "package.json" for name in engine_cli.RUNTIME_PACKAGES),
+    ]:
+        file = directory / relative
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("{}", encoding="utf-8")
+    return directory
+
+
+def _cached_engine(tmp_path: Path, monkeypatch) -> Path:
+    data_root = tmp_path / "custom-data-root"
+    root = data_root / "runtime-assets"
+    engine = _complete_engine(root / "rpr_fit" / "0.1.0-test")
+    (root / "current.json").write_text(json.dumps({
+        "assets": {"rpr_fit": {"dir": "rpr_fit/0.1.0-test", "version": "0.1.0-test"}},
+    }), encoding="utf-8")
+    monkeypatch.delenv("RETAIN_PDF_RUNTIME_ASSETS_DIR", raising=False)
+    monkeypatch.setenv("RUST_API_DATA_ROOT", str(data_root))
+    return engine
+
+
+def test_engine_resolution_prefers_explicit_then_complete_repo_then_cache(tmp_path, monkeypatch):
+    monkeypatch.delenv(engine_cli.ENGINE_DIR_ENV_VAR, raising=False)
+    repo = tmp_path / "repo-engine"
+    monkeypatch.setattr(engine_cli, "_REPO_ENGINE_DIR", repo)
+    cache = _cached_engine(tmp_path, monkeypatch)
+    assert engine_cli.resolve_engine_dir() == cache
+    _complete_engine(repo)
+    assert engine_cli.resolve_engine_dir() == repo
+    monkeypatch.setenv(engine_cli.ENGINE_DIR_ENV_VAR, "  ")
+    assert engine_cli.resolve_engine_dir() == repo
+    explicit = tmp_path / "explicit-missing"
+    monkeypatch.setenv(engine_cli.ENGINE_DIR_ENV_VAR, str(explicit))
+    assert engine_cli.resolve_engine_dir() == explicit
+    with pytest.raises(engine_cli.RprEngineUnavailable) as caught:
+        engine_cli.resolve_engine_runtime()
+    assert caught.value.code == "engine_not_installed"
+
+
+@pytest.mark.parametrize("missing", [
+    "engine/bin/rpr-fit.js",
+    "node_modules/fontkit/package.json",
+    "node_modules/mathjax-full/package.json",
+])
+def test_incomplete_repo_uses_cache_and_incomplete_cache_is_rejected(tmp_path, monkeypatch, missing):
+    monkeypatch.delenv(engine_cli.ENGINE_DIR_ENV_VAR, raising=False)
+    repo = _complete_engine(tmp_path / "repo")
+    (repo / missing).unlink()
+    monkeypatch.setattr(engine_cli, "_REPO_ENGINE_DIR", repo)
+    cached = _cached_engine(tmp_path, monkeypatch)
+    assert engine_cli.resolve_engine_dir() == cached
+    (cached / missing).unlink()
+    assert engine_cli.resolve_engine_dir() == repo
+
+
+def test_engine_cache_can_be_discovered_without_restart(tmp_path, monkeypatch):
+    monkeypatch.delenv(engine_cli.ENGINE_DIR_ENV_VAR, raising=False)
+    repo = tmp_path / "missing-repo"
+    monkeypatch.setattr(engine_cli, "_REPO_ENGINE_DIR", repo)
+    cached = _cached_engine(tmp_path, monkeypatch)
+    entry = cached / engine_cli.ENGINE_ENTRY_RELATIVE
+    entry.unlink()
+    assert engine_cli.resolve_engine_dir() == repo
+    entry.write_text("// installed", encoding="utf-8")
+    monkeypatch.setattr(engine_cli, "resolve_node_runtime", lambda: ("node", "22.8.0", False))
+    assert engine_cli.resolve_engine_runtime().engine_dir == cached
+
+
+@pytest.mark.parametrize("relative", ["../outside", "/outside", "C:/outside", "rpr_fit/../../outside"])
+def test_engine_cache_ignores_unsafe_current_records(tmp_path, monkeypatch, relative):
+    monkeypatch.delenv(engine_cli.ENGINE_DIR_ENV_VAR, raising=False)
+    repo = tmp_path / "missing-repo"
+    monkeypatch.setattr(engine_cli, "_REPO_ENGINE_DIR", repo)
+    cache = tmp_path / "runtime-assets"
+    cache.mkdir()
+    (cache / "current.json").write_text(
+        json.dumps({"assets": {"rpr_fit": {"dir": relative}}}), encoding="utf-8",
+    )
+    monkeypatch.setenv("RETAIN_PDF_RUNTIME_ASSETS_DIR", str(cache))
+    assert engine_cli.resolve_engine_dir() == repo
+
+
+def test_node_version_allows_three_seconds_for_cold_electron_start(monkeypatch):
+    monkeypatch.setenv("ELECTRON_RUN_AS_NODE", "0")
+    with mock.patch.object(engine_cli.subprocess, "run") as run:
+        run.return_value = mock.Mock(returncode=0, stdout="22.8.0\n", stderr="")
+        assert engine_cli._node_version("electron.exe", electron_as_node=True) == "22.8.0"
+    assert run.call_args.kwargs["timeout"] == 3
+    assert run.call_args.kwargs["shell"] is False
+    assert run.call_args.kwargs["env"]["ELECTRON_RUN_AS_NODE"] == "1"
+
+
+def test_node_version_timeout_is_structured(monkeypatch):
+    with mock.patch.object(engine_cli.subprocess, "run", side_effect=engine_cli.subprocess.TimeoutExpired("node", 3)):
+        with pytest.raises(engine_cli.RprEngineUnavailable) as caught:
+            engine_cli._node_version("node", electron_as_node=False)
+    assert caught.value.code == "node_not_runnable"
+
+
+@pytest.mark.parametrize("engine_error", ["engine_not_installed", "engine_dependencies_missing"])
+@pytest.mark.parametrize("node_error", [None, "node_not_found", "node_too_old", "node_not_runnable", "node_version_unknown"])
+def test_missing_engine_probe_includes_structured_node_status(monkeypatch, engine_error, node_error):
+    def unavailable():
+        raise engine_cli.RprEngineUnavailable(engine_error, "engine is missing")
+
+    def node_runtime():
+        if node_error:
+            raise engine_cli.RprEngineUnavailable(node_error, "node unavailable")
+        return "node", "22.8.0", False
+
+    monkeypatch.setattr(engine_cli, "resolve_engine_runtime", unavailable)
+    monkeypatch.setattr(engine_cli, "resolve_node_runtime", node_runtime)
+    monkeypatch.setattr("importlib.util.find_spec", lambda _name: None)
+    result = probe_capabilities()["render_engines"]["rpr_fit"]
+    assert result == {
+        "available": False, "code": engine_error, "reason": "engine is missing",
+        "node_ok": node_error is None, "node_version": None if node_error else "22.8.0",
+        "node_error_code": node_error,
+    }
+
+
+def test_node_failure_probe_keeps_original_code_without_reprobing(monkeypatch):
+    def unavailable():
+        raise engine_cli.RprEngineUnavailable("node_too_old", "node 20 is too old")
+
+    monkeypatch.setattr(engine_cli, "resolve_engine_runtime", unavailable)
+    monkeypatch.setattr("importlib.util.find_spec", lambda _name: None)
+    with mock.patch.object(engine_cli, "resolve_node_runtime") as node:
+        assert probe_capabilities()["render_engines"]["rpr_fit"] == {
+            "available": False, "code": "node_too_old", "reason": "node 20 is too old",
+        }
+    node.assert_not_called()
+
+
+def test_missing_engine_node_probe_preserves_system_node_fallback(tmp_path, monkeypatch):
+    monkeypatch.setenv(engine_cli.ENGINE_DIR_ENV_VAR, str(tmp_path / "missing"))
+    configured = str(tmp_path / "electron.exe")
+    system = str(tmp_path / "node.exe")
+    monkeypatch.setattr(engine_cli, "_resolve_node", lambda: (configured, True))
+    monkeypatch.setattr(engine_cli.shutil, "which", lambda _name: system)
+    monkeypatch.setattr(engine_cli, "_node_version",
+                        lambda node, **_kwargs: "20.19.0" if node == configured else "22.8.0")
+    monkeypatch.setattr("importlib.util.find_spec", lambda _name: None)
+    result = probe_capabilities()["render_engines"]["rpr_fit"]
+    assert result["code"] == "engine_not_installed"
+    assert result["node_ok"] is True
+    assert result["node_version"] == "22.8.0"

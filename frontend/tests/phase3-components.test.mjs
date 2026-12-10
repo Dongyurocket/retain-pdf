@@ -122,6 +122,35 @@ test("runtime assets exposes progress/retry, polls to readiness, stops when hidd
   } finally { await panel.stop(); globalThis.fetch = before; }
 });
 
+test("optional rpr_fit asset installs from its card when core downloads are disabled", async () => {
+  const before = globalThis.fetch;
+  let posts = 0;
+  globalThis.fetch = async (_url, options = {}) => {
+    if (options.method === "POST") {
+      posts++;
+      assert.deepEqual(JSON.parse(options.body), { asset_ids: ["rpr_fit"] });
+      return Response.json({ code: 0, data: { downloads_enabled: false, assets: [{
+        id: "rpr_fit", title: "rpr_fit", optional: true, downloadable: true, state: "downloading",
+        version: "1", source: "", error: "", bytes_done: 45, bytes_total: 100,
+      }] } });
+    }
+    return Response.json({ code: 0, data: { downloads_enabled: false, assets: [
+      { id: "fonts", title: "思源宋体", optional: false, downloadable: false, state: "bundled",
+        version: "2", source: "", error: "", bytes_done: 0, bytes_total: 0 },
+      { id: "rpr_fit", title: "rpr_fit", optional: true, downloadable: true, state: posts ? "downloading" : "missing",
+        version: "1", source: "", error: "", bytes_done: posts ? 45 : 0, bytes_total: 100 },
+    ] } });
+  };
+  const panel = await mount(RuntimeOptionsPanel);
+  try {
+    await until(() => document.body.textContent.includes("可选引擎"));
+    assert.equal(document.body.textContent.includes("当前服务未启用在线下载"), false);
+    await click(button("安装 rpr_fit"));
+    await until(() => posts === 1 && document.querySelector('progress[aria-label="rpr_fit下载进度"]'));
+    assert.equal(document.querySelector('progress[aria-label="rpr_fit下载进度"]').value, 45);
+  } finally { await panel.stop(); globalThis.fetch = before; }
+});
+
 test("independent AI form saves all fields and notifies both question runtimes without overwriting translation config", async () => {
   saveBrowserStoredConfig({ modelApiKey: "translation-key", model: "translation-model" });
   let events = 0;

@@ -13,6 +13,7 @@ function buildBackendEnv(options = {}) {
     bundledTypstFontDir,
     dataRoot,
     desktopApiKey,
+    nodeBin = process.env.RETAINPDF_NODE_BIN || process.execPath,
     pythonRuntime,
     rustApiRoot,
     scriptsDir,
@@ -27,6 +28,8 @@ function buildBackendEnv(options = {}) {
   const runtime = normalizeDesktopRuntimeSettings(options.desktopRuntimeConfig);
   const env = {
     ...process.env,
+    RETAINPDF_NODE_BIN: nodeBin,
+    RETAIN_PDF_OPTIONAL_ASSETS: process.env.RETAIN_PDF_OPTIONAL_ASSETS ?? "on_demand",
     RUST_API_BIND_HOST: "127.0.0.1",
     RUST_API_PORT: String(apiPort),
     RUST_API_SIMPLE_PORT: String(simplePort),

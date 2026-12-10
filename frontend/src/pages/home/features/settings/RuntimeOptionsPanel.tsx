@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import {
-  downloadRuntimeAssets, fetchRuntimeAssets, isDesktopRuntime, loadPersistedConfig,
+  isDesktopRuntime, loadPersistedConfig,
   normalizeDesktopRuntimeSettings, persistedDesktopSnapshot, restartDesktopBackend,
-  savePersistedDesktopConfig, type RuntimeAssets,
+  savePersistedDesktopConfig,
 } from "../../composition/external.js";
-import { NumberField, SelectField, SettingSection, ToggleField } from "./OptionFields.jsx";
+import { NumberField, SelectField, SettingAlert, SettingSection, ToggleField } from "./OptionFields.jsx";
+import { useRuntimeAssets } from "./use-runtime-assets.js";
 
 const STATE_LABELS = { bundled: "应用内置", ready: "已就绪", missing: "未安装", downloading: "下载中", failed: "下载失败" };
 const STATE_CLASSES = { bundled: "is-ready", ready: "is-ready", missing: "is-missing", downloading: "is-downloading", failed: "is-error" };
@@ -57,64 +58,39 @@ export function DesktopRuntimeOptions() {
       <button type="button" className="app-button secondary" disabled={busy} onClick={() => save()}>保存运行设置</button>
       <button type="button" className="app-button" disabled={busy} onClick={() => save(true)}>保存并重启本地后端服务</button>
     </div>
-    <p role="status">{status}</p>
+    {status ? <SettingAlert tone={status.includes("已保存") || status.includes("已生效") ? "success" : "status"}>{status}</SettingAlert> : null}
   </SettingSection>;
 }
 
 export function RuntimeOptionsPanel({ active = true }) {
-  const [data, setData] = useState<RuntimeAssets | null>(null);
-  const [status, setStatus] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [pollUntil, setPollUntil] = useState(0);
-  const [refresh, setRefresh] = useState(0);
-  useEffect(() => {
-    if (!active) return;
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-    let disposed = false;
-    async function poll() {
-      try {
-        const next = await fetchRuntimeAssets(controller.signal);
-        if (disposed) return;
-        setData(next); setStatus("");
-        if (next.assets.some((asset) => asset.state === "downloading") || Date.now() < pollUntil) {
-          timer = setTimeout(poll, 1500);
-        }
-      } catch (error) {
-        if (!disposed) setStatus(error.message);
-      }
-    }
-    poll();
-    return () => { disposed = true; controller.abort(); clearTimeout(timer); };
-  }, [active, pollUntil, refresh]);
-  async function download() {
-    setBusy(true);
-    try {
-      setData(await downloadRuntimeAssets());
-      // Trigger returns before the background worker publishes "downloading".
-      setPollUntil(Date.now() + 15000);
-      setRefresh((previous) => previous + 1);
-      setStatus("下载已请求，正在查询进度。");
-    } catch (error) { setStatus(error.message); }
-    finally { setBusy(false); }
-  }
+  const runtime = useRuntimeAssets(active);
+  const { data, busy } = runtime;
+  const hasMissing = Boolean(data?.assets.some((asset) => ["missing", "failed"].includes(asset.state)));
+  const hasDownloadable = Boolean(data?.assets.some((asset) => asset.downloadable === true));
+  const adminInstallRequired = hasMissing && !hasDownloadable;
   return <div className="capability-options-form" data-runtime-options-panel>
-    <SettingSection title="运行时资产" className="runtime-assets-section">
-      {!data && !status ? <p role="status">正在查询运行资产…</p> : null}
+    <SettingSection title="运行时资产" className="runtime-assets-section" actions={<button type="button" className="app-button secondary runtime-refresh" disabled={busy} onClick={runtime.refresh}>刷新资产状态</button>}>
+      {!data && !runtime.error ? <p role="status">正在查询运行资产…</p> : null}
+      <div className="runtime-assets-grid">
       {data?.assets.map((asset) => <article key={asset.id} className="runtime-asset-item">
-        <h5>{asset.title} <span className={["runtime-asset-state", STATE_CLASSES[asset.state]].filter(Boolean).join(" ")}>{STATE_LABELS[asset.state] ?? asset.state}</span></h5>
+        <header className="runtime-asset-head"><h5>{asset.title} {asset.optional ? <span className="runtime-asset-optional">可选引擎</span> : null}</h5><span className={["runtime-asset-state", STATE_CLASSES[asset.state]].filter(Boolean).join(" ")}>{STATE_LABELS[asset.state] ?? asset.state}</span></header>
         <p>版本：{asset.version || "未知"} · 来源：{asset.source || (asset.state === "bundled" ? "随应用内置" : "本机或服务端管理")}</p>
         {asset.state === "downloading" ? <div>
           <progress aria-label={`${asset.title}下载进度`} value={asset.bytes_total > 0 ? asset.bytes_done : undefined} max={asset.bytes_total || undefined} />
           <span>{asset.bytes_total > 0 ? `${Math.min(100, Math.round(asset.bytes_done / asset.bytes_total * 100))}%` : `${asset.bytes_done} 字节`}</span>
         </div> : null}
-        {asset.error ? <p role="alert">{asset.error}</p> : null}
+        {asset.error ? <SettingAlert tone="error">{asset.error}</SettingAlert> : null}
+        {asset.downloadable === true && ["missing", "failed"].includes(asset.state) ? <button type="button" className="app-button secondary"
+          disabled={busy || runtime.hasDownloading} onClick={() => void runtime.install([asset.id])}>
+          {asset.state === "failed" ? `重试安装 ${asset.id}` : `安装 ${asset.id}`}
+        </button> : null}
       </article>)}
+      </div>
       {data?.downloads_enabled && data.assets.some((asset) => ["missing", "failed"].includes(asset.state))
-        ? <button type="button" className="app-button" disabled={busy} onClick={download}>{busy ? "请求中…" : "下载 / 重试缺失资产"}</button> : null}
-      {data && !data.downloads_enabled ? <p className="credential-dialog-note">当前服务未启用在线下载，请由服务端管理员安装缺失资产。</p> : null}
-      <button type="button" className="app-button secondary" disabled={busy} onClick={() => setRefresh((previous) => previous + 1)}>刷新资产状态</button>
-      <p role="status">{status}</p>
+        ? <div className="capability-actions-bar"><button type="button" className="app-button" disabled={busy || runtime.hasDownloading}
+          onClick={() => void runtime.install()}>{busy ? "请求中…" : "下载 / 重试缺失资产"}</button></div> : null}
+      {adminInstallRequired ? <p className="credential-dialog-note">当前服务未启用在线下载，请由服务端管理员安装缺失资产。</p> : null}
+      {runtime.error ? <SettingAlert tone="error">{runtime.error}</SettingAlert> : null}
     </SettingSection>
     {isDesktopRuntime() ? <DesktopRuntimeOptions /> : null}
   </div>;

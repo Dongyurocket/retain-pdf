@@ -49,6 +49,35 @@ test("backend environment does not inject retired normal upload limits", () => {
   assert.equal(Object.hasOwn(env, "RUST_API_NORMAL_MAX_PAGES"), false);
 });
 
+test("backend environment supplies Electron Node and optional downloads without enabling core downloads", () => {
+  const names = ["RETAINPDF_NODE_BIN", "RETAIN_PDF_OPTIONAL_ASSETS", "RETAIN_PDF_RUNTIME_ASSETS"];
+  const previous = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+  try {
+    for (const name of names) delete process.env[name];
+    const options = { backendRoot: "C:/backend", pythonRuntime: { command: "python" }, scriptsDir: "C:/scripts", typstBin: "C:/missing/typst.exe", typstPackagePath: "C:/missing/packages" };
+    const defaults = buildBackendEnv(options);
+    assert.equal(defaults.RETAINPDF_NODE_BIN, process.execPath);
+    assert.equal(defaults.RETAIN_PDF_OPTIONAL_ASSETS, "on_demand");
+    assert.equal(Object.hasOwn(defaults, "RETAIN_PDF_RUNTIME_ASSETS"), false);
+    for (const nodeBin of ["C:/dev/electron.exe", "C:/Program Files/RetainPDF/RetainPDF.exe"]) {
+      assert.equal(buildBackendEnv({ ...options, nodeBin }).RETAINPDF_NODE_BIN, nodeBin);
+    }
+    process.env.RETAINPDF_NODE_BIN = "C:/custom/node.exe";
+    process.env.RETAIN_PDF_OPTIONAL_ASSETS = "off";
+    process.env.RETAIN_PDF_RUNTIME_ASSETS = "off";
+    const overridden = buildBackendEnv(options);
+    assert.equal(overridden.RETAINPDF_NODE_BIN, "C:/custom/node.exe");
+    assert.equal(overridden.RETAIN_PDF_OPTIONAL_ASSETS, "off");
+    assert.equal(overridden.RETAIN_PDF_RUNTIME_ASSETS, "off");
+    assert.equal(buildBackendEnv({ ...options, nodeBin: "C:/explicit/node.exe" }).RETAINPDF_NODE_BIN, "C:/explicit/node.exe");
+  } finally {
+    for (const name of names) {
+      if (previous[name] === undefined) delete process.env[name];
+      else process.env[name] = previous[name];
+    }
+  }
+});
+
 test("dynamic OCR providers preserve V4 numbers and booleans, strip command configuration", () => {
   const root = mkdtempSync(join(tmpdir(), "retainpdf-phase2-config-"));
   try {

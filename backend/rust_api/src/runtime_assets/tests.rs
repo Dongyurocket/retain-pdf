@@ -7,7 +7,7 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use super::manifest::{AssetSpec, FileSpec, PackageSpec, Registry, MANIFEST};
+use super::manifest::{AssetSpec, FileSpec, PackageSpec, Registry, VerifyMode, MANIFEST};
 use super::{ensure_specs_with_client, status_of, store};
 
 fn temp_root(name: &str) -> PathBuf {
@@ -68,6 +68,7 @@ fn spec(id: &'static str, file_path: &str, body: &[u8]) -> AssetSpec {
                 size: body.len() as u64,
                 executable: false,
             }],
+            ..PackageSpec::default()
         },
         bin: None,
     }
@@ -110,6 +111,14 @@ async fn serve_one(
     path: String,
     body: Vec<u8>,
 ) -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+    serve_one_with_transfer(path, body, false).await
+}
+
+async fn serve_one_with_transfer(
+    path: String,
+    body: Vec<u8>,
+    chunked: bool,
+) -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind loopback listener");
@@ -142,13 +151,23 @@ async fn serve_one(
             .to_string();
         counter.fetch_add(1, Ordering::SeqCst);
         let response = if first_line.contains(&format!(" {path} ")) {
-            let mut head = format!(
-                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-                body.len()
-            )
-            .into_bytes();
-            head.extend_from_slice(&body);
-            head
+            if chunked {
+                let mut response = format!(
+                    "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n{:x}\r\n",
+                    body.len(),
+                ).into_bytes();
+                response.extend_from_slice(&body);
+                response.extend_from_slice(b"\r\n0\r\n\r\n");
+                response
+            } else {
+                let mut head = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    body.len()
+                )
+                .into_bytes();
+                head.extend_from_slice(&body);
+                head
+            }
         } else {
             b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_vec()
         };
@@ -165,11 +184,23 @@ fn manifest_parses_with_only_windows_desktop_and_linux_server_typst_assets() {
 
     assert_eq!(
         fonts.iter().map(|asset| asset.id).collect::<Vec<_>>(),
-        ["fonts", "typst"]
+        ["fonts", "typst", "rpr_fit"]
     );
     assert_eq!(linux[1].bin.as_deref(), Some("typst"));
     assert_eq!(fonts[1].bin.as_deref(), Some("typst.exe"));
-    assert_eq!(unsupported.len(), 1);
+    assert_eq!(unsupported.len(), 2);
+    assert!(!fonts[0].package.optional);
+    assert!(!fonts[1].package.optional);
+    assert_eq!(fonts[0].package.verify_mode, VerifyMode::Files);
+    assert_eq!(fonts[1].package.verify_mode, VerifyMode::Files);
+    let rpr = &fonts[2];
+    assert!(rpr.package.optional);
+    assert_eq!(rpr.package.verify_mode, VerifyMode::ArchiveTree);
+    assert_eq!(rpr.total_bytes(), 7176553);
+    assert_eq!(rpr.version, "0.1.0-aba7be899676");
+    assert_eq!(rpr.package.max_unpacked_bytes, 47185920);
+    assert_eq!(rpr.package.required_entries.len(), 9);
+    rpr.validate_archive_tree().unwrap();
     assert_eq!(fonts[0].version, "2.003R");
     assert_eq!(
         fonts[0].package.files[0].sha256,
@@ -416,4 +447,478 @@ fn write_tarball(root: &Path, name: &str, bytes: &[u8]) -> PathBuf {
     let path = root.join(name);
     std::fs::write(&path, bytes).expect("write tarball");
     path
+}
+
+fn tree_spec(tarball: &[u8]) -> AssetSpec {
+    let mut asset = spec("rpr_fit", "unused", b"");
+    asset.package = PackageSpec {
+        optional: true,
+        verify_mode: VerifyMode::ArchiveTree,
+        archive_sha256: sha256(tarball),
+        archive_size: tarball.len() as u64,
+        max_unpacked_bytes: 4096,
+        required_entries: vec![
+            "engine/bin/rpr-fit.js".into(),
+            "node_modules/fontkit/package.json".into(),
+            "node_modules/mathjax-full/package.json".into(),
+        ],
+        ..PackageSpec::default()
+    };
+    asset
+}
+
+fn tree_tarball(prefix: &str) -> Vec<u8> {
+    npm_tarball(&[
+        (&format!("{prefix}engine/bin/rpr-fit.js"), b'0', b"engine"),
+        (
+            &format!("{prefix}node_modules/fontkit/package.json"),
+            b'0',
+            b"{}",
+        ),
+        (
+            &format!("{prefix}node_modules/mathjax-full/package.json"),
+            b'0',
+            b"{}",
+        ),
+        (&format!("{prefix}engine/src/extra.js"), b'0', b"extra"),
+    ])
+}
+
+#[test]
+fn archive_tree_verifies_marker_required_files_and_strip_prefix() {
+    let temp = TempRoot::new("tree-install");
+    for prefix in ["", "package/"] {
+        let tarball = tree_tarball(prefix);
+        let mut asset = tree_spec(&tarball);
+        asset.package.strip_prefix = prefix.into();
+        let archive = write_tarball(temp.path(), "tree.tgz", &tarball);
+        let stage = temp.path().join(format!("stage-{}", prefix.len()));
+        super::download::unpack_and_verify(&archive, &stage, &asset).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(stage.join(".verified-sha256")).unwrap(),
+            asset.package.archive_sha256,
+        );
+        assert_eq!(
+            std::fs::read(stage.join("engine/src/extra.js")).unwrap(),
+            b"extra"
+        );
+        let target = store::root(temp.path()).join("rpr_fit/1.0.0");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::rename(&stage, &target).unwrap();
+        store::record_current(
+            temp.path(),
+            asset.id,
+            store::CurrentEntry {
+                version: asset.version.clone(),
+                dir: "rpr_fit/1.0.0".into(),
+                bin: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            store::installed_dir(temp.path(), &asset),
+            Some(target.clone())
+        );
+        std::fs::write(target.join(".verified-sha256"), "wrong").unwrap();
+        assert!(store::installed_dir(temp.path(), &asset).is_none());
+        std::fs::write(
+            target.join(".verified-sha256"),
+            &asset.package.archive_sha256,
+        )
+        .unwrap();
+        std::fs::remove_file(target.join("node_modules/fontkit/package.json")).unwrap();
+        assert!(store::installed_dir(temp.path(), &asset).is_none());
+        std::fs::remove_dir_all(target).unwrap();
+    }
+}
+
+#[test]
+fn archive_tree_empty_directory_never_counts_as_installed() {
+    let temp = TempRoot::new("tree-empty");
+    let asset = tree_spec(&tree_tarball(""));
+    let target = store::root(temp.path()).join("rpr_fit/1.0.0");
+    std::fs::create_dir_all(&target).unwrap();
+    store::record_current(
+        temp.path(),
+        asset.id,
+        store::CurrentEntry {
+            version: asset.version.clone(),
+            dir: "rpr_fit/1.0.0".into(),
+            bin: None,
+        },
+    )
+    .unwrap();
+    assert!(store::installed_dir(temp.path(), &asset).is_none());
+    std::fs::write(
+        target.join(".verified-sha256"),
+        &asset.package.archive_sha256,
+    )
+    .unwrap();
+    assert!(store::installed_dir(temp.path(), &asset).is_none());
+}
+
+#[test]
+fn archive_tree_rejects_bad_digest_size_limit_and_missing_required_entry() {
+    let temp = TempRoot::new("tree-invalid");
+    let bytes = tree_tarball("");
+    let archive = write_tarball(temp.path(), "tree.tgz", &bytes);
+    for case in [
+        "hash",
+        "size",
+        "limit",
+        "missing",
+        "empty-required",
+        "unsafe-required",
+        "prefix",
+    ] {
+        let mut asset = tree_spec(&bytes);
+        match case {
+            "hash" => asset.package.archive_sha256 = "00".repeat(32),
+            "size" => asset.package.archive_size += 1,
+            "limit" => asset.package.max_unpacked_bytes = 1,
+            "missing" => asset.package.required_entries.push("absent".into()),
+            "empty-required" => asset.package.required_entries.clear(),
+            "unsafe-required" => asset.package.required_entries.push("../outside".into()),
+            "prefix" => asset.package.strip_prefix = "../escape/".into(),
+            _ => unreachable!(),
+        }
+        let staging = temp.path().join(case);
+        assert!(
+            super::download::unpack_and_verify(&archive, &staging, &asset).is_err(),
+            "{case}"
+        );
+        assert!(!staging.join(".verified-sha256").exists(), "{case}");
+    }
+}
+
+#[test]
+fn archive_tree_rejects_traversal_links_and_duplicate_files() {
+    let temp = TempRoot::new("tree-unsafe");
+    for (index, (name, kind)) in [
+        ("../escape", b'0'),
+        ("../../escape", b'0'),
+        ("./../escape", b'0'),
+        ("engine/../../escape", b'0'),
+        ("/absolute", b'0'),
+        ("C:/absolute", b'0'),
+        ("engine/file:stream", b'0'),
+        ("engine/link", b'1'),
+        ("engine/link", b'2'),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let bytes = npm_tarball(&[(name, *kind, b"bad")]);
+        let asset = tree_spec(&bytes);
+        let archive = write_tarball(temp.path(), "unsafe.tgz", &bytes);
+        let error = super::download::unpack_and_verify(
+            &archive,
+            &temp.path().join(format!("stage-{index}")),
+            &asset,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("unsafe tar path") || error.contains("links are not allowed"),
+            "{error}"
+        );
+        assert!(!temp.path().join("escape").exists());
+    }
+    let bytes = npm_tarball(&[("file", b'0', b"a"), ("file", b'0', b"b")]);
+    assert!(super::download::unpack_and_verify(
+        &write_tarball(temp.path(), "duplicate.tgz", &bytes),
+        &temp.path().join("duplicate"),
+        &tree_spec(&bytes),
+    )
+    .is_err());
+}
+
+#[test]
+fn archive_tree_rejects_entries_outside_strip_prefix() {
+    let temp = TempRoot::new("tree-prefix");
+    let bytes = tree_tarball("other/");
+    let mut asset = tree_spec(&bytes);
+    asset.package.strip_prefix = "package/".into();
+    assert!(super::download::unpack_and_verify(
+        &write_tarball(temp.path(), "prefix.tgz", &bytes),
+        &temp.path().join("stage"),
+        &asset,
+    )
+    .unwrap_err()
+    .to_string()
+    .contains("outside strip_prefix"));
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn installed_tree_rejects_required_file_and_marker_resolving_outside_cache() {
+    let temp = TempRoot::new("tree-containment");
+    let bytes = tree_tarball("");
+    let mut asset = tree_spec(&bytes);
+    let target = store::root(temp.path()).join("rpr_fit/1.0.0");
+    std::fs::create_dir_all(&target).unwrap();
+    let external = temp.path().join("external");
+    std::fs::write(&external, &asset.package.archive_sha256).unwrap();
+    store::record_current(
+        temp.path(),
+        asset.id,
+        store::CurrentEntry {
+            version: asset.version.clone(),
+            dir: "rpr_fit/1.0.0".into(),
+            bin: None,
+        },
+    )
+    .unwrap();
+    let linked = target.join("linked");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&external, &linked).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file(&external, &linked).unwrap();
+    asset.package.required_entries = vec!["linked".into()];
+    std::fs::write(
+        target.join(".verified-sha256"),
+        &asset.package.archive_sha256,
+    )
+    .unwrap();
+    assert!(store::installed_dir(temp.path(), &asset).is_none());
+    std::fs::remove_file(target.join(".verified-sha256")).unwrap();
+    std::fs::rename(&linked, target.join(".verified-sha256")).unwrap();
+    asset.package.required_entries = vec!["local".into()];
+    std::fs::write(target.join("local"), b"local").unwrap();
+    assert!(store::installed_dir(temp.path(), &asset).is_none());
+}
+
+#[test]
+fn bundled_rpr_checks_both_project_layouts_and_all_dependencies() {
+    let temp = TempRoot::new("rpr-bundle");
+    let asset = tree_spec(&tree_tarball(""));
+    for relative in ["backend/rendering-engine", "rendering-engine"] {
+        let project = temp.path().join(relative.replace('/', "-"));
+        let bundle = project.join(relative);
+        for required in &asset.package.required_entries {
+            let file = bundle.join(required);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, b"test").unwrap();
+        }
+        assert!(store::bundled_elsewhere(&asset, Some(&project)));
+        for missing in &asset.package.required_entries {
+            std::fs::remove_file(bundle.join(missing)).unwrap();
+            assert!(
+                !store::bundled_elsewhere(&asset, Some(&project)),
+                "{missing}"
+            );
+            std::fs::write(bundle.join(missing), b"test").unwrap();
+        }
+    }
+}
+
+#[test]
+fn bundled_rpr_accepts_explicit_engine_directory_only_when_complete() {
+    let temp = TempRoot::new("rpr-env-bundle");
+    let engine = temp.path().join("custom-engine");
+    for relative in tree_spec(&tree_tarball("")).package.required_entries {
+        let file = engine.join(relative);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, b"test").unwrap();
+    }
+    assert!(store::bundled_rpr_in(engine.to_str(), None));
+    std::fs::remove_file(engine.join("node_modules/mathjax-full/package.json")).unwrap();
+    assert!(!store::bundled_rpr_in(engine.to_str(), None));
+    assert!(!store::bundled_rpr_in(Some("  "), None));
+}
+
+#[test]
+fn direct_url_mirrors_override_manifest_and_npm_sources() {
+    use super::download::sources_with_override;
+    let mut asset = tree_spec(&tree_tarball(""));
+    asset.package.urls = vec!["https://example.invalid/release.tgz".into()];
+    let registries = [registry("https://example.invalid/npm")];
+    let mirrors = sources_with_override(
+        &asset,
+        &registries,
+        Some(" http://127.0.0.1:1234/a.tgz, http://127.0.0.1:1234/b.tgz "),
+    );
+    assert_eq!(mirrors.len(), 2);
+    assert_eq!(mirrors[0].1, "http://127.0.0.1:1234/a.tgz");
+    assert_eq!(mirrors[1].1, "http://127.0.0.1:1234/b.tgz");
+    assert_eq!(
+        sources_with_override(&asset, &registries, Some(" , "))[0].1,
+        asset.package.urls[0]
+    );
+    assert_eq!(
+        super::download::download_sources(&asset, &registries)[0].1,
+        asset.package.urls[0]
+    );
+    let core = spec("fonts", "font", b"font");
+    assert!(sources_with_override(&core, &registries, None)[0]
+        .1
+        .ends_with("/@retainpdf/test-fonts/-/test-fonts-1.0.0.tgz"));
+}
+
+#[test]
+fn optional_policy_and_selection_are_independent_and_test_builds_stay_offline() {
+    use super::{select_download_specs, DownloadPolicy};
+    let all = super::manifest::assets_for_this_machine();
+    let optional = DownloadPolicy::from_values(None, Some(" on_demand "), false);
+    let selected = select_download_specs(all.clone(), None, optional).unwrap();
+    assert_eq!(
+        selected.iter().map(|s| s.id).collect::<Vec<_>>(),
+        ["rpr_fit"]
+    );
+    assert!(select_download_specs(all.clone(), Some(&["fonts".into()]), optional).is_err());
+    assert!(
+        select_download_specs(all.clone(), Some(&["unknown".into()]), optional)
+            .unwrap_err()
+            .to_string()
+            .starts_with("unknown runtime asset:")
+    );
+    assert!(select_download_specs(all.clone(), Some(&[]), optional)
+        .unwrap()
+        .is_empty());
+    let core = DownloadPolicy::from_values(Some("download"), None, false);
+    assert!(select_download_specs(all.clone(), None, core)
+        .unwrap()
+        .iter()
+        .all(|s| !s.package.optional));
+    assert!(super::core_specs()
+        .iter()
+        .all(|spec| !spec.package.optional));
+    let offline = DownloadPolicy::from_values(Some("download"), Some("on_demand"), true);
+    assert!(select_download_specs(all.clone(), None, offline)
+        .unwrap()
+        .is_empty());
+    assert!(select_download_specs(all, Some(&["rpr_fit".into()]), offline).is_err());
+    for raw in [None, Some("download"), Some("true"), Some("ON_DEMAND")] {
+        assert!(!DownloadPolicy::from_values(None, raw, false).optional);
+    }
+    assert!(!DownloadPolicy::current().optional);
+}
+
+#[tokio::test]
+async fn filtered_optional_mock_download_installs_tree_and_records_current() {
+    let temp = TempRoot::new("tree-mock");
+    let bytes = tree_tarball("");
+    let mut asset = tree_spec(&bytes);
+    let (base, hits, server) = serve_one("/engine.tgz".into(), bytes).await;
+    asset.package.urls = vec![format!("{base}/engine.tgz")];
+    let selected = super::select_download_specs(
+        vec![spec("fonts", "font", b"font"), asset.clone()],
+        Some(&["rpr_fit".into()]),
+        super::DownloadPolicy::from_values(Some("download"), Some("on_demand"), false),
+    )
+    .unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    assert!(
+        ensure_specs_with_client(temp.path(), None, &selected, &[], &client)
+            .await
+            .unwrap()
+    );
+    server.await.unwrap();
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert_eq!(states(temp.path(), &selected), ["ready"]);
+    assert!(store::installed_dir(temp.path(), &asset).is_some());
+    assert!(!store::read_current(temp.path()).contains_key("fonts"));
+    assert_eq!(
+        store::read_current(temp.path())["rpr_fit"].dir,
+        "rpr_fit/1.0.0"
+    );
+}
+
+#[tokio::test]
+async fn tree_streaming_download_rejects_wrong_archive_hash_and_size_and_cleans_up() {
+    for case in ["hash", "size", "stream-long", "stream-short"] {
+        let temp = TempRoot::new(case);
+        let bytes = tree_tarball("");
+        let mut asset = tree_spec(&bytes);
+        if case == "hash" {
+            asset.package.archive_sha256 = "00".repeat(32);
+        }
+        if matches!(case, "size" | "stream-short") {
+            asset.package.archive_size += 1;
+        }
+        if case == "stream-long" {
+            asset.package.archive_size -= 1;
+        }
+        let (base, _, server) =
+            serve_one_with_transfer("/engine.tgz".into(), bytes, case.starts_with("stream-")).await;
+        asset.package.urls = vec![format!("{base}/engine.tgz")];
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let error = super::download::install(temp.path(), &asset, &client, &[])
+            .await
+            .unwrap_err();
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("does not match")
+                || message.contains("exceeds the allowed download size"),
+            "{message}"
+        );
+        server.await.unwrap();
+        assert!(store::read_current(temp.path()).is_empty());
+        for entry in std::fs::read_dir(store::root(temp.path())).unwrap() {
+            assert_eq!(entry.unwrap().file_name(), "progress.json");
+        }
+    }
+}
+
+#[tokio::test]
+async fn repeated_trigger_returns_progress_under_existing_download_lock() {
+    let temp = TempRoot::new("duplicate-trigger");
+    let asset = tree_spec(&tree_tarball(""));
+    let lock = store::try_lock(temp.path()).unwrap().unwrap();
+    super::download::report(
+        temp.path(),
+        asset.id,
+        "downloading",
+        10,
+        asset.total_bytes(),
+        "mock",
+        "",
+    );
+    for _ in 0..2 {
+        super::trigger_specs_download(temp.path().to_path_buf(), None, vec![asset.clone()])
+            .unwrap();
+        let status = status_of(temp.path(), None, std::slice::from_ref(&asset));
+        assert_eq!(status[0].state, "downloading");
+        assert_eq!(status[0].bytes_done, 10);
+    }
+    drop(lock);
+}
+
+#[tokio::test]
+async fn public_optional_trigger_and_prefetch_remain_offline() {
+    let temp = TempRoot::new("optional-offline");
+    assert!(!super::ensure_runtime_assets(temp.path(), None)
+        .await
+        .unwrap());
+    super::spawn_runtime_assets_prefetch(temp.path().to_path_buf(), None);
+    super::trigger_runtime_assets_download(temp.path().to_path_buf(), None, None).unwrap();
+    assert!(super::trigger_runtime_assets_download(
+        temp.path().to_path_buf(),
+        None,
+        Some(&["rpr_fit".into()]),
+    )
+    .is_err());
+    assert!(!store::root(temp.path()).exists());
+    assert!(status_of(
+        temp.path(),
+        None,
+        &super::manifest::assets_for_this_machine()
+    )
+    .iter()
+    .all(|view| !view.downloadable));
+}
+
+#[tokio::test]
+async fn test_installer_rejects_release_sources_before_connecting() {
+    let temp = TempRoot::new("external-offline");
+    let asset = super::manifest::assets_for_this_machine()
+        .into_iter()
+        .find(|spec| spec.id == "rpr_fit")
+        .unwrap();
+    let error = super::download::install(temp.path(), &asset, &reqwest::Client::new(), &[])
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("disabled in tests"));
+    assert!(!store::root(temp.path()).exists());
 }

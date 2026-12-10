@@ -1,4 +1,4 @@
-//! The bundled manifest for opt-in, on-demand fonts and Typst downloads.
+//! The bundled manifest for core resources and optional rendering engines.
 
 use once_cell::sync::Lazy;
 use serde::Deserialize;
@@ -24,16 +24,47 @@ pub(crate) struct Registry {
 struct ManifestAssets {
     fonts: PackageSpec,
     typst: TypstSpec,
+    rpr_fit: PackageSpec,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum VerifyMode {
+    #[default]
+    Files,
+    ArchiveTree,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct PackageSpec {
     #[serde(default)]
     pub title: String,
     #[serde(default)]
     pub version: String,
+    #[serde(default)]
+    pub optional: bool,
+    #[serde(default)]
+    pub verify_mode: VerifyMode,
+    #[serde(default)]
+    pub urls: Vec<String>,
+    /// Optional custom environment variable for a direct download mirror.
+    #[serde(default)]
+    pub url_env: Option<String>,
+    #[serde(default)]
+    pub archive_sha256: String,
+    #[serde(default)]
+    pub archive_size: u64,
+    #[serde(default)]
+    pub max_unpacked_bytes: u64,
+    #[serde(default)]
+    pub strip_prefix: String,
+    #[serde(default)]
+    pub required_entries: Vec<String>,
+    #[serde(default)]
     pub package: String,
+    #[serde(default)]
     pub package_version: String,
+    #[serde(default)]
     pub files: Vec<FileSpec>,
 }
 
@@ -41,6 +72,10 @@ pub(crate) struct PackageSpec {
 struct TypstSpec {
     title: String,
     version: String,
+    #[serde(default)]
+    optional: bool,
+    #[serde(default)]
+    verify_mode: VerifyMode,
     platforms: BTreeMap<String, PackageSpec>,
 }
 
@@ -67,7 +102,36 @@ pub(crate) struct AssetSpec {
 
 impl AssetSpec {
     pub fn total_bytes(&self) -> u64 {
-        self.package.files.iter().map(|file| file.size).sum()
+        match self.package.verify_mode {
+            VerifyMode::Files => self.package.files.iter().map(|file| file.size).sum(),
+            VerifyMode::ArchiveTree => self.package.archive_size,
+        }
+    }
+
+    pub fn validate_archive_tree(&self) -> anyhow::Result<()> {
+        let package = &self.package;
+        anyhow::ensure!(
+            package.archive_sha256.len() == 64
+                && package
+                    .archive_sha256
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit())
+                && package.archive_size > 0
+                && package.max_unpacked_bytes > 0
+                && !package.required_entries.is_empty(),
+            "archive_tree requires a SHA-256, archive size, unpacked limit and required entries"
+        );
+        anyhow::ensure!(
+            package.strip_prefix.is_empty() || safe_relative_path(&package.strip_prefix, true),
+            "unsafe archive strip_prefix"
+        );
+        for entry in &package.required_entries {
+            anyhow::ensure!(
+                safe_relative_path(entry, false),
+                "unsafe required entry: {entry}"
+            );
+        }
+        Ok(())
     }
 }
 
@@ -111,11 +175,31 @@ pub(crate) fn assets_for_platform(manifest: &Manifest, platform: &str) -> Vec<As
             title: typst.title.clone(),
             version: typst.version.clone(),
             dir_name: format!("{}-{platform}", typst.version),
-            package: package.clone(),
+            package: PackageSpec {
+                optional: typst.optional,
+                verify_mode: typst.verify_mode,
+                ..package.clone()
+            },
             bin,
         });
     }
+    let rpr = &manifest.assets.rpr_fit;
+    assets.push(AssetSpec {
+        id: "rpr_fit",
+        title: rpr.title.clone(),
+        version: rpr.version.clone(),
+        dir_name: rpr.version.clone(),
+        package: rpr.clone(),
+        bin: None,
+    });
     assets
+}
+
+pub(crate) fn without_dot_prefix(mut path: &str) -> &str {
+    while let Some(rest) = path.strip_prefix("./") {
+        path = rest;
+    }
+    path
 }
 
 /// Accept only portable, relative archive and manifest paths.
@@ -129,7 +213,7 @@ pub(crate) fn safe_relative_path(raw: &str, allow_trailing_slash: bool) -> bool 
         return false;
     }
 
-    let path = raw.trim_start_matches("./");
+    let path = without_dot_prefix(raw);
     if path.is_empty() || path.starts_with('/') {
         return false;
     }
@@ -146,7 +230,6 @@ pub(crate) fn safe_relative_path(raw: &str, allow_trailing_slash: bool) -> bool 
         if part.is_empty() || part == "." || part == ".." {
             return false;
         }
-        let bytes = part.as_bytes();
-        !(bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+        !part.contains(':') && !part.ends_with(['.', ' '])
     })
 }

@@ -1,5 +1,5 @@
-//! Download npm tarballs, extract only manifest-listed files, and verify each
-//! extracted file before publishing it into the runtime-assets cache.
+//! Download and verify npm files or complete archive trees before publishing
+//! them into the runtime-assets cache.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -10,7 +10,9 @@ use anyhow::{anyhow, bail, Context, Result};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
-use super::manifest::{safe_relative_path, AssetSpec, FileSpec, Registry, MANIFEST};
+use super::manifest::{
+    safe_relative_path, without_dot_prefix, AssetSpec, FileSpec, Registry, VerifyMode, MANIFEST,
+};
 use super::store::{self, AssetProgress, CurrentEntry};
 
 pub(crate) const REGISTRY_OVERRIDE_ENV: &str = "RETAIN_PDF_RUNTIME_ASSETS_REGISTRY";
@@ -63,44 +65,112 @@ pub(crate) async fn install(
     client: &reqwest::Client,
     registries: &[Registry],
 ) -> Result<PathBuf> {
-    let mut last_error = anyhow!("no runtime asset registry configured");
-    for registry in registries {
-        match install_from(data_root, spec, client, registry).await {
+    if spec.package.verify_mode == VerifyMode::ArchiveTree {
+        spec.validate_archive_tree()?;
+    }
+    let mut last_error = anyhow!("no runtime asset source configured");
+    for (source, url) in download_sources(spec, registries) {
+        // Test builds must never follow a manifest release URL or an inherited
+        // mirror setting. Tests explicitly provide loopback sources instead.
+        if cfg!(test) && !is_loopback_url(&url) {
+            last_error = anyhow!("non-loopback runtime asset downloads are disabled in tests");
+            continue;
+        }
+        match install_from(data_root, spec, client, &source, &url).await {
             Ok(dir) => return Ok(dir),
             Err(error) => {
                 tracing::warn!(
                     "runtime asset {} from {} failed: {error:#}",
                     spec.id,
-                    registry.name
+                    source
                 );
-                last_error = error.context(format!("registry {} failed", registry.name));
+                last_error = error.context(format!("source {source} failed"));
             }
         }
     }
     Err(last_error)
 }
 
+pub(crate) fn download_sources(spec: &AssetSpec, registries: &[Registry]) -> Vec<(String, String)> {
+    // Ignore environment overrides in tests; a mock URL must be supplied in
+    // the test's spec or registry argument.
+    let override_url = if !cfg!(test) {
+        let default_env = if spec.id == "rpr_fit" {
+            "RETAIN_PDF_RPR_ASSET_URL".to_string()
+        } else {
+            format!("RETAIN_PDF_{}_ASSET_URL", spec.id.to_ascii_uppercase())
+        };
+        let env = spec.package.url_env.as_deref().unwrap_or(&default_env);
+        std::env::var(env).ok()
+    } else {
+        None
+    };
+    sources_with_override(spec, registries, override_url.as_deref())
+}
+
+pub(super) fn sources_with_override(
+    spec: &AssetSpec,
+    registries: &[Registry],
+    override_url: Option<&str>,
+) -> Vec<(String, String)> {
+    if let Some(raw) = override_url {
+        let sources = direct_sources(raw.split(',').map(str::trim));
+        if !sources.is_empty() {
+            return sources;
+        }
+    }
+    if !spec.package.urls.is_empty() {
+        return direct_sources(spec.package.urls.iter().map(String::as_str));
+    }
+    registries
+        .iter()
+        .map(|registry| {
+            (
+                registry.name.clone(),
+                tarball_url(
+                    &registry.url,
+                    &spec.package.package,
+                    &spec.package.package_version,
+                ),
+            )
+        })
+        .collect()
+}
+
+fn direct_sources<'a>(urls: impl Iterator<Item = &'a str>) -> Vec<(String, String)> {
+    urls.filter(|url| !url.is_empty())
+        .map(|url| (url.to_string(), url.to_string()))
+        .collect()
+}
+
+fn is_loopback_url(raw: &str) -> bool {
+    reqwest::Url::parse(raw).ok().is_some_and(|url| {
+        matches!(url.scheme(), "http" | "https")
+            && url.host_str().is_some_and(|host| {
+                host.trim_matches(['[', ']'])
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+            })
+    })
+}
+
 async fn install_from(
     data_root: &Path,
     spec: &AssetSpec,
     client: &reqwest::Client,
-    registry: &Registry,
+    source: &str,
+    url: &str,
 ) -> Result<PathBuf> {
     if !safe_relative_path(&format!("{}/{}", spec.id, spec.dir_name), false) {
         bail!("unsafe runtime asset cache path");
     }
     let root = store::root(data_root);
     tokio::fs::create_dir_all(&root).await?;
-    let url = tarball_url(
-        &registry.url,
-        &spec.package.package,
-        &spec.package.package_version,
-    );
     let tarball = root.join(format!(".{}-{:016x}.tgz", spec.id, fastrand::u64(..)));
     let staging = root.join(format!(".{}-{:016x}.staging", spec.id, fastrand::u64(..)));
 
     let result = async {
-        fetch(data_root, spec, client, &registry.name, &url, &tarball).await?;
+        fetch(data_root, spec, client, source, url, &tarball).await?;
 
         let unpacked = {
             let (tarball, staging, spec) = (tarball.clone(), staging.clone(), spec.clone());
@@ -148,18 +218,30 @@ async fn fetch(
     into: &Path,
 ) -> Result<()> {
     let mut response = client.get(url).send().await?.error_for_status()?;
-    let max_download_bytes = spec
-        .total_bytes()
-        .checked_add(ARCHIVE_OVERHEAD_ALLOWANCE)
-        .context("asset download size overflow")?;
-    let total = response
-        .content_length()
-        .unwrap_or_else(|| spec.total_bytes());
+    let archive_tree = spec.package.verify_mode == VerifyMode::ArchiveTree;
+    let max_download_bytes = if archive_tree {
+        spec.package.archive_size
+    } else {
+        spec.total_bytes()
+            .checked_add(ARCHIVE_OVERHEAD_ALLOWANCE)
+            .context("asset download size overflow")?
+    };
+    let total = if archive_tree {
+        spec.package.archive_size
+    } else {
+        response
+            .content_length()
+            .unwrap_or_else(|| spec.total_bytes())
+    };
+    if archive_tree && response.content_length().is_some_and(|size| size != total) {
+        bail!("asset archive size does not match the manifest");
+    }
     if total > max_download_bytes {
         bail!("asset archive exceeds the allowed download size");
     }
     let mut file = tokio::fs::File::create(into).await?;
     let mut done = 0_u64;
+    let mut hasher = Sha256::new();
     let mut last_report = std::time::Instant::now() - Duration::from_secs(10);
 
     loop {
@@ -173,6 +255,7 @@ async fn fetch(
             bail!("asset archive exceeds the allowed download size");
         }
         file.write_all(&chunk).await?;
+        hasher.update(&chunk);
         done += chunk.len() as u64;
         if last_report.elapsed() >= Duration::from_millis(500) {
             last_report = std::time::Instant::now();
@@ -180,6 +263,12 @@ async fn fetch(
         }
     }
     file.flush().await?;
+    if archive_tree
+        && (done != spec.package.archive_size
+            || hex_digest(&hasher.finalize()) != spec.package.archive_sha256)
+    {
+        bail!("asset archive size or sha256 does not match the manifest");
+    }
     report(
         data_root,
         spec.id,
@@ -217,6 +306,9 @@ pub(crate) fn report(
 /// Extract only files explicitly declared by the manifest, then verify exact
 /// byte count and SHA-256 before the caller can publish the staging directory.
 pub(crate) fn unpack_and_verify(tarball: &Path, staging: &Path, spec: &AssetSpec) -> Result<()> {
+    if spec.package.verify_mode == VerifyMode::ArchiveTree {
+        return unpack_archive_tree(tarball, staging, spec);
+    }
     let mut wanted = HashMap::<String, &FileSpec>::new();
     for file in &spec.package.files {
         if !safe_relative_path(&file.path, false) {
@@ -237,7 +329,7 @@ pub(crate) fn unpack_and_verify(tarball: &Path, staging: &Path, spec: &AssetSpec
     for_each_tar_entry(reader, max_archive_bytes, |name, kind, body| {
         match kind {
             b'0' | 0 => {
-                let normalized_name = name.trim_start_matches("./");
+                let normalized_name = without_dot_prefix(name);
                 if let Some(relative) = normalized_name.strip_prefix("package/") {
                     if let Some(file) = wanted.remove(relative) {
                         let target = staging.join(&file.path);
@@ -298,6 +390,81 @@ pub(crate) fn unpack_and_verify(tarball: &Path, staging: &Path, spec: &AssetSpec
         missing.sort_unstable();
         bail!("package is missing manifest files: {missing:?}");
     }
+    Ok(())
+}
+
+fn unpack_archive_tree(tarball: &Path, staging: &Path, spec: &AssetSpec) -> Result<()> {
+    spec.validate_archive_tree()?;
+    // Recheck when called directly (and before writing any extracted files).
+    let mut archive = std::fs::File::open(tarball)?;
+    if archive.metadata()?.len() != spec.package.archive_size {
+        bail!("asset archive size does not match the manifest");
+    }
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let read = archive.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    if hex_digest(&hasher.finalize()) != spec.package.archive_sha256 {
+        bail!("asset archive sha256 does not match the manifest");
+    }
+    let reader =
+        flate2::read::GzDecoder::new(std::io::BufReader::new(std::fs::File::open(tarball)?));
+    // A fresh staging directory prevents extraction through pre-existing links.
+    std::fs::create_dir(staging)?;
+    let prefix = without_dot_prefix(&spec.package.strip_prefix).trim_end_matches('/');
+    for_each_tar_entry(
+        reader,
+        spec.package.max_unpacked_bytes,
+        |name, kind, body| {
+            if matches!(kind, b'1' | b'2') {
+                bail!("tar hard links and symlinks are not allowed: {name}");
+            }
+            if !matches!(kind, b'0' | 0 | b'5') {
+                bail!("unsupported tar entry type {kind:#x}: {name}");
+            }
+            let name = without_dot_prefix(name);
+            let relative = if prefix.is_empty() {
+                name
+            } else {
+                if kind == b'5' && name.trim_end_matches('/') == prefix {
+                    return Ok(());
+                }
+                name.strip_prefix(prefix)
+                    .and_then(|rest| rest.strip_prefix('/'))
+                    .context("tar entry is outside strip_prefix")?
+            };
+            if !safe_relative_path(relative, kind == b'5') || relative == ".verified-sha256" {
+                bail!("unsafe tar path: {relative}");
+            }
+            let target = staging.join(relative);
+            if kind == b'5' {
+                std::fs::create_dir_all(target)?;
+            } else {
+                std::fs::create_dir_all(target.parent().context("tar entry has no parent")?)?;
+                let mut out = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(target)?;
+                std::io::copy(body, &mut out)?;
+                out.sync_all()?;
+            }
+            Ok(())
+        },
+    )?;
+    for entry in &spec.package.required_entries {
+        if store::contained_file(staging, entry).is_none() {
+            bail!("package is missing required entry: {entry}");
+        }
+    }
+    std::fs::write(
+        staging.join(".verified-sha256"),
+        &spec.package.archive_sha256,
+    )?;
     Ok(())
 }
 
@@ -362,6 +529,14 @@ fn for_each_tar_entry<R: Read>(
             .context("tar member size is not a valid octal number")?;
         let kind = header[156];
 
+        if matches!(kind, b'x' | b'g' | b'L') {
+            expanded_bytes = expanded_bytes
+                .checked_add(header_size)
+                .context("expanded tar size overflow")?;
+            if expanded_bytes > max_archive_bytes {
+                bail!("tar archive exceeds the allowed expanded size");
+            }
+        }
         match kind {
             b'x' => {
                 let payload = read_metadata_body(&mut reader, header_size)?;

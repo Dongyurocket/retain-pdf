@@ -209,8 +209,9 @@ export function OcrProviderPanels() {
                 changed,
               ))}
             {provider.id === "paddle" ? <>
-            {structure ? <p className="credential-dialog-note">PP-StructureV3 使用固定识别参数；V4 识别与后处理选项适用于 PaddleOCR-VL 模型。</p> : <details className="setting-disclosure">
-              <summary>V4 识别与后处理参数</summary>
+            {structure ? <p className="credential-dialog-note">PP-StructureV3 使用固定识别参数；版面与后处理参数适用于 PaddleOCR-VL 模型。</p> : <details className="setting-disclosure">
+              <summary>{vl18 ? "PaddleOCR 版面（DocLayoutV4）与后处理参数" : "PaddleOCR 识别与后处理参数"}</summary>
+              <p className="credential-dialog-note">use_layout_deform 与 layout_split_formula 仅在 PaddleOCR-VL-1.8（DocLayoutV4）生效。</p>
               {advanced(PADDLE_ADVANCED_OPTIONS)}
               {vl18 && ["restructure_pages", "merge_tables", "relevel_titles"].some((key) => current[key] === true)
                 ? <p role="alert" className="setting-alert setting-alert-warning">警告：PaddleOCR-VL-1.8 在 ≥2 页时开启跨页后处理，可能触发约 100× 耗时的 CPU 后处理模型，并有跨页合表风险。</p> : null}

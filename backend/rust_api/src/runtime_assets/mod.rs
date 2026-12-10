@@ -1,8 +1,8 @@
-//! Opt-in, on-demand runtime assets (fonts and Typst).
+//! Opt-in runtime assets (fonts, Typst, and optional rendering engines).
 //!
-//! No network request is made unless `RETAIN_PDF_RUNTIME_ASSETS=download` is
-//! explicitly set. The default, bundled deployments, and unit-test builds are
-//! offline-safe.
+//! Core assets require `RETAIN_PDF_RUNTIME_ASSETS=download`. Optional assets
+//! require `RETAIN_PDF_OPTIONAL_ASSETS=on_demand` and an explicit API request.
+//! Unit-test entrypoints are always offline.
 
 mod download;
 mod manifest;
@@ -18,6 +18,7 @@ use manifest::AssetSpec;
 pub use store::AssetProgress;
 
 pub const DOWNLOAD_SWITCH_ENV: &str = "RETAIN_PDF_RUNTIME_ASSETS";
+pub const OPTIONAL_SWITCH_ENV: &str = "RETAIN_PDF_OPTIONAL_ASSETS";
 pub const RENDER_WAIT: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -25,6 +26,8 @@ pub struct RuntimeAssetView {
     pub id: String,
     pub title: String,
     pub version: String,
+    pub optional: bool,
+    pub downloadable: bool,
     /// `bundled`, `ready`, `missing`, `downloading`, or `failed`.
     pub state: String,
     pub bytes_done: u64,
@@ -52,6 +55,44 @@ fn switch_is_enabled(value: Option<&str>) -> bool {
     value.is_some_and(|value| value.trim() == "download")
 }
 
+#[derive(Clone, Copy)]
+struct DownloadPolicy {
+    core: bool,
+    optional: bool,
+}
+
+impl DownloadPolicy {
+    fn from_values(core: Option<&str>, optional: Option<&str>, offline: bool) -> Self {
+        Self {
+            core: !offline && switch_is_enabled(core),
+            optional: !offline && optional.is_some_and(|value| value.trim() == "on_demand"),
+        }
+    }
+
+    fn current() -> Self {
+        Self::from_values(
+            std::env::var(DOWNLOAD_SWITCH_ENV).ok().as_deref(),
+            std::env::var(OPTIONAL_SWITCH_ENV).ok().as_deref(),
+            cfg!(test),
+        )
+    }
+
+    fn allows(self, spec: &AssetSpec) -> bool {
+        if spec.package.optional {
+            self.optional
+        } else {
+            self.core
+        }
+    }
+}
+
+fn core_specs() -> Vec<AssetSpec> {
+    manifest::assets_for_this_machine()
+        .into_iter()
+        .filter(|spec| !spec.package.optional)
+        .collect()
+}
+
 pub fn runtime_assets_status(data_root: &Path, project_root: Option<&Path>) -> RuntimeAssetsView {
     RuntimeAssetsView {
         downloads_enabled: downloads_enabled(),
@@ -77,6 +118,8 @@ fn status_of(
                 id: spec.id.to_string(),
                 title: spec.title.clone(),
                 version: spec.version.clone(),
+                optional: spec.package.optional,
+                downloadable: DownloadPolicy::current().allows(spec),
                 state: String::new(),
                 bytes_done: 0,
                 bytes_total: spec.total_bytes(),
@@ -124,7 +167,7 @@ pub async fn ensure_runtime_assets(data_root: &Path, project_root: Option<&Path>
     ensure_specs(
         data_root,
         project_root,
-        &manifest::assets_for_this_machine(),
+        &core_specs(),
         &download::registry_order(),
     )
     .await
@@ -163,7 +206,18 @@ async fn ensure_specs_with_client(
     let Some(_lock) = store::try_lock(data_root)? else {
         return Ok(false);
     };
-    for spec in pending {
+    download_specs(data_root, project_root, specs, registries, client).await;
+    Ok(true)
+}
+
+async fn download_specs(
+    data_root: &Path,
+    project_root: Option<&Path>,
+    specs: &[AssetSpec],
+    registries: &[manifest::Registry],
+    client: &reqwest::Client,
+) {
+    for spec in specs {
         if store::bundled_elsewhere(spec, project_root)
             || store::installed_dir(data_root, spec).is_some()
         {
@@ -202,7 +256,6 @@ async fn ensure_specs_with_client(
             }
         }
     }
-    Ok(true)
 }
 
 /// Wait briefly for enabled downloads before rendering. If assets are still
@@ -218,7 +271,7 @@ pub async fn wait_for_runtime_assets(
     wait_for_specs(
         data_root,
         project_root,
-        &manifest::assets_for_this_machine(),
+        &core_specs(),
         &download::registry_order(),
         timeout,
     )
@@ -281,10 +334,123 @@ pub fn spawn_runtime_assets_prefetch(data_root: PathBuf, project_root: Option<Pa
     });
 }
 
-pub fn trigger_runtime_assets_download(data_root: PathBuf, project_root: Option<PathBuf>) {
-    if downloads_enabled() {
-        spawn_runtime_assets_prefetch(data_root, project_root);
+/// Validate the whole selection before starting any download. An empty legacy
+/// request selects every asset allowed by policy; an explicit [] selects none.
+fn select_download_specs(
+    specs: Vec<AssetSpec>,
+    asset_ids: Option<&[String]>,
+    policy: DownloadPolicy,
+) -> Result<Vec<AssetSpec>, DownloadRequestError> {
+    if let Some(ids) = asset_ids {
+        for id in ids {
+            if !specs.iter().any(|spec| spec.id == id) {
+                return Err(DownloadRequestError::UnknownAsset(id.clone()));
+            }
+        }
+        for id in ids {
+            let spec = specs
+                .iter()
+                .find(|spec| spec.id == id)
+                .expect("asset ids validated above");
+            if !policy.allows(spec) {
+                return Err(DownloadRequestError::Disabled(id.clone()));
+            }
+        }
     }
+    Ok(specs
+        .into_iter()
+        .filter(|spec| {
+            policy.allows(spec) && asset_ids.is_none_or(|ids| ids.iter().any(|id| id == spec.id))
+        })
+        .collect())
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum DownloadRequestError {
+    #[error("unknown runtime asset: {0}")]
+    UnknownAsset(String),
+    #[error("runtime asset download is disabled: {0}")]
+    Disabled(String),
+    #[error("{0:#}")]
+    Storage(#[from] anyhow::Error),
+}
+
+pub fn trigger_runtime_assets_download(
+    data_root: PathBuf,
+    project_root: Option<PathBuf>,
+    asset_ids: Option<&[String]>,
+) -> Result<(), DownloadRequestError> {
+    let specs = select_download_specs(
+        manifest::assets_for_this_machine(),
+        asset_ids,
+        DownloadPolicy::current(),
+    )?;
+    trigger_specs_download(data_root, project_root, specs)
+}
+
+fn trigger_specs_download(
+    data_root: PathBuf,
+    project_root: Option<PathBuf>,
+    specs: Vec<AssetSpec>,
+) -> Result<(), DownloadRequestError> {
+    let specs = specs
+        .into_iter()
+        .filter(|spec| {
+            !store::bundled_elsewhere(spec, project_root.as_deref())
+                && store::installed_dir(&data_root, spec).is_none()
+        })
+        .collect::<Vec<_>>();
+    if specs.is_empty() {
+        return Ok(());
+    }
+    let Some(lock) = store::try_lock(&data_root)? else {
+        return Ok(());
+    };
+    // Publish progress before returning, so repeated clicks immediately see
+    // the running job and do not spawn another cross-process downloader.
+    for spec in &specs {
+        download::report(
+            &data_root,
+            spec.id,
+            "downloading",
+            0,
+            spec.total_bytes(),
+            "",
+            "",
+        );
+    }
+    tokio::spawn(async move {
+        let _lock = lock;
+        match reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .build()
+        {
+            Ok(client) => {
+                download_specs(
+                    &data_root,
+                    project_root.as_deref(),
+                    &specs,
+                    &download::registry_order(),
+                    &client,
+                )
+                .await
+            }
+            Err(error) => {
+                for spec in &specs {
+                    download::report(
+                        &data_root,
+                        spec.id,
+                        "failed",
+                        0,
+                        spec.total_bytes(),
+                        "",
+                        &error.to_string(),
+                    );
+                }
+            }
+        }
+    });
+    Ok(())
 }
 
 #[cfg(test)]
