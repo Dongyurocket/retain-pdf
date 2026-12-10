@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import sys
 import time
 from pathlib import Path
@@ -38,12 +39,23 @@ from services.pipeline_shared.io import save_json
 from services.translation.artifacts import write_translation_debug_index
 from services.translation.artifacts import write_translation_diagnostics
 from services.translation.artifacts import blocking_untranslated_items
+from services.translation.artifacts import translation_run_diagnostics_scope
+from services.translation.artifacts.status import PARTIAL_EXPORT_MARKER
+from services.translation.artifacts.status import blocking_untranslated_preview
+from services.translation.artifacts.status import has_translation_artifact
+from services.translation.artifacts.status import mark_partial_export_items
 from services.translation.artifacts.item_summary import raw_excerpt_from_diagnostics
 from services.translation.llm.shared.provider_runtime import DEFAULT_BASE_URL
 from services.translation.llm.shared.provider_runtime import get_api_key
 from services.translation.llm.shared.provider_runtime import active_llm_config_scope
 from services.translation.llm.shared.provider_runtime import normalize_base_url
+from services.translation.llm.shared.provider_runtime import request_chat_content
 from services.translation.services.terms import parse_glossary_json
+from services.translation.workflow import default_page_translation_name
+from services.translation.workflow.pages import save_pages
+# Entrypoints may only import the workflow/llm/artifacts layers; the workflow
+# repair phase already re-exports the finalization helper for gate retries.
+from services.translation.workflow.phases.repair import recover_blocking_untranslated_items
 from runtime.pipeline.render_preprocess import run_post_translation_render_prewarm
 from runtime.pipeline.translation_stage import translate_book_pipeline
 
@@ -164,6 +176,200 @@ def _unresolved_items_payload(
     return payload
 
 
+PARTIAL_EXPORT_ARTIFACT_NAME = "translation_partial_export.json"
+
+
+def allow_partial_export_from_options(options: dict | None) -> bool:
+    """Partial export is opt-in only; missing or malformed values stay strict."""
+
+    raw = (options or {}).get("allow_partial_export")
+    if isinstance(raw, bool):
+        return raw
+    return str(raw or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _is_recovered_translation(item: dict) -> bool:
+    diagnostics = dict(item.get("translation_diagnostics") or {})
+    if diagnostics.get("dead_letter") is True:
+        return False
+    route_path = {str(route or "") for route in diagnostics.get("route_path") or []}
+    return "final_untranslated_recovery" in route_path and has_translation_artifact(item)
+
+
+def _translation_paths_for(translated_pages_map: dict[int, list[dict]], translations_dir: Path) -> dict[int, Path]:
+    return {
+        int(page_idx): Path(translations_dir) / default_page_translation_name(int(page_idx))
+        for page_idx in translated_pages_map
+    }
+
+
+def retry_blocking_untranslated_items_once(
+    translated_pages_map: dict[int, list[dict]],
+    *,
+    api_key: str,
+    model: str,
+    base_url: str,
+    workers: int,
+    translations_dir: Path | None = None,
+    target_language_name: str = "简体中文",
+    request_chat_content_fn=None,
+) -> dict[str, int]:
+    """Retry only the items the export gate is about to block on, once.
+
+    The strict gate stays authoritative: failed retries are dead-lettered on a
+    throw-away copy and never mutate the original item, so they remain blocking.
+    """
+
+    blocking = blocking_untranslated_items(translated_pages_map)
+    summary: dict[str, int] = {
+        "blocking_before": len(blocking),
+        "attempted_items": 0,
+        "recovered_items": 0,
+        "dead_letter_items": 0,
+        "blocking_after": len(blocking),
+        "skipped_by_budget": 0,
+        "persisted": 0,
+    }
+    if not blocking:
+        return summary
+    blocking_ids = {str(item.get("item_id", "") or "") for item in blocking}
+    working_pages: dict[int, list[dict]] = {}
+    for page_idx, items in (translated_pages_map or {}).items():
+        copies = [
+            copy.deepcopy(item)
+            for item in items or []
+            if isinstance(item, dict) and str(item.get("item_id", "") or "") in blocking_ids
+        ]
+        if copies:
+            working_pages[int(page_idx)] = copies
+    if not working_pages:
+        return summary
+    recovery = recover_blocking_untranslated_items(
+        working_pages,
+        api_key=api_key,
+        model=model,
+        base_url=base_url,
+        target_language_name=target_language_name,
+        max_items=len(blocking),
+        workers=max(1, min(32, int(workers or 1))),
+        request_chat_content_fn=request_chat_content_fn or request_chat_content,
+    )
+    recovered_by_key: dict[tuple[int, str], dict] = {}
+    for page_idx, items in working_pages.items():
+        for item in items:
+            if not _is_recovered_translation(item):
+                continue
+            item_id = str(item.get("item_id", "") or "")
+            try:
+                item_page = int(item.get("page_idx", page_idx) or page_idx)
+            except (TypeError, ValueError):
+                item_page = int(page_idx)
+            recovered_by_key[(item_page, item_id)] = item
+    persisted_pages: set[int] = set()
+    for page_idx, items in (translated_pages_map or {}).items():
+        for item in items or []:
+            if not isinstance(item, dict):
+                continue
+            try:
+                item_page = int(item.get("page_idx", page_idx) or page_idx)
+            except (TypeError, ValueError):
+                item_page = int(page_idx)
+            replacement = recovered_by_key.get((item_page, str(item.get("item_id", "") or "")))
+            if replacement is None:
+                continue
+            item.clear()
+            item.update(replacement)
+            persisted_pages.add(int(page_idx))
+    summary.update(recovery.as_dict())
+    summary["recovered_items"] = len(recovered_by_key)
+    summary["blocking_after"] = len(blocking_untranslated_items(translated_pages_map))
+    if persisted_pages and translations_dir is not None:
+        save_pages(
+            translated_pages_map,
+            _translation_paths_for(translated_pages_map, translations_dir),
+            page_indices=persisted_pages,
+        )
+        summary["persisted"] = len(persisted_pages)
+    return summary
+
+
+def _partial_export_artifact_payload(
+    *,
+    job_id: str,
+    annotated_items: list[dict[str, object]],
+    retry_summary: dict[str, int] | None,
+) -> dict:
+    return {
+        "job_id": job_id,
+        "policy": "strict_gate_partial_export_opt_in",
+        "marker": PARTIAL_EXPORT_MARKER,
+        "unresolved_translation_count": len(annotated_items),
+        "items": [
+            {
+                "item_id": str(item.get("item_id", "") or ""),
+                "page": int(item.get("page", 0) or 0),
+                "reason": str(item.get("reason", "") or "untranslated"),
+                "final_status": str(item.get("final_status", "") or ""),
+            }
+            for item in annotated_items
+        ],
+        "retry": dict(retry_summary or {}),
+    }
+
+
+def run_export_gate(
+    result: dict,
+    *,
+    job_id: str,
+    translations_dir: Path,
+    artifacts_dir: Path,
+    allow_partial_export: bool = False,
+    retry_summary: dict[str, int] | None = None,
+) -> dict:
+    """Enforce the strict export gate unless partial export was explicitly enabled."""
+
+    pages = result.get("translated_pages_map", {}) or {}
+    blocking = blocking_untranslated_items(pages)
+    if not blocking:
+        return {
+            "partial_export": False,
+            "partial_export_path": "",
+            "blocking_items": [],
+            "annotated_items": [],
+        }
+    if not allow_partial_export:
+        print(
+            "translation export gate blocked: "
+            f"unresolved_translation_count={len(blocking)} "
+            f"preview={blocking_untranslated_preview(blocking)} "
+            "next=retry the failed items again or inspect translation_diagnostics.json; "
+            "partial export requires allow_partial_export=true",
+            flush=True,
+        )
+        raise TranslationUnresolvedItemsError(_unresolved_items_payload(blocking, pages))
+    artifact_path = Path(artifacts_dir) / PARTIAL_EXPORT_ARTIFACT_NAME
+    annotated_items = mark_partial_export_items(pages, blocking)
+    save_json(
+        artifact_path,
+        _partial_export_artifact_payload(
+            job_id=job_id,
+            annotated_items=annotated_items,
+            retry_summary=retry_summary,
+        ),
+    )
+    save_pages(
+        pages,
+        _translation_paths_for(pages, translations_dir),
+        page_indices={int(item.get("page_idx", 0) or 0) for item in annotated_items},
+    )
+    return {
+        "partial_export": True,
+        "partial_export_path": str(artifact_path),
+        "blocking_items": blocking,
+        "annotated_items": annotated_items,
+    }
+
+
 def main() -> None:
     args = parse_args()
     spec = TranslateStageSpec.load(Path(args.spec))
@@ -185,6 +391,7 @@ def main() -> None:
     normalization_report_path = source_json_path.with_name(DOCUMENT_SCHEMA_REPORT_FILE_NAME)
     translations_dir = job_dirs.translated_dir
     summary_path = job_dirs.artifacts_dir / PIPELINE_SUMMARY_FILE_NAME
+    allow_partial_export = allow_partial_export_from_options(spec.params.options)
 
     with pipeline_event_writer_scope(event_writer):
         emit_stage_transition(
@@ -264,6 +471,38 @@ def main() -> None:
                 f"blocks_repaired={geometry_migration.get('blocks_repaired', 0)}",
                 flush=True,
             )
+        translation_context = result.get("translation_context")
+        target_language_name = str(
+            getattr(translation_context, "target_language_name", "") or "简体中文"
+        )
+        with active_llm_config_scope(
+            url=getattr(args, "url", ""),
+            temperature=getattr(args, "temperature", None),
+            top_p=getattr(args, "top_p", None),
+            timeout=getattr(args, "timeout_seconds", None),
+            max_attempts=getattr(args, "max_retries", None),
+            reasoning_effort=getattr(args, "reasoning_effort", ""),
+            extra_body=translation_options_extra_body(getattr(args, "options", None)),
+        ):
+            with translation_run_diagnostics_scope(result.get("translation_run_diagnostics")):
+                export_retry_summary = retry_blocking_untranslated_items_once(
+                    result.get("translated_pages_map", {}),
+                    api_key=api_key,
+                    model=args.model,
+                    base_url=args.base_url,
+                    workers=args.workers,
+                    translations_dir=translations_dir,
+                    target_language_name=target_language_name,
+                )
+        if export_retry_summary.get("blocking_before", 0):
+            print(
+                "translation export retry: "
+                f"before={export_retry_summary['blocking_before']} "
+                f"attempted={export_retry_summary['attempted_items']} "
+                f"recovered={export_retry_summary['recovered_items']} "
+                f"remaining={export_retry_summary['blocking_after']}",
+                flush=True,
+            )
         elapsed = time.perf_counter() - started
         diagnostics_path = job_dirs.artifacts_dir / "translation_diagnostics.json"
         diagnostics_summary = write_translation_diagnostics(
@@ -299,18 +538,28 @@ def main() -> None:
             message="translation review 已发布",
         )
 
-        blocking_untranslated = blocking_untranslated_items(result.get("translated_pages_map", {}))
-        if blocking_untranslated:
-            print(
-                "translation export gate blocked: "
-                f"unresolved_translation_count={len(blocking_untranslated)}",
-                flush=True,
+        export_gate = run_export_gate(
+            result,
+            job_id=spec.job.job_id,
+            translations_dir=translations_dir,
+            artifacts_dir=job_dirs.artifacts_dir,
+            allow_partial_export=allow_partial_export,
+            retry_summary=export_retry_summary,
+        )
+        partial_export = bool(export_gate.get("partial_export"))
+        partial_export_path = str(export_gate.get("partial_export_path", "") or "")
+        if partial_export:
+            emit_artifact_published(
+                artifact_key="translation_partial_export_json",
+                path=Path(partial_export_path),
+                stage="saving",
+                message="部分导出未翻译片段清单已发布",
             )
-            raise TranslationUnresolvedItemsError(
-                _unresolved_items_payload(
-                    blocking_untranslated,
-                    result.get("translated_pages_map", {}),
-                )
+            print(
+                "translation partial export: "
+                f"unresolved_translation_count={len(export_gate.get('blocking_items') or [])} "
+                f"artifact={partial_export_path}",
+                flush=True,
             )
         if review_summary.get("has_errors"):
             print(
@@ -358,6 +607,13 @@ def main() -> None:
                 "translation_review_path": str(review_path),
                 "translation_review_issue_count": review_summary.get("issue_count", 0),
                 "translation_review_has_errors": review_summary.get("has_errors", False),
+                "translation_allow_partial_export": allow_partial_export,
+                "translation_export_retry": export_retry_summary,
+                "translation_partial_export": partial_export,
+                "translation_partial_export_path": partial_export_path,
+                "translation_partial_export_unresolved_count": len(
+                    export_gate.get("blocking_items") or []
+                ),
                 "document_geometry_migration_path": (
                     str(geometry_migration_path) if geometry_migration_written else ""
                 ),

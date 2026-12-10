@@ -15,6 +15,13 @@ pub struct OcrInput {
     pub model_version: String,
     #[serde(default)]
     pub paddle_token: String,
+    /// Server-resolved credential reference persisted instead of the token.
+    ///
+    /// `job_writes` replaces the plaintext OCR token with this reference before
+    /// writing `request_json`; `rows` resolves it back from the process
+    /// environment when a job is retried/continued after a restart.
+    #[serde(default)]
+    pub credential_ref: String,
     #[serde(default)]
     pub paddle_api_url: String,
     #[serde(default = "default_paddle_model")]
@@ -52,6 +59,7 @@ impl Default for OcrInput {
             mineru_token: String::new(),
             model_version: default_model_version(),
             paddle_token: String::new(),
+            credential_ref: String::new(),
             paddle_api_url: String::new(),
             paddle_model: default_paddle_model(),
             is_ocr: false,

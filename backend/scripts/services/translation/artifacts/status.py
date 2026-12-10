@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from services.translation.core.payload.parts.diagnostics import record_translation_diagnostics
+
 from .models import FinalStatus
 
 
@@ -21,6 +23,9 @@ KEEP_ORIGIN_POLICY_LABELS = {
     "no_trans",
     "skip_model_keep_origin",
 }
+# Only applied when the caller explicitly opted into partial export. The strict
+# gate never renders this marker and keeps treating the same items as blocking.
+PARTIAL_EXPORT_MARKER = "〔未翻译〕"
 
 
 def translation_artifact_text(item: dict) -> str:
@@ -111,6 +116,116 @@ def blocking_untranslated_items(translated_pages_map: dict[int, list[dict]]) -> 
     return blocked
 
 
+def blocking_untranslated_preview(
+    blocked_items: list[dict[str, object]],
+    *,
+    limit: int = 8,
+) -> str:
+    """Render `page:item:reason` locators for gate logs and failure payloads."""
+
+    parts: list[str] = []
+    for entry in blocked_items[: max(0, int(limit))]:
+        try:
+            page_label = f"p{int(entry.get('page_idx', 0) or 0) + 1}"
+        except (TypeError, ValueError):
+            page_label = "p?"
+        parts.append(f"{page_label}:{entry.get('item_id', '')}:{entry.get('reason', '')}")
+    preview = ", ".join(parts)
+    remaining = len(blocked_items) - len(parts)
+    if remaining > 0:
+        preview = f"{preview} (+{remaining} more)" if preview else f"(+{remaining} more)"
+    return preview
+
+
+def _partial_export_source_text(item: dict) -> str:
+    return str(
+        item.get("translation_unit_protected_source_text")
+        or item.get("protected_source_text")
+        or item.get("source_text")
+        or item.get("translation_unit_source_text")
+        or ""
+    ).strip()
+
+
+def _partial_export_text(item: dict) -> str:
+    base = _partial_export_source_text(item)
+    if not base:
+        return PARTIAL_EXPORT_MARKER
+    if PARTIAL_EXPORT_MARKER in base:
+        return base
+    return f"{base} {PARTIAL_EXPORT_MARKER}"
+
+
+def mark_partial_export_items(
+    translated_pages_map: dict[int, list[dict]],
+    blocked_items: list[dict[str, object]] | None = None,
+) -> list[dict[str, object]]:
+    """Keep untranslated source text renderable and append a visible marker.
+
+    This is only called after the caller explicitly enabled partial export. The
+    item keeps its real ``final_status`` so diagnostics remain truthful; the
+    render-facing text fields carry the original protected source plus
+    :data:`PARTIAL_EXPORT_MARKER`.
+    """
+
+    blocked = (
+        list(blocked_items)
+        if blocked_items is not None
+        else blocking_untranslated_items(translated_pages_map)
+    )
+    if not blocked:
+        return []
+    item_by_key: dict[tuple[int, str], dict] = {}
+    for page_idx, items in (translated_pages_map or {}).items():
+        for item in items or []:
+            if not isinstance(item, dict):
+                continue
+            try:
+                item_page = int(item.get("page_idx", page_idx) or page_idx)
+            except (TypeError, ValueError):
+                item_page = int(page_idx)
+            item_id = str(item.get("item_id", "") or "")
+            item_by_key[(item_page, item_id)] = item
+    annotated: list[dict[str, object]] = []
+    for entry in blocked:
+        try:
+            page_idx = int(entry.get("page_idx", 0) or 0)
+        except (TypeError, ValueError):
+            page_idx = 0
+        item_id = str(entry.get("item_id", "") or "")
+        item = item_by_key.get((page_idx, item_id))
+        if item is None:
+            continue
+        if item.get("partial_export_marker") is not True:
+            text = _partial_export_text(item)
+            for field in (
+                "translated_text",
+                "protected_translated_text",
+                "translation_unit_translated_text",
+                "translation_unit_protected_translated_text",
+            ):
+                item[field] = text
+            record_translation_diagnostics(
+                item,
+                "partial_export",
+                {
+                    "partial_export_kept_origin": True,
+                    "partial_export_marker": PARTIAL_EXPORT_MARKER,
+                },
+            )
+            item["partial_export_marker"] = True
+        annotated.append(
+            {
+                "item_id": item_id,
+                "page_idx": page_idx,
+                "page": page_idx + 1,
+                "final_status": item_final_status(item),
+                "reason": str(entry.get("reason", "") or "untranslated"),
+            }
+        )
+    return annotated
+
+
 def blocking_review_error_items(review: dict | None) -> list[dict[str, object]]:
     if not isinstance(review, dict):
         return []
@@ -192,12 +307,11 @@ def enforce_no_blocking_untranslated(translated_pages_map: dict[int, list[dict]]
     blocked = blocking_untranslated_items(translated_pages_map)
     if not blocked:
         return
-    preview = ", ".join(
-        f"p{int(item['page_idx']) + 1}:{item['item_id']}:{item['reason']}"
-        for item in blocked[:8]
-    )
+    preview = blocking_untranslated_preview(blocked)
     raise RuntimeError(
-        f"translation export gate blocked: unresolved_translation_count={len(blocked)} preview={preview}"
+        "translation export gate blocked: "
+        f"unresolved_translation_count={len(blocked)} preview={preview} "
+        "next=retry the failed items once; partial export stays disabled unless allow_partial_export=true"
     )
 
 
@@ -205,8 +319,10 @@ __all__ = [
     "ALLOWED_UNTRANSLATED_REASONS",
     "ALLOWED_UNTRANSLATED_ROUTE_NAMES",
     "KEEP_ORIGIN_POLICY_LABELS",
+    "PARTIAL_EXPORT_MARKER",
     "blocking_review_error_items",
     "blocking_untranslated_items",
+    "blocking_untranslated_preview",
     "enforce_no_blocking_review_errors",
     "enforce_no_blocking_untranslated",
     "has_translation_artifact",
@@ -214,5 +330,6 @@ __all__ = [
     "is_allowed_untranslated",
     "is_blocking_untranslated",
     "item_final_status",
+    "mark_partial_export_items",
     "translation_artifact_text",
 ]

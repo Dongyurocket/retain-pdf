@@ -6,6 +6,11 @@ use super::common::WorkflowKind;
 use super::input::{
     GlossaryEntryInput, RenderInput, ResolvedJobSpec, ResolvedSourceSpec, RuntimeInput,
 };
+use super::redaction::{redact_json_value, sensitive_values};
+
+/// Credentials are delivered to workers via env/`credential_ref`; public
+/// payloads must never expose option-sourced provider secrets.
+const OCR_OPTION_SECRET_KEYS: &[&str] = &["credential", "token", "api_key"];
 
 #[derive(Debug, Serialize, Clone)]
 pub struct PublicResolvedJobSpec {
@@ -26,6 +31,7 @@ pub struct PublicOcrInput {
     pub model_version: String,
     pub paddle_token: String,
     pub paddle_token_configured: bool,
+    pub credential_ref: String,
     pub paddle_api_url: String,
     pub paddle_model: String,
     pub is_ocr: bool,
@@ -77,6 +83,13 @@ pub struct PublicTranslationInput {
 }
 
 pub fn public_request_payload(spec: &ResolvedJobSpec) -> PublicResolvedJobSpec {
+    let secrets = sensitive_values(spec);
+    let credential_ref = spec.ocr.credential_ref.trim().to_string();
+    let provider_kind = crate::ocr_provider::parse_provider_kind(&spec.ocr.provider);
+    let paddle_configured = !spec.ocr.paddle_token.trim().is_empty()
+        || (provider_kind == super::ocr::OcrProviderKind::Paddle && !credential_ref.is_empty());
+    let mineru_configured = !spec.ocr.mineru_token.trim().is_empty()
+        || (provider_kind == super::ocr::OcrProviderKind::Mineru && !credential_ref.is_empty());
     PublicResolvedJobSpec {
         workflow: spec.workflow.clone(),
         job_id: spec.job_id.clone(),
@@ -84,10 +97,11 @@ pub fn public_request_payload(spec: &ResolvedJobSpec) -> PublicResolvedJobSpec {
         ocr: PublicOcrInput {
             provider: spec.ocr.provider.clone(),
             mineru_token: String::new(),
-            mineru_token_configured: !spec.ocr.mineru_token.trim().is_empty(),
+            mineru_token_configured: mineru_configured,
             model_version: spec.ocr.model_version.clone(),
             paddle_token: String::new(),
-            paddle_token_configured: !spec.ocr.paddle_token.trim().is_empty(),
+            paddle_token_configured: paddle_configured,
+            credential_ref,
             paddle_api_url: spec.ocr.paddle_api_url.clone(),
             paddle_model: spec.ocr.paddle_model.clone(),
             is_ocr: spec.ocr.is_ocr,
@@ -101,7 +115,7 @@ pub fn public_request_payload(spec: &ResolvedJobSpec) -> PublicResolvedJobSpec {
             extra_formats: spec.ocr.extra_formats.clone(),
             poll_interval: spec.ocr.poll_interval,
             poll_timeout: spec.ocr.poll_timeout,
-            options: spec.ocr.options.clone(),
+            options: public_ocr_options(&spec.ocr.options, &secrets),
         },
         translation: PublicTranslationInput {
             mode: spec.translation.mode.clone(),
@@ -129,7 +143,7 @@ pub fn public_request_payload(spec: &ResolvedJobSpec) -> PublicResolvedJobSpec {
             timeout_seconds: spec.translation.timeout_seconds,
             max_retries: spec.translation.max_retries,
             reasoning_effort: spec.translation.reasoning_effort.clone(),
-            options: spec.translation.options.clone(),
+            options: public_options(&spec.translation.options, &secrets),
             start_page: spec.translation.start_page,
             end_page: spec.translation.end_page,
             batch_size: spec.translation.batch_size,
@@ -138,4 +152,25 @@ pub fn public_request_payload(spec: &ResolvedJobSpec) -> PublicResolvedJobSpec {
         render: spec.render.clone(),
         runtime: spec.runtime.clone(),
     }
+}
+
+fn public_ocr_options(
+    options: &BTreeMap<String, Value>,
+    secrets: &[String],
+) -> BTreeMap<String, Value> {
+    options
+        .iter()
+        .filter(|(key, _)| !OCR_OPTION_SECRET_KEYS.contains(&key.as_str()))
+        .map(|(key, value)| (key.clone(), redact_json_value(value, secrets)))
+        .collect()
+}
+
+fn public_options(
+    options: &BTreeMap<String, Value>,
+    secrets: &[String],
+) -> BTreeMap<String, Value> {
+    options
+        .iter()
+        .map(|(key, value)| (key.clone(), redact_json_value(value, secrets)))
+        .collect()
 }

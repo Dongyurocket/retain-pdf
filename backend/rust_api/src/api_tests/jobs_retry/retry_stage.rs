@@ -77,11 +77,123 @@ async fn retry_stage_route_creates_translation_recovery_job_with_overrides() {
     );
     assert_eq!(retry_job.request_payload.translation.workers, 50);
     assert_eq!(retry_job.request_payload.render.compile_workers, 8);
-    assert_eq!(retry_job.request_payload.render.toc_mode.as_deref(), Some("replace"));
+    assert_eq!(
+        retry_job.request_payload.render.toc_mode.as_deref(),
+        Some("replace")
+    );
     assert_eq!(retry_job.request_payload.render.symbol_replace, Some(false));
     assert_eq!(retry_job.request_payload.render.rpr_font_weight, Some(400));
     assert_eq!(retry_job.request_payload.render.body_font_size_factor, 0.9);
     assert_eq!(retry_job.request_payload.render.body_leading_factor, 1.2);
+}
+
+#[tokio::test]
+async fn retry_stage_route_rehydrates_redacted_paddle_token_from_credential_ref() {
+    const ENV_NAME: &str = "RETAIN_PADDLE_API_TOKEN";
+    let token = format!("paddle-db-retry-{}", fastrand::u64(..));
+    let _env = EnvVarGuard::set(ENV_NAME, &token);
+    let state = test_state("retry-stage-ocr-credential");
+    let mut source_job = source_job_with_artifacts(
+        "job-retry-stage-ocr-credential-source",
+        JobArtifacts {
+            source_pdf: Some("jobs/source/source/input.pdf".to_string()),
+            normalized_document_json: Some("jobs/source/ocr/document.v1.json".to_string()),
+            ..JobArtifacts::default()
+        },
+    );
+    source_job.request_payload.ocr.provider = "paddle".to_string();
+    source_job.request_payload.ocr.paddle_token = token.clone();
+    source_job.status = JobStatusKind::Succeeded;
+    seed_ocr_checkpoint_files(&state, &source_job);
+    state.db.save_job(&source_job).expect("save source job");
+
+    let stored = stored_request_json(&state, "job-retry-stage-ocr-credential-source");
+    assert_eq!(stored["ocr"]["paddle_token"], "");
+    assert_eq!(stored["ocr"]["credential_ref"], format!("env:{ENV_NAME}"));
+    assert_eq!(stored["translation"]["api_key"], "");
+    assert!(!stored.to_string().contains(&token));
+    assert!(!stored.to_string().contains("sk-rerun-test"));
+
+    let loaded = state
+        .db
+        .get_job("job-retry-stage-ocr-credential-source")
+        .expect("load source job");
+    assert_eq!(loaded.request_payload.ocr.paddle_token, token);
+    assert_eq!(loaded.request_payload.translation.api_key, "sk-rerun-test");
+
+    let response = build_app(state.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/jobs/job-retry-stage-ocr-credential-source/retry-stage")
+                .header("X-API-Key", "test-key")
+                .header("Content-Type", "application/json")
+                .body(Body::from(json!({ "stage": "translation" }).to_string()))
+                .expect("retry stage request"),
+        )
+        .await
+        .expect("retry stage response");
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let payload = read_json(response).await;
+    let retry_job_id = payload["data"]["job_id"]
+        .as_str()
+        .expect("retry job id")
+        .to_string();
+    let retry_job = state.db.get_job(&retry_job_id).expect("retry job");
+    assert_eq!(retry_job.request_payload.ocr.provider, "paddle");
+    assert_eq!(retry_job.request_payload.ocr.paddle_token, token);
+    assert_eq!(
+        retry_job.request_payload.translation.api_key,
+        "sk-rerun-test"
+    );
+    assert_eq!(
+        retry_job.request_payload.ocr.credential_ref,
+        format!("env:{ENV_NAME}")
+    );
+
+    // The derived job is redacted again on write; retries must never persist
+    // the resolved plaintext credentials.
+    let retry_stored = stored_request_json(&state, &retry_job_id);
+    assert_eq!(retry_stored["ocr"]["paddle_token"], "");
+    assert_eq!(retry_stored["translation"]["api_key"], "");
+    assert!(!retry_stored.to_string().contains(&token));
+    assert!(!retry_stored.to_string().contains("sk-rerun-test"));
+}
+
+fn stored_request_json(state: &crate::AppState, job_id: &str) -> serde_json::Value {
+    let connection =
+        rusqlite::Connection::open(&state.config.jobs_db_path).expect("open jobs database");
+    let raw: String = connection
+        .query_row(
+            "SELECT request_json FROM jobs WHERE job_id = ?1",
+            [job_id],
+            |row| row.get(0),
+        )
+        .expect("stored request_json");
+    serde_json::from_str(&raw).expect("valid request_json")
+}
+
+struct EnvVarGuard {
+    name: &'static str,
+    previous: Option<String>,
+}
+
+impl EnvVarGuard {
+    fn set(name: &'static str, value: &str) -> Self {
+        let previous = std::env::var(name).ok();
+        std::env::set_var(name, value);
+        Self { name, previous }
+    }
+}
+
+impl Drop for EnvVarGuard {
+    fn drop(&mut self) {
+        match &self.previous {
+            Some(value) => std::env::set_var(self.name, value),
+            None => std::env::remove_var(self.name),
+        }
+    }
 }
 
 #[tokio::test]
@@ -243,7 +355,10 @@ async fn retry_stage_route_applies_overrides_for_in_place_render() {
         .expect("retry job");
     assert_eq!(retry_job.request_payload.render.render_mode, "typst");
     assert_eq!(retry_job.request_payload.render.compile_workers, 8);
-    assert_eq!(retry_job.request_payload.render.toc_mode.as_deref(), Some("replace"));
+    assert_eq!(
+        retry_job.request_payload.render.toc_mode.as_deref(),
+        Some("replace")
+    );
     assert_eq!(retry_job.request_payload.render.symbol_replace, Some(false));
     assert_eq!(retry_job.request_payload.render.rpr_font_weight, Some(400));
     assert_eq!(retry_job.request_payload.render.body_font_size_factor, 0.9);
@@ -264,15 +379,22 @@ async fn in_place_render_rejects_unsafe_overrides_and_restores_previous_pdf() {
         json!({"runtime": {"timeout_seconds": 0}}),
         json!({"render": {"toc_mode": "invalid"}}),
         json!({"render": {"rpr_font_weight": 350}}),
-    ].into_iter().enumerate() {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let state = test_state(&format!("phase0-inplace-invalid-{index}"));
         let output = "jobs/source/rendered/old.pdf";
-        let source_job = source_job_with_artifacts("phase0-render", JobArtifacts {
-            source_pdf: Some("jobs/source/source/input.pdf".into()),
-            normalized_document_json: Some("jobs/source/ocr/document.v1.json".into()),
-            translations_dir: Some("jobs/source/translated".into()),
-            output_pdf: Some(output.into()), ..Default::default()
-        });
+        let source_job = source_job_with_artifacts(
+            "phase0-render",
+            JobArtifacts {
+                source_pdf: Some("jobs/source/source/input.pdf".into()),
+                normalized_document_json: Some("jobs/source/ocr/document.v1.json".into()),
+                translations_dir: Some("jobs/source/translated".into()),
+                output_pdf: Some(output.into()),
+                ..Default::default()
+            },
+        );
         let mut source_job = source_job;
         source_job.status = JobStatusKind::Succeeded;
         seed_ocr_checkpoint_files(&state, &source_job);
@@ -280,13 +402,30 @@ async fn in_place_render_rejects_unsafe_overrides_and_restores_previous_pdf() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, b"original pdf").unwrap();
         state.db.save_job(&source_job).unwrap();
-        let response = build_app(state.clone()).oneshot(Request::builder()
-            .method("POST").uri("/api/v1/jobs/phase0-render/retry-stage")
-            .header("X-API-Key", "test-key").header("Content-Type", "application/json")
-            .body(Body::from(json!({"stage": "render", "create_new_job": false, "overrides": overrides}).to_string())).unwrap()
-        ).await.unwrap();
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "overrides={overrides}");
+        let response = build_app(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/jobs/phase0-render/retry-stage")
+                    .header("X-API-Key", "test-key")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(
+                        json!({"stage": "render", "create_new_job": false, "overrides": overrides})
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::BAD_REQUEST,
+            "overrides={overrides}"
+        );
         assert_eq!(std::fs::read(path).unwrap(), b"original pdf");
-        assert_eq!(state.db.get_job("phase0-render").unwrap().status, JobStatusKind::Succeeded);
+        assert_eq!(
+            state.db.get_job("phase0-render").unwrap().status,
+            JobStatusKind::Succeeded
+        );
     }
 }

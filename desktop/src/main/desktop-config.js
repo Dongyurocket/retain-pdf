@@ -6,8 +6,67 @@ const DEFAULT_OCR_PROVIDER = "paddle";
 const DEFAULT_MODEL = "deepseek-flash";
 const DEFAULT_BASE_URL = "https://api.deepseek.com/v1";
 
+const ENCRYPTED_CREDENTIAL_PREFIX = "safe:v1:";
+const CREDENTIAL_FIELDS = [
+  {
+    key: "paddleToken",
+    label: "Paddle Token",
+    envName: "RETAIN_PADDLE_API_TOKEN",
+  },
+  {
+    key: "mineruToken",
+    label: "MinerU Token",
+    envName: "RETAIN_MINERU_API_TOKEN",
+  },
+  {
+    key: "modelApiKey",
+    label: "模型 API Key",
+    envName: "RETAIN_TRANSLATION_API_KEY",
+  },
+  {
+    key: "aiAskConfig.apiKey",
+    label: "AI 问答 API Key",
+    envName: "",
+  },
+];
+// The Rust API re-resolves redacted `request_json` credentials from these
+// environment variables, so the desktop config remains the single source of
+// truth for retries after a restart.
+
+function resolveSafeStorage(options = {}) {
+  if (Object.prototype.hasOwnProperty.call(options, "safeStorage")) {
+    return { storage: options.safeStorage || null, electronRuntime: true };
+  }
+  try {
+    const electron = require("electron");
+    if (electron && typeof electron === "object") {
+      return { storage: electron.safeStorage || null, electronRuntime: true };
+    }
+  } catch {
+    // Running under plain Node (unit tests): safeStorage is unavailable.
+  }
+  return { storage: null, electronRuntime: false };
+}
+
+function credentialValue(config, field) {
+  if (field.key === "aiAskConfig.apiKey") {
+    return typeof config.aiAskConfig?.apiKey === "string" ? config.aiAskConfig.apiKey : "";
+  }
+  return typeof config[field.key] === "string" ? config[field.key] : "";
+}
+
+function setCredentialValue(config, field, value) {
+  if (field.key === "aiAskConfig.apiKey") {
+    config.aiAskConfig = { ...(config.aiAskConfig || {}), apiKey: value };
+    return;
+  }
+  config[field.key] = value;
+}
+
 function createDesktopConfigStore(app, options = {}) {
   const desktopApiKey = options.desktopApiKey || "";
+  const { storage: safeStorage, electronRuntime } = resolveSafeStorage(options);
+  let credentialStorageWarning = "";
 
   // 端口已动态化：实际端口由 main 进程在启动时解析，经此回调注入前端 apiBase。
   // 回调未就绪（尚未解析完成）时回退到默认口，与前端 runtime.ts 的兑底值保持一致。
@@ -45,14 +104,137 @@ function createDesktopConfigStore(app, options = {}) {
     return path.join(app.getPath("userData"), "desktop-config.json");
   }
 
+  function encryptionAvailable() {
+    if (
+      !safeStorage ||
+      typeof safeStorage.encryptString !== "function" ||
+      typeof safeStorage.decryptString !== "function"
+    ) {
+      return false;
+    }
+    try {
+      if (typeof safeStorage.isEncryptionAvailable === "function") {
+        return safeStorage.isEncryptionAvailable() === true;
+      }
+    } catch {
+      return false;
+    }
+    return true;
+  }
+
+  function decryptCredential(value, field) {
+    if (!value) return "";
+    if (!value.startsWith(ENCRYPTED_CREDENTIAL_PREFIX)) return value;
+    if (!encryptionAvailable()) {
+      credentialStorageWarning =
+        "系统安全存储不可用，无法解密已保存的凭证；请重新输入 Token。";
+      return "";
+    }
+    try {
+      const encoded = Buffer.from(value.slice(ENCRYPTED_CREDENTIAL_PREFIX.length), "base64");
+      const plain = safeStorage.decryptString(encoded);
+      return typeof plain === "string" ? plain : "";
+    } catch (error) {
+      credentialStorageWarning =
+        `已保存的 ${field.label} 无法解密；请重新输入 Token。`;
+      console.error(`[desktop] failed to decrypt stored ${field.key}: ${error?.message || error}`);
+      return "";
+    }
+  }
+
+  function decryptCredentials(config) {
+    const decoded = { ...config };
+    let needsMigration = false;
+    let undecryptable = false;
+    for (const field of CREDENTIAL_FIELDS) {
+      const stored = credentialValue(config, field);
+      if (stored && !stored.startsWith(ENCRYPTED_CREDENTIAL_PREFIX)) {
+        needsMigration = true;
+      }
+      const plain = decryptCredential(stored, field);
+      setCredentialValue(decoded, field, plain);
+      if (stored && !plain) {
+        undecryptable = true;
+      }
+    }
+    return { config: decoded, needsMigration, undecryptable };
+  }
+
+  function encryptCredential(value, field) {
+    if (!value) return "";
+    if (value.startsWith(ENCRYPTED_CREDENTIAL_PREFIX)) return value;
+    if (!encryptionAvailable()) {
+      if (electronRuntime) {
+        throw new Error(
+          `系统安全存储（safeStorage）不可用，无法安全保存 ${field.label}；`
+          + "请重新输入 Token 或配置操作系统钥匙串后重试。",
+        );
+      }
+      // Plain Node (tests/tools) has no Electron safeStorage. Keep the value
+      // usable in-process but surface the degraded storage explicitly.
+      credentialStorageWarning =
+        `当前运行环境没有 Electron 安全存储，${field.label} 仍以明文保存；请重新输入 Token。`;
+      return value;
+    }
+    const encrypted = safeStorage.encryptString(value);
+    return `${ENCRYPTED_CREDENTIAL_PREFIX}${Buffer.from(encrypted).toString("base64")}`;
+  }
+
+  function encryptCredentials(config) {
+    const encoded = { ...config };
+    for (const field of CREDENTIAL_FIELDS) {
+      setCredentialValue(encoded, field, encryptCredential(credentialValue(encoded, field), field));
+    }
+    return encoded;
+  }
+
+  function publishCredentialEnv(config) {
+    for (const field of CREDENTIAL_FIELDS) {
+      if (!field.envName) continue;
+      const value = credentialValue(config, field).trim();
+      if (value) {
+        process.env[field.envName] = value;
+      }
+    }
+  }
+
+  function writeConfigFile(config) {
+    const configPath = resolveDesktopConfigPath();
+    fs.mkdirSync(path.dirname(configPath), { recursive: true });
+    fs.writeFileSync(
+      configPath,
+      `${JSON.stringify(encryptCredentials(config), null, 2)}\n`,
+      "utf8",
+    );
+  }
+
   function loadDesktopConfig() {
+    credentialStorageWarning = "";
     const configPath = resolveDesktopConfigPath();
     if (!fs.existsSync(configPath)) {
       return createDefaultDesktopConfig();
     }
     try {
       const raw = fs.readFileSync(configPath, "utf8");
-      return normalizeDesktopConfig(JSON.parse(raw));
+      const parsed = normalizeDesktopConfig(JSON.parse(raw));
+      const { config, needsMigration, undecryptable } = decryptCredentials(parsed);
+      publishCredentialEnv(config);
+      if (needsMigration && !undecryptable) {
+        if (!encryptionAvailable()) {
+          credentialStorageWarning =
+            "系统安全存储不可用，配置中的 Token 仍以明文保存在本机；请重新输入 Token 或配置操作系统钥匙串。";
+          console.error("[desktop] safeStorage unavailable; refusing to rewrite plaintext credentials");
+        } else {
+          try {
+            writeConfigFile(config);
+          } catch (error) {
+            credentialStorageWarning =
+              `凭证迁移失败：${error?.message || error}；请重新输入 Token。`;
+            console.error(`[desktop] credential migration failed: ${error?.message || error}`);
+          }
+        }
+      }
+      return config;
     } catch (error) {
       console.error(`[desktop] failed to load desktop config: ${error?.message || error}`);
       return createDefaultDesktopConfig();
@@ -60,10 +242,12 @@ function createDesktopConfigStore(app, options = {}) {
   }
 
   function saveDesktopConfig(payload = {}) {
+    credentialStorageWarning = "";
     const nextConfig = mergeDesktopConfig(loadDesktopConfig(), payload);
-    const configPath = resolveDesktopConfigPath();
-    fs.mkdirSync(path.dirname(configPath), { recursive: true });
-    fs.writeFileSync(configPath, `${JSON.stringify(nextConfig, null, 2)}\n`, "utf8");
+    // Throws when a plaintext credential would have to be written without
+    // safeStorage; callers surface the message instead of silently degrading.
+    writeConfigFile(nextConfig);
+    publishCredentialEnv(nextConfig);
     return nextConfig;
   }
 
@@ -89,6 +273,8 @@ function createDesktopConfigStore(app, options = {}) {
       browserConfig: buildBrowserConfig(config),
       developerConfig: config.developerConfig || {},
       runtimeConfig: buildDesktopRuntimeConfig(config),
+      credentialStorageWarning,
+      credentialStorageEncrypted: encryptionAvailable(),
     };
   }
 

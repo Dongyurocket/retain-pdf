@@ -1,11 +1,128 @@
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
 use anyhow::Result;
 use rusqlite::{params, Transaction, TransactionBehavior};
+use serde_json::Value;
 
-use crate::models::domain::{JobArtifactRecord, JobSnapshot};
+use crate::models::domain::{JobArtifactRecord, JobSnapshot, ResolvedJobSpec};
+use crate::models::{redact_text, sensitive_values};
+use crate::ocr_provider::{
+    configured_provider_credential_env, is_configured_command_provider, provider_token,
+    provider_token_env_name, require_supported_provider,
+};
 use crate::storage_paths::{collect_job_artifact_entries, normalize_job_paths_for_storage};
 
 use super::job_derivations::active_derived_job_in_transaction;
 use super::Db;
+
+/// Keys under `ocr.options` that hold configured-provider credentials. Mirrors
+/// `models::redaction` and `worker_process::configured_provider_token`.
+const OCR_OPTION_SECRET_KEYS: &[&str] = &["credential", "token", "api_key"];
+
+/// In-memory credentials for jobs written by this process. `request_json` is
+/// persisted redacted, so reads in the same process restore the secrets from
+/// here (after a restart `rows` resolves them from the `env:` reference).
+const SESSION_OCR_CACHE_LIMIT: usize = 1024;
+
+#[derive(Default, Clone)]
+struct SessionOcrSecrets {
+    paddle_token: String,
+    mineru_token: String,
+    translation_api_key: String,
+    option_credential_key: String,
+    option_credential: String,
+}
+
+fn session_ocr_secrets() -> &'static Mutex<HashMap<String, SessionOcrSecrets>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, SessionOcrSecrets>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn session_option_credential(spec: &ResolvedJobSpec) -> (String, String) {
+    for key in OCR_OPTION_SECRET_KEYS {
+        if let Some(value) = spec
+            .ocr
+            .options
+            .get(*key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            return ((*key).to_string(), value.to_string());
+        }
+    }
+    (String::new(), String::new())
+}
+
+fn remember_session_ocr_secrets(job_id: &str, spec: &ResolvedJobSpec) {
+    if job_id.trim().is_empty() {
+        return;
+    }
+    let (option_credential_key, option_credential) = session_option_credential(spec);
+    let secrets = SessionOcrSecrets {
+        paddle_token: spec.ocr.paddle_token.trim().to_string(),
+        mineru_token: spec.ocr.mineru_token.trim().to_string(),
+        translation_api_key: spec.translation.api_key.trim().to_string(),
+        option_credential_key,
+        option_credential,
+    };
+    let Ok(mut cache) = session_ocr_secrets().lock() else {
+        return;
+    };
+    if secrets.paddle_token.is_empty()
+        && secrets.mineru_token.is_empty()
+        && secrets.translation_api_key.is_empty()
+        && secrets.option_credential.is_empty()
+    {
+        cache.remove(job_id);
+        return;
+    }
+    if cache.len() >= SESSION_OCR_CACHE_LIMIT && !cache.contains_key(job_id) {
+        if let Some(key) = cache.keys().next().cloned() {
+            cache.remove(&key);
+        }
+    }
+    cache.insert(job_id.to_string(), secrets);
+}
+
+/// Restore only the fields the redacted `request_json` no longer carries.
+pub(super) fn restore_session_ocr_secrets(job_id: &str, spec: &mut ResolvedJobSpec) {
+    let cached = {
+        let Ok(cache) = session_ocr_secrets().lock() else {
+            return;
+        };
+        let Some(cached) = cache.get(job_id).cloned() else {
+            return;
+        };
+        cached
+    };
+    if spec.ocr.paddle_token.trim().is_empty() && !cached.paddle_token.is_empty() {
+        spec.ocr.paddle_token = cached.paddle_token;
+    }
+    if spec.ocr.mineru_token.trim().is_empty() && !cached.mineru_token.is_empty() {
+        spec.ocr.mineru_token = cached.mineru_token;
+    }
+    if spec.translation.api_key.trim().is_empty() && !cached.translation_api_key.is_empty() {
+        spec.translation.api_key = cached.translation_api_key;
+    }
+    if !cached.option_credential.is_empty() {
+        let has_option_token = OCR_OPTION_SECRET_KEYS.iter().any(|key| {
+            spec.ocr
+                .options
+                .get(*key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .is_some_and(|value| !value.is_empty())
+        });
+        if !has_option_token {
+            spec.ocr.options.insert(
+                cached.option_credential_key,
+                Value::String(cached.option_credential),
+            );
+        }
+    }
+}
 
 impl Db {
     pub fn save_job(&self, job: &JobSnapshot) -> Result<()> {
@@ -44,6 +161,7 @@ pub(crate) struct PreparedJobWrite {
     job: JobSnapshot,
     artifacts_json: Option<String>,
     artifact_entries: Vec<JobArtifactRecord>,
+    request_json: String,
     runtime_json: Option<String>,
     failure_json: Option<String>,
 }
@@ -52,6 +170,22 @@ pub(crate) fn prepare_job_write(db: &Db, job: &JobSnapshot) -> Result<PreparedJo
     let mut stored_job = job.clone();
     stored_job.sync_runtime_state();
     normalize_job_paths_for_storage(&db.data_root, &mut stored_job)?;
+    remember_session_ocr_secrets(&stored_job.job_id, &stored_job.request_payload);
+    // Persist error/log lines already redacted: after a restart the API may no
+    // longer hold the plaintext credentials, so read-time redaction cannot rely
+    // on them.
+    let secrets = sensitive_values(&stored_job.request_payload);
+    if !secrets.is_empty() {
+        stored_job.error = stored_job
+            .error
+            .as_deref()
+            .map(|text| redact_text(text, &secrets));
+        stored_job.log_tail = stored_job
+            .log_tail
+            .iter()
+            .map(|line| redact_text(line, &secrets))
+            .collect();
+    }
     Ok(PreparedJobWrite {
         artifacts_json: stored_job
             .artifacts
@@ -59,6 +193,7 @@ pub(crate) fn prepare_job_write(db: &Db, job: &JobSnapshot) -> Result<PreparedJo
             .map(serde_json::to_string)
             .transpose()?,
         artifact_entries: collect_job_artifact_entries(&stored_job, &db.data_root)?,
+        request_json: redacted_request_json(&stored_job.request_payload)?,
         runtime_json: stored_job
             .runtime
             .as_ref()
@@ -73,11 +208,84 @@ pub(crate) fn prepare_job_write(db: &Db, job: &JobSnapshot) -> Result<PreparedJo
     })
 }
 
+fn ocr_credential_ref(spec: &ResolvedJobSpec) -> String {
+    let provider = spec.ocr.provider.trim();
+    if let Ok(provider_kind) = require_supported_provider(provider) {
+        if is_configured_command_provider(provider) {
+            let has_option_token = OCR_OPTION_SECRET_KEYS.iter().any(|key| {
+                spec.ocr
+                    .options
+                    .get(*key)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .is_some_and(|value| !value.is_empty())
+            });
+            let has_env_token = configured_provider_credential_env(provider)
+                .and_then(|name| std::env::var(name).ok())
+                .is_some_and(|value| !value.trim().is_empty());
+            if has_option_token || has_env_token {
+                return configured_provider_credential_env(provider)
+                    .map(|name| format!("env:{name}"))
+                    .unwrap_or_default();
+            }
+        } else if !provider_token(&provider_kind, &spec.ocr).trim().is_empty() {
+            // Prefer a reference derived from the current provider so a retry
+            // that switches provider cannot persist a stale `credential_ref`.
+            if let Some(name) = provider_token_env_name(&provider_kind) {
+                return format!("env:{name}");
+            }
+        }
+    }
+    // No inline token: preserve a reference already persisted for env-only
+    // retries (the DB roundtrip case).
+    spec.ocr.credential_ref.trim().to_string()
+}
+
+fn redact_request_strings(value: Value, secrets: &[String]) -> Value {
+    match value {
+        Value::String(text) => Value::String(redact_text(&text, secrets)),
+        Value::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .map(|item| redact_request_strings(item, secrets))
+                .collect(),
+        ),
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(key, item)| (key, redact_request_strings(item, secrets)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+fn redacted_request_json(spec: &ResolvedJobSpec) -> Result<String> {
+    let secrets = sensitive_values(spec);
+    let credential_ref = ocr_credential_ref(spec);
+    let mut value = serde_json::to_value(spec)?;
+    if let Some(ocr) = value.get_mut("ocr").and_then(Value::as_object_mut) {
+        ocr.insert("paddle_token".to_string(), Value::String(String::new()));
+        ocr.insert("mineru_token".to_string(), Value::String(String::new()));
+        ocr.insert("credential_ref".to_string(), Value::String(credential_ref));
+        if let Some(options) = ocr.get_mut("options").and_then(Value::as_object_mut) {
+            for key in OCR_OPTION_SECRET_KEYS {
+                options.remove(*key);
+            }
+        }
+    }
+    if let Some(translation) = value.get_mut("translation").and_then(Value::as_object_mut) {
+        translation.insert("api_key".to_string(), Value::String(String::new()));
+    }
+    let redacted = redact_request_strings(value, &secrets);
+    Ok(serde_json::to_string(&redacted)?)
+}
+
 pub(crate) fn persist_prepared_job(tx: &Transaction<'_>, prepared: PreparedJobWrite) -> Result<()> {
     let PreparedJobWrite {
         job: stored_job,
         artifacts_json,
         artifact_entries,
+        request_json,
         runtime_json,
         failure_json,
     } = prepared;
@@ -120,7 +328,7 @@ pub(crate) fn persist_prepared_job(tx: &Transaction<'_>, prepared: PreparedJobWr
             stored_job.upload_id,
             stored_job.pid.map(|v| v as i64),
             serde_json::to_string(&stored_job.command)?,
-            serde_json::to_string(&stored_job.request_payload)?,
+            request_json,
             stored_job.error,
             stored_job.stage,
             stored_job.stage_detail,

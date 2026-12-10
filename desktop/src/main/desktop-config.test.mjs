@@ -1,13 +1,200 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const require = createRequire(import.meta.url);
 const { createDesktopConfigStore } = require("./desktop-config.js");
 const { buildBackendEnv } = require("./backend-env.js");
+
+const CREDENTIAL_ENV_NAMES = [
+  "RETAIN_PADDLE_API_TOKEN",
+  "RETAIN_MINERU_API_TOKEN",
+  "RETAIN_TRANSLATION_API_KEY",
+];
+
+function createFakeSafeStorage(options = {}) {
+  return {
+    isEncryptionAvailable: () => options.available !== false,
+    encryptString: (value) => Buffer.from(`cipher:${value}`, "utf8"),
+    decryptString: (buffer) => {
+      if (options.failDecrypt) throw new Error("DPAPI decrypt failed");
+      const text = buffer.toString("utf8");
+      if (!text.startsWith("cipher:")) throw new Error("bad cipher payload");
+      return text.slice("cipher:".length);
+    },
+  };
+}
+
+function readRawConfig(root) {
+  return JSON.parse(readFileSync(join(root, "desktop-config.json"), "utf8"));
+}
+
+function snapshotCredentialEnv() {
+  return Object.fromEntries(CREDENTIAL_ENV_NAMES.map((name) => [name, process.env[name]]));
+}
+
+function restoreCredentialEnv(snapshot) {
+  for (const name of CREDENTIAL_ENV_NAMES) {
+    if (snapshot[name] === undefined) delete process.env[name];
+    else process.env[name] = snapshot[name];
+  }
+}
+
+test("desktop config encrypts tokens with safeStorage and exports retry env", () => {
+  const root = mkdtempSync(join(tmpdir(), "retainpdf-safe-storage-"));
+  const envSnapshot = snapshotCredentialEnv();
+  try {
+    const store = createDesktopConfigStore(
+      { getPath: () => root },
+      { safeStorage: createFakeSafeStorage() },
+    );
+    store.saveDesktopConfig({
+      paddleToken: "paddle-secret-1",
+      mineruToken: "mineru-secret-1",
+      modelApiKey: "sk-secret-1",
+      aiAskConfig: { useSeparateModel: true, apiKey: "ask-secret-1" },
+    });
+
+    const raw = readRawConfig(root);
+    for (const [key, plaintext] of [
+      ["paddleToken", "paddle-secret-1"],
+      ["mineruToken", "mineru-secret-1"],
+      ["modelApiKey", "sk-secret-1"],
+    ]) {
+      assert.ok(raw[key].startsWith("safe:v1:"), `${key} should be encrypted at rest`);
+      assert.equal(raw[key].includes(plaintext), false);
+    }
+    assert.ok(raw.aiAskConfig.apiKey.startsWith("safe:v1:"));
+    assert.equal(JSON.stringify(raw).includes("paddle-secret-1"), false);
+
+    const loaded = store.loadDesktopConfig();
+    assert.equal(loaded.paddleToken, "paddle-secret-1");
+    assert.equal(loaded.mineruToken, "mineru-secret-1");
+    assert.equal(loaded.modelApiKey, "sk-secret-1");
+    assert.equal(loaded.aiAskConfig.apiKey, "ask-secret-1");
+    assert.equal(process.env.RETAIN_PADDLE_API_TOKEN, "paddle-secret-1");
+    assert.equal(process.env.RETAIN_MINERU_API_TOKEN, "mineru-secret-1");
+    assert.equal(process.env.RETAIN_TRANSLATION_API_KEY, "sk-secret-1");
+
+    const response = store.buildDesktopConfigResponse(loaded);
+    assert.equal(response.credentialStorageEncrypted, true);
+    assert.equal(response.credentialStorageWarning, "");
+    assert.equal(response.browserConfig.paddleToken, "paddle-secret-1");
+  } finally {
+    restoreCredentialEnv(envSnapshot);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("desktop config migrates legacy plaintext tokens to safeStorage once", () => {
+  const root = mkdtempSync(join(tmpdir(), "retainpdf-safe-migrate-"));
+  const envSnapshot = snapshotCredentialEnv();
+  try {
+    writeFileSync(
+      join(root, "desktop-config.json"),
+      JSON.stringify({
+        firstRunCompleted: true,
+        paddleToken: "legacy-paddle",
+        modelApiKey: "legacy-model",
+        aiAskConfig: { useSeparateModel: true, apiKey: "legacy-ask" },
+      }),
+      "utf8",
+    );
+    const store = createDesktopConfigStore(
+      { getPath: () => root },
+      { safeStorage: createFakeSafeStorage() },
+    );
+
+    const loaded = store.loadDesktopConfig();
+    assert.equal(loaded.paddleToken, "legacy-paddle");
+    const migrated = readRawConfig(root);
+    assert.ok(migrated.paddleToken.startsWith("safe:v1:"));
+    assert.ok(migrated.aiAskConfig.apiKey.startsWith("safe:v1:"));
+    assert.equal(JSON.stringify(migrated).includes("legacy-paddle"), false);
+
+    const reloaded = createDesktopConfigStore(
+      { getPath: () => root },
+      { safeStorage: createFakeSafeStorage() },
+    ).loadDesktopConfig();
+    assert.equal(reloaded.paddleToken, "legacy-paddle");
+    assert.equal(reloaded.modelApiKey, "legacy-model");
+    assert.equal(reloaded.aiAskConfig.apiKey, "legacy-ask");
+  } finally {
+    restoreCredentialEnv(envSnapshot);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("desktop config refuses plaintext token writes when safeStorage is unavailable", () => {
+  const root = mkdtempSync(join(tmpdir(), "retainpdf-safe-unavailable-"));
+  const envSnapshot = snapshotCredentialEnv();
+  try {
+    const store = createDesktopConfigStore(
+      { getPath: () => root },
+      {
+        safeStorage: {
+          isEncryptionAvailable: () => false,
+          encryptString: () => {
+            throw new Error("encryption should not be attempted");
+          },
+          decryptString: () => "",
+        },
+      },
+    );
+
+    assert.throws(
+      () => store.saveDesktopConfig({ paddleToken: "must-not-be-written" }),
+      /系统安全存储（safeStorage）不可用/,
+    );
+    assert.equal(existsSync(join(root, "desktop-config.json")), false);
+
+    writeFileSync(
+      join(root, "desktop-config.json"),
+      JSON.stringify({ paddleToken: "legacy-plaintext" }),
+      "utf8",
+    );
+    const loaded = store.loadDesktopConfig();
+    assert.equal(loaded.paddleToken, "legacy-plaintext");
+    assert.match(
+      store.buildDesktopConfigResponse(loaded).credentialStorageWarning,
+      /安全存储不可用/,
+    );
+    assert.equal(readRawConfig(root).paddleToken, "legacy-plaintext");
+  } finally {
+    restoreCredentialEnv(envSnapshot);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("desktop config reports undecryptable tokens instead of silently clearing them", () => {
+  const root = mkdtempSync(join(tmpdir(), "retainpdf-safe-undecryptable-"));
+  const envSnapshot = snapshotCredentialEnv();
+  try {
+    writeFileSync(
+      join(root, "desktop-config.json"),
+      JSON.stringify({ paddleToken: "safe:v1:bm90LXJlYWw=" }),
+      "utf8",
+    );
+    const store = createDesktopConfigStore(
+      { getPath: () => root },
+      { safeStorage: createFakeSafeStorage({ failDecrypt: true }) },
+    );
+
+    const loaded = store.loadDesktopConfig();
+    assert.equal(loaded.paddleToken, "");
+    assert.match(
+      store.buildDesktopConfigResponse(loaded).credentialStorageWarning,
+      /无法解密；请重新输入 Token/,
+    );
+    assert.equal(readRawConfig(root).paddleToken, "safe:v1:bm90LXJlYWw=");
+  } finally {
+    restoreCredentialEnv(envSnapshot);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test("desktop config disk and runtime preserve full model and render configuration", () => {
   const root = mkdtempSync(join(tmpdir(), "retainpdf-config-"));

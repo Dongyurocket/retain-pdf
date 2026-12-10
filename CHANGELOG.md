@@ -19,12 +19,26 @@
   - **离线包构建与分发**：新增可复现构建脚本 `backend/scripts/devtools/build_scan_ocr_bundle.py`，面向桌面端 Windows x64 + Python 3.11（`cp311`）生成 `rapidocr==3.10.0` + `onnxruntime` `.tgz` 离线包（内置 `BUNDLE_META.json` 与 ONNX SHA-256 强校验），并经 GitHub Releases（`scan-ocr-runtime-v3.10.0-cp311`）按需分发。
   - **Rust `runtime_assets` 与 Python ABI 保护加载**：`runtime_assets.json` 与 `manifest.rs` 新增分平台可选 `archive_tree` 资产 `scan_ocr`（支持 `RETAIN_PDF_SCAN_OCR_ARCHIVE_URL` 覆盖）；Python `foundation/config/runtime_assets.py` 新增带 `python_abi` 校验的 `ensure_scan_ocr_on_sys_path()`，统一接入 `runtime_capabilities.py`、`formula_number_ocr.py` 与 `toc-agent/context.py`。
   - **前端一键安装入口**：「API 设置 → OCR 卡片」与「运行与存储」双入口支持 `scan_ocr` 一键安装、实时进度条、失败重试、Python ABI 不匹配提示与就绪后自动刷新能力状态。
+- **安装版任务频繁失败修复（流式帧读取 / 旧 OCR 几何 / 自动并发 / 错误分类）**：
+  - **SSE 帧按原始字节读取**：DeepSeek 流式响应改为按 UTF-8 原始字节切分 `data:` 帧，不再依赖 `iter_lines(decode_unicode=True)` / `splitlines()`，消除中文 UTF-8 字节 `0x85` 被误判为换行导致的 `JSONDecodeError`、零重试与 499 风暴；新增 `StreamFrameDecodeError`、有限重试与 `RETAIN_TRANSLATION_SSE_READER=legacy` 回滚开关。
+  - **旧 OCR 产物几何迁移**：翻译入口读取旧 `document.v1.json` 时，仅当 `block.bbox` 在页内且 `geometry.bbox` 越界/不一致时按需迁移，并写出 `artifacts/document_geometry_migration.json` sidecar；原文件不被覆盖，迁移幂等，`block.bbox` 本身越界仍失败。
+  - **本地/私网自动并发**：`workers=0` 在 `127.0.0.1`、`localhost`、RFC1918 与 IPv6 ULA 端点统一解析为 `4`，公网 DeepSeek 维持原值；显式 `workers>0` 仍优先。
+  - **失败可观测性**：未解决片段改用 `failure_code=translation_unresolved_items`，摘要为「翻译未完成：N 个片段未解决」，任务终态写入 `ERROR job terminal failure ...` 主日志，前端同步提示。
+- **导出闸门与部分导出（P2-1）**：
+  - 严格导出闸门保持默认；导出前对阻塞片段自动执行一次「只重试失败片段」，成功则继续导出，仍失败才按原闸门报错，错误包含片段 ID、页码、原因与下一步动作。
+  - 新增 `translation.options.allow_partial_export`（默认 `false`）：仅在显式开启时保留未翻译片段原文，并在 PDF 中追加可见的「〔未翻译〕」标记，同时写出 `artifacts/translation_partial_export.json` 列出未翻译片段（页码、原因、最终状态，不含正文）。
+- **凭证脱敏（P2-2）**：
+  - `jobs.db` 的 `request_json` 不再保存 `ocr.paddle_token`、`ocr.mineru_token`、OCR option 凭证与翻译模型 API Key，仅保留 `credential_ref`（如 `env:RETAIN_PADDLE_API_TOKEN`）；从 DB 重试/续跑时按 `credential_ref` 或 `RETAIN_TRANSLATION_API_KEY` 从环境或当前桌面配置重新解析，同进程内以内存凭证缓存兜底，避免脱敏导致重试不可用。
+  - 桌面端 `desktop-config.json` 中的 Paddle / MinerU / 翻译模型 / AI 问答 Token 使用 Electron `safeStorage` 加密；首次读取旧明文配置时自动迁移，解密失败或安全存储不可用时明确提示重新输入并拒绝明文写盘；配置中的凭证同步注入 Rust API 环境，供脱敏后的重试解析。
+  - 公开任务详情与阶段 spec 不再暴露 OCR option 凭证；`allowPrivateProviderUrls`、`allow_partial_export` 与严格闸门默认值均保持不变。
 
 ### 验证
 
 - Rust：`cargo test runtime_assets`、`cargo test capabilities` 全部通过。
 - Python：`backend/python-tests/run_python_tests.py` 覆盖 `build_scan_ocr_bundle`、`runtime_assets_scan_ocr`、`formula_number_ocr`、`toc-agent` 全部通过。
 - 前端与桌面端：`RETAIN_PDF_VERSION=5.0.4` 下 `npm --prefix desktop run verify-frontend-sync`、`frontend` `typecheck` 与全量 `npm test`（含新增 `soft-reader-navigation` 与 `scan-ocr-install-ui` 单测）全部通过。
+- 安装版失败修复全量回归：Python `1508 passed, 3 skipped`（2 个既有失败在 Batch 4 基线 `042ebbf46` 已存在：`test_phase1_capability_options` 的历史 mock 兼容问题、`test_bbox_text_strip_document` 的 pikepdf 环境问题）；Rust `cargo test` `455 passed`；前端 `typecheck` + `870 passed` + `build`；桌面端 `npm test` `40 passed` 与 `verify-frontend-sync` 通过。
+- Windows 安装包：本工作区缺少不入库的内置 Python 运行时（`desktop/src/runtime/win32/python` / `backend/python`），`prepare-app` 在打包前按设计中止，未生成 NSIS 包，也未覆盖本机安装。
 
 [v5.0.4]: https://github.com/Dongyurocket/retain-pdf/releases/tag/v5.0.4
 

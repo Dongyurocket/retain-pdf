@@ -20,6 +20,11 @@ const PROVIDER_STAGE_SCHEMA_VERSION: &str = "provider.stage.v1";
 const DOMAIN_PREWARM_STAGE_SCHEMA_VERSION: &str = "domain-prewarm.stage.v1";
 pub(crate) const TRANSLATION_API_KEY_ENV_NAME: &str = "RETAIN_TRANSLATION_API_KEY";
 
+/// Keys under `ocr.options` that hold configured-provider credentials. They are
+/// delivered to workers through the environment/`credential_ref`, never through
+/// the on-disk stage spec.
+const OCR_OPTION_SECRET_KEYS: &[&str] = &["credential", "token", "api_key"];
+
 fn normalize_stage_spec_path(job_paths: &JobPaths) -> PathBuf {
     job_paths.specs_dir.join("normalize.spec.json")
 }
@@ -38,6 +43,14 @@ fn provider_stage_spec_path(job_paths: &JobPaths) -> PathBuf {
 
 fn domain_prewarm_stage_spec_path(job_paths: &JobPaths) -> PathBuf {
     job_paths.specs_dir.join("domain-prewarm.spec.json")
+}
+
+fn translation_credential_ref(request: &ResolvedJobSpec) -> String {
+    if request.translation.api_key.trim().is_empty() {
+        String::new()
+    } else {
+        format!("env:{TRANSLATION_API_KEY_ENV_NAME}")
+    }
 }
 
 fn ensure_specs_dir(job_paths: &JobPaths) -> Result<()> {
@@ -97,11 +110,7 @@ pub(crate) fn write_translate_stage_spec(
     if request.ocr.no_cache {
         translation_options.insert("bypass_cache".to_string(), serde_json::Value::Bool(true));
     }
-    let credential_ref = if request.translation.api_key.trim().is_empty() {
-        String::new()
-    } else {
-        format!("env:{TRANSLATION_API_KEY_ENV_NAME}")
-    };
+    let credential_ref = translation_credential_ref(request);
     let payload = json!({
         "schema_version": TRANSLATE_STAGE_SCHEMA_VERSION,
         "stage": "translate",
@@ -173,11 +182,7 @@ pub(crate) fn write_domain_prewarm_stage_spec(
 ) -> Result<PathBuf> {
     ensure_specs_dir(job_paths)?;
     let spec_path = domain_prewarm_stage_spec_path(job_paths);
-    let credential_ref = if request.translation.api_key.trim().is_empty() {
-        String::new()
-    } else {
-        format!("env:{TRANSLATION_API_KEY_ENV_NAME}")
-    };
+    let credential_ref = translation_credential_ref(request);
     let force_full_reprocess = request
         .translation
         .options
@@ -219,11 +224,7 @@ pub(crate) fn write_render_stage_spec(
 ) -> Result<PathBuf> {
     ensure_specs_dir(job_paths)?;
     let spec_path = render_stage_spec_path(job_paths);
-    let credential_ref = if request.translation.api_key.trim().is_empty() {
-        String::new()
-    } else {
-        format!("env:{TRANSLATION_API_KEY_ENV_NAME}")
-    };
+    let credential_ref = translation_credential_ref(request);
     let payload = json!({
         "schema_version": RENDER_STAGE_SCHEMA_VERSION,
         "stage": "render",
@@ -280,11 +281,7 @@ pub(crate) fn write_provider_stage_spec(
         .context("resolve OCR provider for provider stage spec")?;
     let provider_credential_ref =
         provider_credential_ref_for_stage(&request.ocr.provider, &provider_kind, &request.ocr)?;
-    let translation_credential_ref = if request.translation.api_key.trim().is_empty() {
-        String::new()
-    } else {
-        format!("env:{TRANSLATION_API_KEY_ENV_NAME}")
-    };
+    let translation_credential_ref = translation_credential_ref(request);
     let payload = json!({
         "schema_version": PROVIDER_STAGE_SCHEMA_VERSION,
         "stage": "provider",
@@ -383,6 +380,17 @@ fn provider_credential_ref_for_stage(
             .map(|env_name| format!("env:{env_name}"))
             .unwrap_or_default());
     }
+    // A job loaded from the database carries the reference instead of the
+    // plaintext token; keep it so the worker can resolve it from its env.
+    let stored_reference = ocr.credential_ref.trim();
+    if !stored_reference.is_empty() {
+        let expected = provider_token_env_name(provider_kind)
+            .map(|env_name| format!("env:{env_name}"))
+            .unwrap_or_default();
+        if stored_reference == expected {
+            return Ok(stored_reference.to_string());
+        }
+    }
     if provider_token(provider_kind, ocr).is_empty() {
         return Ok(String::new());
     }
@@ -401,7 +409,7 @@ fn provider_options_for_stage(
         .map(|definition| {
             let mut options = serde_json::Map::new();
             for (key, spec) in definition.options {
-                if !spec.default.is_null() {
+                if !spec.default.is_null() && !OCR_OPTION_SECRET_KEYS.contains(&key.as_str()) {
                     options.insert(key, spec.default);
                 }
             }
@@ -409,6 +417,9 @@ fn provider_options_for_stage(
         })
         .unwrap_or_default();
     for (key, value) in overrides {
+        if OCR_OPTION_SECRET_KEYS.contains(&key.as_str()) {
+            continue;
+        }
         options.insert(key.clone(), value.clone());
     }
     serde_json::Value::Object(options)

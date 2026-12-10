@@ -9,6 +9,10 @@ use crate::models::domain::{
     event_progress_unit, job_user_stage, GlossaryRecord, JobArtifactRecord, JobFailureInfo,
     JobRecord, JobRuntimeInfo, JobSnapshot, ResolvedJobSpec,
 };
+use crate::ocr_provider::{
+    configured_provider_credential_env, is_configured_command_provider, provider_token_env_name,
+    require_supported_provider, OcrProviderKind,
+};
 
 pub(super) const JOB_SELECT_SQL: &str = r#"
     SELECT
@@ -30,9 +34,11 @@ pub(super) fn row_to_job_snapshot(row: &Row<'_>) -> rusqlite::Result<JobSnapshot
     let workflow_json: String = row.get(1)?;
     let status_json: String = row.get(2)?;
     let request_json: String = row.get(10)?;
+    let job_id: String = row.get(0)?;
+    let request_payload = deserialize_request_spec_column(10, &job_id, &request_json)?;
     Ok(JobSnapshot {
         record: JobRecord {
-            job_id: row.get(0)?,
+            job_id,
             workflow: parse_json_column(1, "workflow", &workflow_json)?,
             status: parse_json_column(2, "status_json", &status_json)?,
             created_at: row.get(3)?,
@@ -42,7 +48,7 @@ pub(super) fn row_to_job_snapshot(row: &Row<'_>) -> rusqlite::Result<JobSnapshot
             upload_id: row.get(7)?,
             pid: row.get::<_, Option<i64>>(8)?.map(|v| v as u32),
             command: serde_json::from_str(&row.get::<_, String>(9)?).unwrap_or_default(),
-            request_payload: deserialize_request_spec_column(10, &request_json)?,
+            request_payload,
             error: row.get(11)?,
             stage: row.get(12)?,
             stage_detail: row.get(13)?,
@@ -156,12 +162,177 @@ where
 
 fn deserialize_request_spec_column(
     column_idx: usize,
+    job_id: &str,
     raw: &str,
 ) -> rusqlite::Result<ResolvedJobSpec> {
-    deserialize_request_spec(raw)
+    deserialize_request_spec(job_id, raw)
         .map_err(|error| json_column_decode_error(column_idx, "request_json", error))
 }
 
-fn deserialize_request_spec(raw: &str) -> Result<ResolvedJobSpec> {
-    serde_json::from_str::<ResolvedJobSpec>(raw).context("failed to deserialize job request/spec")
+fn deserialize_request_spec(job_id: &str, raw: &str) -> Result<ResolvedJobSpec> {
+    let mut spec = serde_json::from_str::<ResolvedJobSpec>(raw)
+        .context("failed to deserialize job request/spec")?;
+    rehydrate_persisted_credentials(&mut spec);
+    super::job_writes::restore_session_ocr_secrets(job_id, &mut spec);
+    Ok(spec)
+}
+
+const TRANSLATION_API_KEY_ENV_NAME: &str = "RETAIN_TRANSLATION_API_KEY";
+
+fn rehydrate_persisted_credentials(spec: &mut ResolvedJobSpec) {
+    rehydrate_translation_api_key_with(spec, |name| std::env::var(name).ok());
+    rehydrate_ocr_credentials_with(spec, |name| std::env::var(name).ok());
+}
+
+fn rehydrate_translation_api_key_with(
+    spec: &mut ResolvedJobSpec,
+    resolve_env: impl Fn(&str) -> Option<String>,
+) {
+    if !spec.translation.api_key.trim().is_empty() {
+        return;
+    }
+    let Some(api_key) = resolve_env(TRANSLATION_API_KEY_ENV_NAME) else {
+        return;
+    };
+    let api_key = api_key.trim();
+    if !api_key.is_empty() {
+        spec.translation.api_key = api_key.to_string();
+    }
+}
+
+/// Restore an OCR credential that `job_writes` replaced with `env:` reference.
+///
+/// Only provider-declared environment names are accepted, so a tampered
+/// `request_json` cannot read arbitrary environment variables into a token.
+fn rehydrate_ocr_credentials_with(
+    spec: &mut ResolvedJobSpec,
+    resolve_env: impl Fn(&str) -> Option<String>,
+) {
+    let reference = spec.ocr.credential_ref.trim();
+    let Some(env_name) = reference.strip_prefix("env:").map(str::trim) else {
+        return;
+    };
+    if env_name.is_empty() {
+        return;
+    }
+    let provider = spec.ocr.provider.trim();
+    let Ok(provider_kind) = require_supported_provider(provider) else {
+        return;
+    };
+    let configured_provider = is_configured_command_provider(provider);
+    if configured_provider {
+        let has_option_token = ["credential", "token", "api_key"].iter().any(|key| {
+            spec.ocr
+                .options
+                .get(*key)
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .is_some_and(|value| !value.is_empty())
+        });
+        if has_option_token {
+            return;
+        }
+    } else {
+        let inline_token = match provider_kind {
+            OcrProviderKind::Mineru => spec.ocr.mineru_token.trim(),
+            OcrProviderKind::Paddle => spec.ocr.paddle_token.trim(),
+            _ => "",
+        };
+        if !inline_token.is_empty() {
+            return;
+        }
+    }
+    let expected_env_name = if configured_provider {
+        configured_provider_credential_env(provider)
+    } else {
+        provider_token_env_name(&provider_kind).map(str::to_string)
+    };
+    if expected_env_name.as_deref() != Some(env_name) {
+        return;
+    }
+    let Some(token) = resolve_env(env_name) else {
+        return;
+    };
+    let token = token.trim().to_string();
+    if token.is_empty() {
+        return;
+    }
+    if configured_provider {
+        spec.ocr
+            .options
+            .insert("credential".to_string(), serde_json::Value::String(token));
+        return;
+    }
+    match provider_kind {
+        OcrProviderKind::Mineru => spec.ocr.mineru_token = token,
+        OcrProviderKind::Paddle => spec.ocr.paddle_token = token,
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{rehydrate_ocr_credentials_with, rehydrate_translation_api_key_with};
+    use crate::models::{CreateJobInput, ResolvedJobSpec};
+
+    fn redacted_paddle_spec(credential_ref: &str) -> ResolvedJobSpec {
+        let mut input = CreateJobInput::default();
+        input.ocr.provider = "paddle".to_string();
+        input.ocr.paddle_token = String::new();
+        input.ocr.credential_ref = credential_ref.to_string();
+        ResolvedJobSpec::from_input(input)
+    }
+
+    #[test]
+    fn redacted_paddle_token_is_resolved_from_its_provider_env() {
+        let mut spec = redacted_paddle_spec("env:RETAIN_PADDLE_API_TOKEN");
+
+        rehydrate_ocr_credentials_with(&mut spec, |name| {
+            (name == "RETAIN_PADDLE_API_TOKEN").then(|| "paddle-db-retry-token".to_string())
+        });
+
+        assert_eq!(spec.ocr.paddle_token, "paddle-db-retry-token");
+        assert_eq!(spec.ocr.credential_ref, "env:RETAIN_PADDLE_API_TOKEN");
+    }
+
+    #[test]
+    fn redacted_translation_api_key_is_resolved_from_its_env() {
+        let mut spec = redacted_paddle_spec("");
+        spec.translation.api_key = String::new();
+
+        rehydrate_translation_api_key_with(&mut spec, |name| {
+            (name == "RETAIN_TRANSLATION_API_KEY").then(|| "sk-db-retry".to_string())
+        });
+
+        assert_eq!(spec.translation.api_key, "sk-db-retry");
+    }
+
+    #[test]
+    fn inline_translation_api_key_is_not_overwritten() {
+        let mut spec = redacted_paddle_spec("");
+        spec.translation.api_key = "sk-inline".to_string();
+
+        rehydrate_translation_api_key_with(&mut spec, |_name| Some("sk-from-env".to_string()));
+
+        assert_eq!(spec.translation.api_key, "sk-inline");
+    }
+
+    #[test]
+    fn credential_ref_cannot_resolve_arbitrary_environment_variables() {
+        let mut spec = redacted_paddle_spec("env:RETAIN_UNRELATED_SECRET");
+
+        rehydrate_ocr_credentials_with(&mut spec, |_name| Some("must-not-be-copied".to_string()));
+
+        assert!(spec.ocr.paddle_token.is_empty());
+    }
+
+    #[test]
+    fn inline_token_from_legacy_rows_is_not_overwritten() {
+        let mut spec = redacted_paddle_spec("env:RETAIN_PADDLE_API_TOKEN");
+        spec.ocr.paddle_token = "legacy-inline-token".to_string();
+
+        rehydrate_ocr_credentials_with(&mut spec, |_name| Some("from-env".to_string()));
+
+        assert_eq!(spec.ocr.paddle_token, "legacy-inline-token");
+    }
 }

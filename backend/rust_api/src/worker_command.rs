@@ -379,7 +379,10 @@ mod tests {
         request.render.toc_mode = Some("replace".into());
         request.render.symbol_replace = Some(false);
         request.render.rpr_font_weight = Some(400);
-        request.translation.options.insert("repair_profile".into(), serde_json::json!("quality"));
+        request
+            .translation
+            .options
+            .insert("repair_profile".into(), serde_json::json!("quality"));
         let job_paths = build_paths(config.as_ref());
         let command = render_command(
             config.as_ref(),
@@ -390,15 +393,26 @@ mod tests {
         );
         let payload = read_spec_from_command(&command);
         assert_eq!(payload["params"]["engine"], "rpr_fit");
-        for (field, expected) in [("toc_mode", serde_json::json!("replace")), ("symbol_replace", serde_json::json!(false)), ("rpr_font_weight", serde_json::json!(400))] {
+        for (field, expected) in [
+            ("toc_mode", serde_json::json!("replace")),
+            ("symbol_replace", serde_json::json!(false)),
+            ("rpr_font_weight", serde_json::json!(400)),
+        ] {
             assert_eq!(payload["params"][field], expected);
         }
-        let provider = read_spec_from_command(&build_legacy_provider_case_command(&config.worker_command_runtime(), Path::new("/tmp/source.pdf"), &request, &job_paths));
+        let provider = read_spec_from_command(&build_legacy_provider_case_command(
+            &config.worker_command_runtime(),
+            Path::new("/tmp/source.pdf"),
+            &request,
+            &job_paths,
+        ));
         assert_eq!(provider["render"]["toc_mode"], "replace");
         assert_eq!(provider["render"]["symbol_replace"], false);
         assert_eq!(provider["render"]["rpr_font_weight"], 400);
-        assert_eq!(provider["translation"]["options"]["repair_profile"], "quality");
-
+        assert_eq!(
+            provider["translation"]["options"]["repair_profile"],
+            "quality"
+        );
     }
 
     #[test]
@@ -567,6 +581,80 @@ mod tests {
     }
 
     #[test]
+    fn provider_stage_spec_keeps_credential_ref_after_db_redaction() {
+        let config = test_config();
+        let mut request = build_request(WorkflowKind::Book);
+        request.job_id = "job-command-test".to_string();
+        request.ocr.provider = "paddle".to_string();
+        request.ocr.paddle_token = String::new();
+        request.ocr.credential_ref = "env:RETAIN_PADDLE_API_TOKEN".to_string();
+        let job_paths = build_paths(config.as_ref());
+        let cmd = build_legacy_provider_case_command(
+            &config.worker_command_runtime(),
+            Path::new("/tmp/source/job.pdf"),
+            &request,
+            &job_paths,
+        );
+        let spec_path = arg_value(&cmd, "--spec").expect("provider spec path");
+        let spec_json =
+            std::fs::read_to_string(spec_path).expect("provider stage spec should be written");
+        let payload: serde_json::Value = serde_json::from_str(&spec_json).expect("valid json");
+
+        assert_eq!(
+            payload["ocr"]["credential_ref"],
+            "env:RETAIN_PADDLE_API_TOKEN"
+        );
+        assert_eq!(payload["ocr"]["paddle_token"], serde_json::Value::Null);
+        assert!(!spec_json.contains("paddle-db-retry"));
+    }
+
+    #[test]
+    fn provider_stage_spec_drops_option_sourced_credentials() {
+        let config = test_config();
+        let mut request = build_request(WorkflowKind::Book);
+        request.job_id = "job-command-test".to_string();
+        request.ocr.provider = "paddle".to_string();
+        request.ocr.paddle_token = "paddle-secret".to_string();
+        request.ocr.options.insert(
+            "credential".to_string(),
+            serde_json::Value::String("option-credential".to_string()),
+        );
+        request.ocr.options.insert(
+            "token".to_string(),
+            serde_json::Value::String("option-token".to_string()),
+        );
+        request.ocr.options.insert(
+            "api_key".to_string(),
+            serde_json::Value::String("option-api-key".to_string()),
+        );
+        request.ocr.options.insert(
+            "custom_option".to_string(),
+            serde_json::Value::String("custom-value".to_string()),
+        );
+        let job_paths = build_paths(config.as_ref());
+        let cmd = build_legacy_provider_case_command(
+            &config.worker_command_runtime(),
+            Path::new("/tmp/source/job.pdf"),
+            &request,
+            &job_paths,
+        );
+        let spec_path = arg_value(&cmd, "--spec").expect("provider spec path");
+        let spec_json =
+            std::fs::read_to_string(spec_path).expect("provider stage spec should be written");
+        let payload: serde_json::Value = serde_json::from_str(&spec_json).expect("valid json");
+
+        assert_eq!(payload["ocr"]["options"]["custom_option"], "custom-value");
+        for key in ["credential", "token", "api_key"] {
+            assert!(
+                payload["ocr"]["options"].get(key).is_none(),
+                "provider spec leaked ocr.options.{key}"
+            );
+            assert!(!spec_json.contains(&format!("option-{key}")));
+        }
+        assert!(!spec_json.contains("paddle-secret"));
+    }
+
+    #[test]
     fn legacy_provider_case_command_writes_ocr_options_overrides() {
         let config = test_config();
         let mut request = build_request(WorkflowKind::Book);
@@ -580,9 +668,18 @@ mod tests {
             "custom_option".to_string(),
             serde_json::Value::String("custom-value".to_string()),
         );
-        request.ocr.options.insert("use_layout_deform".to_string(), serde_json::json!(true));
-        request.ocr.options.insert("layout_deform_conf_thresh".to_string(), serde_json::json!(0.65));
-        request.ocr.options.insert("restructure_pages".to_string(), serde_json::json!(false));
+        request
+            .ocr
+            .options
+            .insert("use_layout_deform".to_string(), serde_json::json!(true));
+        request.ocr.options.insert(
+            "layout_deform_conf_thresh".to_string(),
+            serde_json::json!(0.65),
+        );
+        request
+            .ocr
+            .options
+            .insert("restructure_pages".to_string(), serde_json::json!(false));
         let job_paths = build_paths(config.as_ref());
         let cmd = build_legacy_provider_case_command(
             &config.worker_command_runtime(),
