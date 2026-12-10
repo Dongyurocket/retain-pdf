@@ -2,7 +2,10 @@
 
 import { useCallback, useEffect, useMemo, type RefObject } from "react";
 import { useReaderSession } from "./use-reader-session.js";
-import { useReaderKeyboard } from "./use-reader-keyboard.js";
+import {
+  useReaderKeyboard,
+  resolveReaderEscapeAction,
+} from "./use-reader-keyboard.js";
 import { useReaderShell } from "./use-reader-shell.js";
 import { useReaderPaneModel } from "./use-reader-pane-model.js";
 import { useReaderZoom } from "./use-reader-zoom.js";
@@ -10,6 +13,7 @@ import { useReaderModeNavigation } from "./use-reader-mode-navigation.js";
 import { useReaderAnnotations } from "./use-reader-annotations.js";
 import { useReaderTextSelection } from "./use-reader-text-selection.js";
 import { useReaderTools, type ReaderToolsApi } from "./use-reader-tools.js";
+import { navigateReaderToHome } from "../components/react-pdf/ReaderCloseHome.js";
 import { useCurrentPage } from "../pdf/useCurrentPage.js";
 import { usePageRowSync } from "../pdf/usePageRowSync.js";
 import { useReadingAnchor } from "../pdf/useReadingAnchor.js";
@@ -148,6 +152,22 @@ export function useReaderReactController(): ReaderReactController {
     !session.boot.loading && !session.boot.failed,
   );
 
+  const handleEscape = useCallback(() => {
+    const action = resolveReaderEscapeAction({
+      activeTool: tools.active,
+      hasSelection: Boolean(selection),
+    });
+    if (action === "close-tool") {
+      tools.close();
+      return;
+    }
+    if (action === "clear-selection") {
+      clearSelection();
+      return;
+    }
+    navigateReaderToHome();
+  }, [tools.active, tools.close, selection, clearSelection]);
+
   const addNoteFromSelection = useCallback((sel: ReaderTextSelection) => {
     notes.addFromQuote({
       page: sel.page,
@@ -181,6 +201,7 @@ export function useReaderReactController(): ReaderReactController {
     numPages: panes.hudNumPages,
     goToPage,
     enabled: showHud,
+    onEscape: handleEscape,
   });
 
   // tools 对象引用稳定到 active 变化时

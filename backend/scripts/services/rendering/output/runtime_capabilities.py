@@ -4,6 +4,8 @@ from __future__ import annotations
 import importlib.util
 import json
 
+from foundation.config.runtime_assets import ensure_scan_ocr_on_sys_path
+
 
 def probe_capabilities() -> dict:
     from services.rendering.output.rpr.engine_cli import RprEngineUnavailable
@@ -21,13 +23,21 @@ def probe_capabilities() -> dict:
                 engine.update(node_ok=True, node_version=node_version, node_error_code=None)
             except RprEngineUnavailable as node_error:
                 engine.update(node_ok=False, node_version=None, node_error_code=node_error.code)
-    return {
+    try:
+        _, scan_ocr_reason = ensure_scan_ocr_on_sys_path()
+    except Exception:  # The probe must survive an unreadable bundle cache.
+        scan_ocr_reason = ""
+    scan_ocr_installed = all(
+        importlib.util.find_spec(name) is not None
+        for name in ("onnxruntime", "rapidocr")
+    )
+    capabilities = {
         "render_engines": {"rpr_fit": engine},
-        "scan_ocr_installed": all(
-            importlib.util.find_spec(name) is not None
-            for name in ("onnxruntime", "rapidocr")
-        ),
+        "scan_ocr_installed": scan_ocr_installed,
     }
+    if not scan_ocr_installed and scan_ocr_reason:
+        capabilities["scan_ocr_reason"] = scan_ocr_reason
+    return capabilities
 
 
 if __name__ == "__main__":

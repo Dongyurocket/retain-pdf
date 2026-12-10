@@ -83,6 +83,10 @@ fn build_view(
         })),
         ocr: json!({
             "scan_ocr_installed": probe.get("scan_ocr_installed").and_then(Value::as_bool).unwrap_or(false),
+            "scan_ocr_reason": probe
+                .get("scan_ocr_reason")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
             "providers": providers,
         }),
         runtime_assets,
@@ -137,6 +141,7 @@ mod tests {
             true
         );
         assert_eq!(view.ocr["scan_ocr_installed"], false);
+        assert_eq!(view.ocr["scan_ocr_reason"], "");
         assert_eq!(view.runtime_assets, assets);
     }
 
@@ -156,5 +161,25 @@ mod tests {
         );
         assert_eq!(view.render_engines["rpr_fit"]["node_version"], "22.8.0");
         assert_eq!(view.ocr["scan_ocr_installed"], true);
+        assert_eq!(view.ocr["scan_ocr_reason"], "");
+    }
+
+    #[test]
+    fn successful_probe_passes_through_scan_ocr_diagnostic_reason() {
+        let probe = json!({
+            "render_engines": {"rpr_fit": {"available": true, "node_version": "22.8.0"}},
+            "scan_ocr_installed": false,
+            "scan_ocr_reason": "python_abi_mismatch"
+        });
+        let view = build_view(
+            Some(probe),
+            &ProviderLimitsConfig::default(),
+            RuntimeAssetsView {
+                downloads_enabled: false,
+                assets: vec![],
+            },
+        );
+        assert_eq!(view.ocr["scan_ocr_installed"], false);
+        assert_eq!(view.ocr["scan_ocr_reason"], "python_abi_mismatch");
     }
 }

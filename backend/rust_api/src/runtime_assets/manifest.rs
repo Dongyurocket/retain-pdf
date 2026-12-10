@@ -23,8 +23,10 @@ pub(crate) struct Registry {
 #[derive(Debug, Clone, Deserialize)]
 struct ManifestAssets {
     fonts: PackageSpec,
-    typst: TypstSpec,
+    typst: PlatformAssetSpec,
     rpr_fit: PackageSpec,
+    #[serde(default)]
+    scan_ocr: Option<PlatformAssetSpec>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -68,14 +70,20 @@ pub(crate) struct PackageSpec {
     pub files: Vec<FileSpec>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-struct TypstSpec {
+#[derive(Debug, Clone, Default, Deserialize)]
+struct PlatformAssetSpec {
+    #[serde(default)]
     title: String,
+    #[serde(default)]
     version: String,
     #[serde(default)]
     optional: bool,
     #[serde(default)]
     verify_mode: VerifyMode,
+    /// Optional custom environment variable for a direct download mirror.
+    #[serde(default)]
+    url_env: Option<String>,
+    #[serde(default)]
     platforms: BTreeMap<String, PackageSpec>,
 }
 
@@ -178,6 +186,7 @@ pub(crate) fn assets_for_platform(manifest: &Manifest, platform: &str) -> Vec<As
             package: PackageSpec {
                 optional: typst.optional,
                 verify_mode: typst.verify_mode,
+                url_env: package.url_env.clone().or_else(|| typst.url_env.clone()),
                 ..package.clone()
             },
             bin,
@@ -192,6 +201,23 @@ pub(crate) fn assets_for_platform(manifest: &Manifest, platform: &str) -> Vec<As
         package: rpr.clone(),
         bin: None,
     });
+    if let Some(scan_ocr) = &manifest.assets.scan_ocr {
+        if let Some(package) = scan_ocr.platforms.get(platform) {
+            assets.push(AssetSpec {
+                id: "scan_ocr",
+                title: scan_ocr.title.clone(),
+                version: scan_ocr.version.clone(),
+                dir_name: format!("{}-{platform}", scan_ocr.version),
+                package: PackageSpec {
+                    optional: scan_ocr.optional,
+                    verify_mode: scan_ocr.verify_mode,
+                    url_env: package.url_env.clone().or_else(|| scan_ocr.url_env.clone()),
+                    ..package.clone()
+                },
+                bin: None,
+            });
+        }
+    }
     assets
 }
 

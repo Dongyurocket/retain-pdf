@@ -203,6 +203,11 @@ def toc_context(
 def _rapidocr_scan_line_detector():
     """Return a local RapidOCR scan-line callback, or None when its optional runtime is unavailable."""
     try:
+        from foundation.config.runtime_assets import ensure_scan_ocr_on_sys_path
+        ensure_scan_ocr_on_sys_path()
+    except Exception:  # Standalone toc-agent runs may not ship the foundation package.
+        pass
+    try:
         from services.document_schema.formula_number_ocr import load_default_engine
         engine = load_default_engine()
     except Exception:

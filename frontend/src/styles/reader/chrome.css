@@ -65,12 +65,13 @@
   color: var(--paper);
 }
 
-/* 整页阅读器「关闭 → 主页」（替代旧 iframe 宿主右上角关闭） */
+/* 整页阅读器「关闭 → 主页」（替代旧 iframe 宿主右上角关闭）
+ * z-index 必须高于 .reader-boot-loading(40)，否则加载遮罩会拦截点击。 */
 .reader-close-home-btn {
   position: fixed;
   top: 12px;
   right: clamp(12px, 2.2vw, 28px);
-  z-index: 36;
+  z-index: 45;
   display: inline-flex;
   align-items: center;
   justify-content: center;

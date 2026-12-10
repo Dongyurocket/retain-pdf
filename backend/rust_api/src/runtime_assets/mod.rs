@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use serde::Serialize;
 
-use manifest::AssetSpec;
+use manifest::{AssetSpec, VerifyMode};
 pub use store::AssetProgress;
 
 pub const DOWNLOAD_SWITCH_ENV: &str = "RETAIN_PDF_RUNTIME_ASSETS";
@@ -86,6 +86,29 @@ impl DownloadPolicy {
     }
 }
 
+fn env_override_configured(spec: &AssetSpec) -> bool {
+    spec.package
+        .url_env
+        .as_deref()
+        .and_then(|name| std::env::var(name).ok())
+        .is_some_and(|value| !value.trim().is_empty())
+}
+
+/// Archive trees are downloadable only when both verification metadata and a
+/// concrete source are configured. Release packages can be absent until they
+/// are uploaded, so this keeps `scan_ocr` listed but not downloadable.
+fn archive_source_configured(spec: &AssetSpec) -> bool {
+    if spec.package.verify_mode != VerifyMode::ArchiveTree {
+        return true;
+    }
+    spec.validate_archive_tree().is_ok()
+        && (!spec.package.urls.is_empty() || env_override_configured(spec))
+}
+
+fn download_allowed(spec: &AssetSpec, policy: DownloadPolicy) -> bool {
+    policy.allows(spec) && archive_source_configured(spec)
+}
+
 fn core_specs() -> Vec<AssetSpec> {
     manifest::assets_for_this_machine()
         .into_iter()
@@ -119,7 +142,7 @@ fn status_of(
                 title: spec.title.clone(),
                 version: spec.version.clone(),
                 optional: spec.package.optional,
-                downloadable: DownloadPolicy::current().allows(spec),
+                downloadable: download_allowed(spec, DownloadPolicy::current()),
                 state: String::new(),
                 bytes_done: 0,
                 bytes_total: spec.total_bytes(),
@@ -355,12 +378,18 @@ fn select_download_specs(
             if !policy.allows(spec) {
                 return Err(DownloadRequestError::Disabled(id.clone()));
             }
+            if !archive_source_configured(spec) {
+                return Err(DownloadRequestError::Disabled(format!(
+                    "{id} (archive source or verification metadata is not configured)"
+                )));
+            }
         }
     }
     Ok(specs
         .into_iter()
         .filter(|spec| {
-            policy.allows(spec) && asset_ids.is_none_or(|ids| ids.iter().any(|id| id == spec.id))
+            download_allowed(spec, policy)
+                && asset_ids.is_none_or(|ids| ids.iter().any(|id| id == spec.id))
         })
         .collect())
 }

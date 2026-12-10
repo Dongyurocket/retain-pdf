@@ -23,6 +23,9 @@ export function useCapabilities(active = true) {
     setRevision((current) => current + 1);
   }, []);
   const rpr = capabilities?.render_engines?.rpr_fit;
+  // scan_ocr_reason is part of the capabilities contract; keep the local
+  // intersection until the shared response type carries the optional field.
+  const scanOcr = capabilities?.ocr as (Capabilities["ocr"] & { scan_ocr_reason?: string }) | undefined;
   return {
     capabilities,
     refresh,
@@ -33,5 +36,8 @@ export function useCapabilities(active = true) {
     nodeErrorCode: rpr?.node_error_code,
     rprAsset: capabilities?.runtime_assets?.assets?.find((asset) => asset.id === "rpr_fit"),
     rprReason: error || rpr?.reason || (rpr?.available ? `Node ${rpr.node_version || "≥22.8"}，引擎已就绪。` : "正在检测本地 Node ≥22.8 与 rendering-engine…"),
+    scanOcrInstalled: !error && scanOcr?.scan_ocr_installed === true,
+    scanOcrReason: scanOcr?.scan_ocr_reason ?? "",
+    scanOcrAsset: capabilities?.runtime_assets?.assets?.find((asset) => asset.id === "scan_ocr"),
   };
 }

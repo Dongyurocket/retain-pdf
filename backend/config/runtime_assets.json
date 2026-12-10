@@ -1,6 +1,6 @@
 {
   "schema": "runtime_assets.v1",
-  "comment": "运行时资源缓存在 <数据目录>/runtime-assets/。核心字体、Typst 仅在 RETAIN_PDF_RUNTIME_ASSETS=download 时自动下载；可选 rpr_fit 通过 RETAIN_PDF_OPTIONAL_ASSETS=on_demand 启用手动下载。Windows x64 用于桌面端，Linux x64 用于服务器部署。",
+  "comment": "运行时资源缓存在 <数据目录>/runtime-assets/。核心字体、Typst 仅在 RETAIN_PDF_RUNTIME_ASSETS=download 时自动下载；可选 rpr_fit / scan_ocr 通过 RETAIN_PDF_OPTIONAL_ASSETS=on_demand 启用手动下载。Windows x64 用于桌面端，Linux x64 用于服务器部署。scan_ocr 在正式 Release 包上传前保持 urls 为空，因此不可下载。",
   "registries": [
     {
       "name": "npmmirror",
@@ -34,6 +34,45 @@
         "node_modules/fontkit/package.json",
         "node_modules/mathjax-full/package.json"
       ]
+    },
+    "scan_ocr": {
+      "title": "扫描件公式编号识别（RapidOCR）",
+      "version": "3.10.0-cp311",
+      "optional": true,
+      "verify_mode": "archive_tree",
+      "url_env": "RETAIN_PDF_SCAN_OCR_ARCHIVE_URL",
+      "platforms": {
+        "win32-x64": {
+          "urls": [
+            "https://github.com/Dongyurocket/retain-pdf/releases/download/scan-ocr-runtime-v3.10.0-cp311/scan-ocr-runtime-v3.10.0-cp311-win32-x64.tgz"
+          ],
+          "archive_sha256": "4e07ecff3d7d122503255d90bfd8ca8914d39e9a4bff07e8b622de128f4b5c9e",
+          "archive_size": 112698396,
+          "max_unpacked_bytes": 335544320,
+          "strip_prefix": "",
+          "required_entries": [
+            "BUNDLE_META.json",
+            "site-packages/rapidocr/__init__.py",
+            "site-packages/rapidocr/models/PP-OCRv6_det_small.onnx",
+            "site-packages/rapidocr/models/PP-OCRv6_rec_small.onnx",
+            "site-packages/onnxruntime/__init__.py"
+          ]
+        },
+        "linux-x64": {
+          "urls": [],
+          "archive_sha256": "",
+          "archive_size": 0,
+          "max_unpacked_bytes": 188743680,
+          "strip_prefix": "",
+          "required_entries": [
+            "BUNDLE_META.json",
+            "site-packages/rapidocr/__init__.py",
+            "site-packages/rapidocr/models/PP-OCRv6_det_small.onnx",
+            "site-packages/rapidocr/models/PP-OCRv6_rec_small.onnx",
+            "site-packages/onnxruntime/__init__.py"
+          ]
+        }
+      }
     },
     "fonts": {
       "title": "思源宋体",

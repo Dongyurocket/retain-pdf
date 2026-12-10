@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 from typing import Callable, Protocol
 
+from foundation.config.runtime_assets import ensure_scan_ocr_on_sys_path
 from services.document_schema.formula_numbers import SOURCE_OCR_CROP
 from services.document_schema.formula_numbers import attach_found_number
 from services.document_schema.formula_numbers import block_bbox
@@ -68,6 +69,10 @@ class RapidOcrEngine:
     """CPU OCR using the detector and recognizer shipped in rapidocr."""
 
     def __init__(self) -> None:
+        try:
+            ensure_scan_ocr_on_sys_path()
+        except Exception:  # An unreadable optional bundle must not hide a host install.
+            pass
         try:
             import rapidocr
             from rapidocr import RapidOCR

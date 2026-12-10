@@ -17,15 +17,13 @@ const defaultNavigate: ReaderNavigateFn = (url, { replace = false } = {}) => {
   if (!target) return;
   // 记下滚动；软打开时主页本就不卸，仍可作兜底
   captureHomeReturnState({ allowBack: !replace });
-  // 优先软打开（主页 SPA 仍在时，即使地址栏已是 reader.html 也能再开）
-  if (!replace && trySoftOpenReader(target)) {
+  // 优先软打开（主页 SPA 仍在时，即使地址栏已是 reader.html 也能再开）；
+  // replace 语义透传，深链启动不新增 history 条目。
+  if (trySoftOpenReader(target, { replace })) {
     return;
   }
   if (replace) {
-    // 深链启动：尽量软开；失败再硬进
-    if (trySoftOpenReader(target)) {
-      return;
-    }
+    // 深链启动 / 软开不可用：整页替换进入
     window.location.replace(target);
     return;
   }

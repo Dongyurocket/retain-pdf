@@ -177,14 +177,14 @@ async fn serve_one_with_transfer(
 }
 
 #[test]
-fn manifest_parses_with_only_windows_desktop_and_linux_server_typst_assets() {
+fn manifest_parses_fonts_typst_rpr_fit_and_platform_scan_ocr_assets() {
     let fonts = super::manifest::assets_for_platform(&MANIFEST, "win32-x64");
     let linux = super::manifest::assets_for_platform(&MANIFEST, "linux-x64");
     let unsupported = super::manifest::assets_for_platform(&MANIFEST, "darwin-arm64");
 
     assert_eq!(
         fonts.iter().map(|asset| asset.id).collect::<Vec<_>>(),
-        ["fonts", "typst", "rpr_fit"]
+        ["fonts", "typst", "rpr_fit", "scan_ocr"]
     );
     assert_eq!(linux[1].bin.as_deref(), Some("typst"));
     assert_eq!(fonts[1].bin.as_deref(), Some("typst.exe"));
@@ -201,6 +201,30 @@ fn manifest_parses_with_only_windows_desktop_and_linux_server_typst_assets() {
     assert_eq!(rpr.package.max_unpacked_bytes, 47185920);
     assert_eq!(rpr.package.required_entries.len(), 9);
     rpr.validate_archive_tree().unwrap();
+    let scan_ocr = &fonts[3];
+    let linux_scan_ocr = &linux[3];
+    assert_eq!(scan_ocr.version, "3.10.0-cp311");
+    assert_eq!(scan_ocr.dir_name, "3.10.0-cp311-win32-x64");
+    assert_eq!(linux_scan_ocr.dir_name, "3.10.0-cp311-linux-x64");
+    assert!(scan_ocr.package.optional);
+    assert_eq!(scan_ocr.package.verify_mode, VerifyMode::ArchiveTree);
+    assert_eq!(
+        scan_ocr.package.url_env.as_deref(),
+        Some("RETAIN_PDF_SCAN_OCR_ARCHIVE_URL")
+    );
+    assert_eq!(scan_ocr.package.max_unpacked_bytes, 335544320);
+    assert_eq!(scan_ocr.package.required_entries.len(), 5);
+    assert_eq!(scan_ocr.package.urls.len(), 1);
+    assert_eq!(
+        scan_ocr.package.archive_sha256,
+        "4e07ecff3d7d122503255d90bfd8ca8914d39e9a4bff07e8b622de128f4b5c9e"
+    );
+    assert_eq!(scan_ocr.package.archive_size, 112698396);
+    assert!(scan_ocr.validate_archive_tree().is_ok());
+    assert!(linux_scan_ocr.package.urls.is_empty());
+    assert_eq!(linux_scan_ocr.package.archive_sha256, "");
+    assert_eq!(linux_scan_ocr.package.archive_size, 0);
+    assert!(linux_scan_ocr.validate_archive_tree().is_err());
     assert_eq!(fonts[0].version, "2.003R");
     assert_eq!(
         fonts[0].package.files[0].sha256,
@@ -218,6 +242,178 @@ fn manifest_parses_with_only_windows_desktop_and_linux_server_typst_assets() {
         ),
         "https://registry.npmmirror.com/@retainpdf/font-source-han-serif-sc/-/font-source-han-serif-sc-2.3.0.tgz"
     );
+}
+
+fn manifest_spec(id: &str, platform: &str) -> AssetSpec {
+    super::manifest::assets_for_platform(&MANIFEST, platform)
+        .into_iter()
+        .find(|spec| spec.id == id)
+        .expect("asset present in the bundled manifest")
+}
+
+fn scan_ocr_tarball(include_onnxruntime: bool) -> Vec<u8> {
+    let mut entries: Vec<(&str, u8, &[u8])> = vec![
+        (
+            "BUNDLE_META.json",
+            b'0',
+            br#"{"schema":"scan_ocr.bundle.v1","platform":"win32-x64","python_abi":"cp311"}"#,
+        ),
+        ("site-packages/rapidocr/__init__.py", b'0', b""),
+        (
+            "site-packages/rapidocr/models/PP-OCRv6_det_small.onnx",
+            b'0',
+            b"det-model",
+        ),
+        (
+            "site-packages/rapidocr/models/PP-OCRv6_rec_small.onnx",
+            b'0',
+            b"rec-model",
+        ),
+    ];
+    if include_onnxruntime {
+        entries.push(("site-packages/onnxruntime/__init__.py", b'0', b""));
+    }
+    npm_tarball(&entries)
+}
+
+#[test]
+fn scan_ocr_is_platform_specific_and_requires_configured_release_metadata() {
+    let win_all = super::manifest::assets_for_platform(&MANIFEST, "win32-x64");
+    let win_scan_ocr = win_all
+        .iter()
+        .find(|spec| spec.id == "scan_ocr")
+        .expect("scan_ocr on win32-x64")
+        .clone();
+    let all = super::manifest::assets_for_platform(&MANIFEST, "linux-x64");
+    let scan_ocr = all
+        .iter()
+        .find(|spec| spec.id == "scan_ocr")
+        .expect("scan_ocr on linux-x64")
+        .clone();
+    let optional = super::DownloadPolicy::from_values(None, Some("on_demand"), false);
+
+    assert!(super::download_allowed(&win_scan_ocr, optional));
+    assert!(!super::download_allowed(&scan_ocr, optional));
+    assert!(super::download_allowed(
+        all.iter().find(|spec| spec.id == "rpr_fit").unwrap(),
+        optional
+    ));
+    let selected = super::select_download_specs(all.clone(), None, optional).unwrap();
+    assert_eq!(
+        selected.iter().map(|spec| spec.id).collect::<Vec<_>>(),
+        ["rpr_fit"]
+    );
+    let error = super::select_download_specs(all, Some(&["scan_ocr".into()]), optional)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("scan_ocr"));
+    assert!(error.contains("verification metadata"));
+
+    let bytes = scan_ocr_tarball(true);
+    let mut configured = scan_ocr;
+    configured.package.urls = vec!["https://example.invalid/scan-ocr.tgz".into()];
+    configured.package.archive_sha256 = sha256(&bytes);
+    configured.package.archive_size = bytes.len() as u64;
+    assert!(configured.validate_archive_tree().is_ok());
+    assert!(super::download_allowed(&configured, optional));
+    let selected =
+        super::select_download_specs(vec![configured], Some(&["scan_ocr".into()]), optional)
+            .unwrap();
+    assert_eq!(
+        selected.iter().map(|spec| spec.id).collect::<Vec<_>>(),
+        ["scan_ocr"]
+    );
+}
+
+#[test]
+fn configured_scan_ocr_accepts_an_environment_archive_source() {
+    const ENV_NAME: &str = "RETAIN_PDF_TEST_SCAN_OCR_ARCHIVE_URL";
+    let bytes = scan_ocr_tarball(true);
+    let mut asset = manifest_spec("scan_ocr", "win32-x64");
+    asset.package.urls.clear();
+    asset.package.archive_sha256 = sha256(&bytes);
+    asset.package.archive_size = bytes.len() as u64;
+    asset.package.url_env = Some(ENV_NAME.to_string());
+    let optional = super::DownloadPolicy::from_values(None, Some("on_demand"), false);
+
+    std::env::remove_var(ENV_NAME);
+    assert!(!super::download_allowed(&asset, optional));
+    std::env::set_var(ENV_NAME, "http://127.0.0.1:9/scan-ocr.tgz");
+    assert!(super::download_allowed(&asset, optional));
+    std::env::remove_var(ENV_NAME);
+}
+
+#[tokio::test]
+async fn configured_scan_ocr_archive_downloads_verifies_and_records_current() {
+    let temp = TempRoot::new("scan-ocr-download");
+    let bytes = scan_ocr_tarball(true);
+    let (base, hits, server) = serve_one("/scan-ocr.tgz".into(), bytes.clone()).await;
+    let mut asset = manifest_spec("scan_ocr", "win32-x64");
+    asset.package.urls = vec![format!("{base}/scan-ocr.tgz")];
+    asset.package.archive_sha256 = sha256(&bytes);
+    asset.package.archive_size = bytes.len() as u64;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("build proxy-free loopback client");
+
+    let installed = super::download::install(temp.path(), &asset, &client, &[])
+        .await
+        .expect("install scan_ocr archive");
+    server.await.unwrap();
+
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        installed,
+        store::root(temp.path()).join("scan_ocr/3.10.0-cp311-win32-x64")
+    );
+    assert!(installed.join("BUNDLE_META.json").is_file());
+    assert_eq!(
+        std::fs::read_to_string(installed.join(".verified-sha256")).unwrap(),
+        asset.package.archive_sha256
+    );
+    assert_eq!(
+        store::installed_dir(temp.path(), &asset),
+        Some(installed.clone())
+    );
+    let current = store::read_current(temp.path());
+    assert_eq!(current["scan_ocr"].version, "3.10.0-cp311");
+    assert_eq!(current["scan_ocr"].dir, "scan_ocr/3.10.0-cp311-win32-x64");
+    let status = status_of(temp.path(), None, std::slice::from_ref(&asset));
+    assert_eq!(status[0].state, "ready");
+    assert_eq!(status[0].bytes_done, bytes.len() as u64);
+    assert!(!store::root(temp.path()).join(".download.lock").exists());
+}
+
+#[tokio::test]
+async fn scan_ocr_archive_rejects_wrong_hash_and_missing_required_entry() {
+    for case in ["hash", "missing-entry"] {
+        let temp = TempRoot::new(case);
+        let bytes = scan_ocr_tarball(case != "missing-entry");
+        let (base, hits, server) = serve_one("/scan-ocr.tgz".into(), bytes.clone()).await;
+        let mut asset = manifest_spec("scan_ocr", "win32-x64");
+        asset.package.urls = vec![format!("{base}/scan-ocr.tgz")];
+        asset.package.archive_sha256 = if case == "hash" {
+            "00".repeat(32)
+        } else {
+            sha256(&bytes)
+        };
+        asset.package.archive_size = bytes.len() as u64;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        let error = super::download::install(temp.path(), &asset, &client, &[])
+            .await
+            .expect_err(case);
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("sha256") || message.contains("required entry"),
+            "{message}"
+        );
+        server.await.unwrap();
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert!(store::read_current(temp.path()).is_empty());
+        assert!(store::installed_dir(temp.path(), &asset).is_none());
+    }
 }
 
 #[test]
@@ -761,9 +957,14 @@ fn optional_policy_and_selection_are_independent_and_test_builds_stay_offline() 
     let all = super::manifest::assets_for_this_machine();
     let optional = DownloadPolicy::from_values(None, Some(" on_demand "), false);
     let selected = select_download_specs(all.clone(), None, optional).unwrap();
+    let expected_optional: Vec<&str> = if super::manifest::current_platform() == "win32-x64" {
+        vec!["rpr_fit", "scan_ocr"]
+    } else {
+        vec!["rpr_fit"]
+    };
     assert_eq!(
         selected.iter().map(|s| s.id).collect::<Vec<_>>(),
-        ["rpr_fit"]
+        expected_optional
     );
     assert!(select_download_specs(all.clone(), Some(&["fonts".into()]), optional).is_err());
     assert!(

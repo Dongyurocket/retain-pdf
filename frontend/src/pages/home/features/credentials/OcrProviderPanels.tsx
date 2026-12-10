@@ -19,10 +19,12 @@ import {
   CREDENTIAL_DOM_IDS,
 } from "./credentials-dom-ids.js";
 import { useCredentialsController } from "./useCredentialsController.js";
-import { useEffect, useState } from "react";
-import { OCR_PROVIDER_DEFINITIONS, fetchOcrProviders, fetchCapabilities,
+import { useEffect, useRef, useState } from "react";
+import { OCR_PROVIDER_DEFINITIONS, fetchOcrProviders,
   PADDLE_ADVANCED_OPTIONS, PADDLE_VL18_OPTIONS, PADDLE_THRESHOLD_OPTIONS, MINERU_ADVANCED_OPTIONS } from "../../composition/external.js";
 import { SettingAlert, SettingDisclosure } from "../settings/OptionFields.jsx";
+import { useCapabilities } from "../settings/use-capabilities.js";
+import { useRuntimeAssets } from "../settings/use-runtime-assets.js";
 
 const CROSS_PAGE_KEYS = ["restructure_pages", "merge_tables", "relevel_titles"];
 
@@ -115,12 +117,28 @@ export function OcrProviderPanels() {
   const { credentials, view, handlers, tokenInputRef, optionInputRef, elementsRef } = useCredentialsController();
   const activeProvider = credentials.ocrProvider;
   const [discovered, setDiscovered] = useState<any[]>([]);
-  const [scanReady, setScanReady] = useState<boolean | null>(null);
   const [draft, setDraft] = useState<Record<string, any>>({});
+  const capability = useCapabilities();
+  // The optional asset only matters while scan_ocr is not ready; a Python ABI
+  // mismatch cannot be repaired by downloading the bundle for another ABI.
+  const scanInstallEligible = capability.capabilities !== null && !capability.scanOcrInstalled
+    && capability.scanOcrReason !== "python_abi_mismatch";
+  const runtime = useRuntimeAssets(scanInstallEligible);
+  const scanReady = capability.capabilities ? capability.scanOcrInstalled : null;
+  const scanOcrReason = capability.scanOcrReason;
+  const scanOcrAsset = runtime.data?.assets.find((asset) => asset.id === "scan_ocr") ?? capability.scanOcrAsset;
+  const [installStatus, setInstallStatus] = useState("");
+  const installationRequested = useRef(false);
+  useEffect(() => {
+    if (installationRequested.current && ["ready", "bundled"].includes(scanOcrAsset?.state ?? "")) {
+      installationRequested.current = false;
+      setInstallStatus("扫描件公式编号识别已就绪，可开启使用");
+      capability.refresh();
+    }
+  }, [scanOcrAsset?.state, capability.refresh]);
   useEffect(() => {
     let cancelled = false;
     fetchOcrProviders().then((items) => { if (!cancelled) setDiscovered(items); }).catch(() => {});
-    fetchCapabilities().then((caps) => { if (!cancelled) setScanReady(caps.ocr?.scan_ocr_installed ?? false); }).catch(() => {});
     return () => { cancelled = true; };
   }, []);
   // The immutable store deep-copies snapshots even for validation-only updates.
@@ -154,6 +172,13 @@ export function OcrProviderPanels() {
     setDraft((previous) => ({ ...previous, [providerId]: { ...previous[providerId], ...patch } }));
     handlers?.resetOcrValidation?.(providerId);
   };
+
+  const scanDownloading = scanOcrAsset?.state === "downloading";
+  const otherDownloading = Boolean(runtime.data?.assets.some((asset) => asset.id !== "scan_ocr" && asset.state === "downloading"));
+  const canInstallScanOcr = !scanReady && scanOcrReason !== "python_abi_mismatch"
+    && scanOcrAsset?.downloadable === true && ["missing", "failed"].includes(scanOcrAsset.state);
+  const scanProgress = scanOcrAsset && scanOcrAsset.bytes_total > 0
+    ? Math.min(100, Math.round(scanOcrAsset.bytes_done / scanOcrAsset.bytes_total * 100)) : null;
 
   return (
     <div className="credential-provider-panels">
@@ -283,6 +308,30 @@ export function OcrProviderPanels() {
                     </SettingAlert> : null}
                   </div>
                   <p className="credential-dialog-note scan-ocr-status">扫描件公式编号增强：<span className={`runtime-asset-state ${scanReady ? "is-ready" : scanReady === false ? "is-missing" : ""}`}>{scanReady === null ? "状态未确认" : scanReady ? "已就绪" : "未启用（可选，不影响常规翻译）"}</span></p>
+                  <div className="scan-ocr-install">
+                    {!scanReady && scanOcrReason === "python_abi_mismatch" ? <p className="credential-dialog-note scan-ocr-install-note" role="status">当前 Python 运行环境版本与扫描公式识别离线包不匹配，暂不可用</p> : null}
+                    {canInstallScanOcr ? <div className="rpr-install-row scan-ocr-install-row">
+                      <span className="credential-dialog-note">{scanOcrAsset?.state === "failed" ? "上次安装失败，可重试。" : "扫描件公式编号识别组件尚未安装，可按需下载。"}</span>
+                      <button type="button" className="app-button secondary" data-scan-ocr-install
+                        disabled={runtime.busy || otherDownloading}
+                        onClick={() => {
+                          installationRequested.current = true;
+                          setInstallStatus("");
+                          void runtime.install(["scan_ocr"]);
+                        }}>
+                        {scanOcrAsset?.state === "failed" ? "重试安装" : "快速安装"}
+                      </button>
+                    </div> : null}
+                    {scanDownloading ? <div className="rpr-install-progress scan-ocr-install-progress" role="status">
+                      <span>正在安装扫描件公式编号识别{scanProgress === null ? ` · ${scanOcrAsset?.bytes_done ?? 0} 字节` : ` · ${scanProgress}%`}</span>
+                      <progress aria-label="扫描件公式编号识别安装进度" value={scanOcrAsset?.bytes_total ? scanOcrAsset.bytes_done : undefined} max={scanOcrAsset?.bytes_total || undefined} />
+                    </div> : null}
+                    {otherDownloading ? <p className="credential-dialog-note">其他运行时资产正在下载，完成后可安装扫描公式识别组件。</p> : null}
+                    {!scanReady && scanOcrAsset && scanOcrAsset.downloadable === false && scanOcrReason !== "python_abi_mismatch"
+                      ? <p className="credential-dialog-note">当前服务未启用该可选资产的在线下载，请联系管理员安装。</p> : null}
+                    {runtime.error ? <SettingAlert tone="error">{runtime.error}</SettingAlert> : null}
+                    {installStatus ? <SettingAlert tone="success">{installStatus}</SettingAlert> : null}
+                  </div>
                 </SettingDisclosure>}
               </> : <SettingDisclosure title="MinerU 高级参数" badge="可选">
                 {advanced(MINERU_ADVANCED_OPTIONS)}

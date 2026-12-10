@@ -52,6 +52,68 @@
   background: var(--bg);
 }
 
+/* 宿主兜底关闭：iframe 尚未 onLoad / onError 时显示在右上角，位置与阅读器内
+ * .reader-close-home-btn 对齐；加载完成后由 SoftReaderHost 隐藏，避免双按钮重叠。 */
+.soft-reader-fallback-close-btn {
+  position: fixed;
+  top: 12px;
+  right: clamp(12px, 2.2vw, 28px);
+  z-index: 10060;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 36px;
+  min-width: 36px;
+  padding: 0 12px 0 10px;
+  border: 1px solid color-mix(in srgb, var(--ink) 8%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--paper) 88%, transparent);
+  box-shadow: 0 10px 28px color-mix(in srgb, var(--shadow-color) 10%, transparent);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  appearance: none;
+  transition: background 0.15s ease, transform 0.12s ease, box-shadow 0.15s ease;
+}
+
+.soft-reader-fallback-close-btn:hover {
+  background: var(--paper);
+  box-shadow: 0 12px 30px color-mix(in srgb, var(--shadow-color) 14%, transparent);
+}
+
+.soft-reader-fallback-close-btn:active {
+  transform: scale(0.97);
+}
+
+.soft-reader-fallback-close-btn:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 40%, transparent);
+  outline-offset: 2px;
+}
+
+.soft-reader-fallback-close-icon {
+  display: block;
+  flex: 0 0 auto;
+}
+
+.soft-reader-fallback-close-label {
+  line-height: 1;
+}
+
+@media (max-width: 520px) {
+  .soft-reader-fallback-close-btn {
+    padding: 0;
+    width: 36px;
+  }
+
+  .soft-reader-fallback-close-label {
+    display: none;
+  }
+}
+
 body.is-soft-reader-open {
   overflow: hidden;
 }
