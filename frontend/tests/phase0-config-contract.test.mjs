@@ -42,7 +42,7 @@ const config = {
 };
 const normalize = (saved) => buildDeveloperConfigWithDefaults({
   saved, normalizeWorkflow: (v) => v || "book", normalizeMathMode: (v) => v || "direct_typst",
-  defaults: { workers: 100, batchSize: 8, classifyBatchSize: 12, compileWorkers: 8, timeoutSeconds: 1800 },
+  defaults: { workers: 0, batchSize: 8, classifyBatchSize: 12, compileWorkers: 8, timeoutSeconds: 1800 },
   defaultModelName: () => "default", defaultModelBaseUrl: () => "https://default.example",
 });
 

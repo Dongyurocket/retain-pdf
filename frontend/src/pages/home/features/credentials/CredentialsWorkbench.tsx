@@ -49,7 +49,7 @@ export function CredentialsWorkbench() {
       value={activeTab}
       onValueChange={(tab) => feature?.activateCredentialTab(tab)}
     >
-      <div className="credential-workbench">
+      <div className="credential-workbench capability-options-form">
         <TabsPrimitive.List
           id={BROWSER_IDS.tabs}
           className={`developer-tabs credential-tabs${setupMode ? " hidden" : ""}`}
@@ -84,7 +84,6 @@ export function CredentialsWorkbench() {
               </section>
               <DeepSeekPanel />
             </div>
-            <AiAskOptionsPanel />
           </TabsPrimitive.Content>
           {/* 不套 TabsPrimitive.Content 的理由见 CredentialsDialog 原注释：
               TaskOptionsPanel 自带 role=tabpanel，再包一层语义重复 */}
@@ -99,6 +98,9 @@ export function CredentialsWorkbench() {
           >
             {setupMode ? "保存并启动" : "保存"}
           </Button>
+        </div>
+        <div hidden={activeTab !== "api"}>
+          <AiAskOptionsPanel />
         </div>
       </div>
     </TabsPrimitive.Root>

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useHomeServices } from "../../home-services-context.js";
 import { normalizeRenderConfig, RENDER_DEFAULTS } from "../../composition/external.js";
-import { NumberField, SelectField, ToggleField } from "./OptionFields.jsx";
+import { NumberField, SelectField, SettingAlert, SettingDisclosure, SettingSection, ToggleField } from "./OptionFields.jsx";
 import { useCapabilities } from "./use-capabilities.js";
 
 export const RENDER_MODES = [
@@ -19,7 +19,7 @@ export function RenderOptionFields({ value, onChange, active = true, compact = f
   const select = (key: string, label: string, choices: readonly (readonly [string | number, string])[]) =>
     <SelectField label={label} value={value[key]} choices={choices} onChange={(next) => onChange({ [key]: next })} />;
   return <div className={compact ? "credential-card-grid credential-card-grid-compact render-option-fields is-compact" : "credential-card-grid credential-card-grid-compact render-option-fields"}>
-    <div className="credential-card">
+    <SettingSection title={compact ? "排版参数" : "核心排版"}>
       <SelectField label="排版引擎" value={value.engine} onChange={(engine) => onChange({ engine })}>
         <option value="typst">Typst</option>
         <option value="rpr_fit" disabled={!rprAvailable}>rpr_fit{rprAvailable ? "" : "（不可用）"}</option>
@@ -33,8 +33,8 @@ export function RenderOptionFields({ value, onChange, active = true, compact = f
       <NumberField label="正文行距系数" value={value.bodyLeadingFactor} min={0.01} onChange={(bodyLeadingFactor) => onChange({ bodyLeadingFactor })} />
       {select("tocMode", "目录处理", [["reflow", "随正文重排目录"], ["replace", "目录原位矢量替换"]])}
       <ToggleField label="符号表原位替换" value={value.symbolReplace} onChange={(symbolReplace) => onChange({ symbolReplace })} />
-    </div>
-    {!compact ? <div className="credential-card">
+    </SettingSection>
+    {!compact ? <SettingSection title="字体与版面微调">
       <label className="credential-option-field"><span>中文字体族（预设或自定义）</span>
         <input aria-label="中文字体族" list="render-font-presets" required value={value.typstFontFamily}
           onChange={(event) => onChange({ typstFontFamily: event.target.value })} />
@@ -44,10 +44,9 @@ export function RenderOptionFields({ value, onChange, active = true, compact = f
       </label>
       <p className="credential-dialog-note">rpr_fit 仅支持思源宋体 / Noto 宋体；自定义字体需在运行环境中安装。</p>
       {select("fontUnifyMode", "字号统一策略", [["role_min", "同角色统一最小字号"], ["off", "保留各文本字号"]])}
-      <SelectField label="PDF 压缩 DPI" value={value.pdfCompressDpi} choices={[[0, "不压缩"], [150, "150 DPI"], [200, "200 DPI"], [300, "300 DPI"]]}
+      <SelectField label="PDF 压缩 DPI" value={value.pdfCompressDpi} choices={[[0, "0 = 无损原图（推荐）"], [150, "150 DPI"], [200, "200 DPI"], [300, "300 DPI"]]}
         onChange={(dpi) => onChange({ pdfCompressDpi: Number(dpi) })} />
-      <details>
-        <summary>高级排版参数</summary>
+      <SettingDisclosure title="高级排版参数" badge="进阶">
         <NumberField label="编译并发（0 自动）" value={value.compileWorkers} step="1" onChange={(compileWorkers) => onChange({ compileWorkers })} />
         {([
           ["innerBboxShrinkX", "文本框水平收缩"], ["innerBboxShrinkY", "文本框垂直收缩"],
@@ -55,8 +54,8 @@ export function RenderOptionFields({ value, onChange, active = true, compact = f
         ] as const).map(([key, label]) => <NumberField key={key} label={label} value={value[key]} onChange={(next) => onChange({ [key]: next })} />)}
         {value.engine === "rpr_fit" ? <SelectField label="rpr_fit 正文字重" value={value.rprFontWeight}
           choices={[[300, "300 细体"], [400, "400 常规"]]} onChange={(weight) => onChange({ rprFontWeight: Number(weight) })} /> : null}
-      </details>
-    </div> : null}
+      </SettingDisclosure>
+    </SettingSection> : null}
   </div>;
 }
 
@@ -81,12 +80,13 @@ export function RenderOptionsPanel({ active = true }) {
     finally { setPending(false); }
   }
   return <form onSubmit={save} className="capability-options-form" data-render-options-panel>
-    <p className="credential-dialog-note">适用于后续任务；已有译文可通过“调整排版”原地重渲染。<span data-render-nondefault>{nonDefault ? `已自定义 ${nonDefault} 项` : "默认参数"}</span></p>
+    <p className="credential-dialog-note">适用于后续任务；已有译文可通过“调整排版”原地重渲染。</p>
     <RenderOptionFields value={value} onChange={(patch) => setValue((previous) => ({ ...previous, ...patch }))} active={active} />
-    <div className="actions">
+    <div className="capability-actions-bar">
+      <span className="setting-section-badge" data-render-nondefault>{nonDefault ? `自定义 ${nonDefault} 项` : "默认参数"}</span>
       <button type="button" className="app-button secondary" onClick={() => { setValue({ ...RENDER_DEFAULTS }); setStatus("已恢复默认值，保存后生效。"); }}>恢复默认</button>
       <button type="submit" className="app-button" disabled={pending}>{pending ? "保存中…" : "保存渲染设置"}</button>
     </div>
-    <p role="status">{status}</p>
+    {status ? <SettingAlert tone={status.includes("已保存") ? "success" : "status"}>{status}</SettingAlert> : null}
   </form>;
 }

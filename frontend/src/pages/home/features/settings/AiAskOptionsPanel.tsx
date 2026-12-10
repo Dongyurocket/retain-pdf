@@ -19,8 +19,9 @@ export function AiAskOptionsPanel() {
     } catch (error) { setStatus(error.message); }
     finally { setBusy(false); }
   }
-  return <details className="credential-card" data-ai-ask-options>
-    <summary>阅读 AI 问答独立模型（默认复用翻译模型）</summary>
+  return <details className="credential-card setting-disclosure ai-ask-disclosure" data-ai-ask-options>
+    <summary><span>阅读 AI 问答独立模型</span><span className="setting-disclosure-badge">默认复用翻译模型</span></summary>
+    <p className="credential-dialog-note">此处单独保存 AI 问答配置，不会覆盖上方 API 设置的主保存内容。</p>
     <ToggleField label="AI 问答使用独立模型" value={value.useSeparateModel} onChange={(useSeparateModel) => change({ useSeparateModel })} />
     <p className="credential-dialog-note">关闭时复用翻译模型。启用后使用下列独立凭据；模型名与 Base URL 留空时使用应用默认值。Full URL 优先于 Base URL。</p>
     <fieldset disabled={!value.useSeparateModel}>

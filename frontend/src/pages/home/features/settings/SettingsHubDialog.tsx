@@ -51,6 +51,59 @@ function IconBook(props) {
     </svg>
   );
 }
+function IconTranslation(props) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" {...props}>
+      <path d="M4 4.5h10a2 2 0 0 1 2 2v13H6a2 2 0 0 0-2 2v-17Z" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" />
+      <path d="M8 9h4M8 12h3M18 7l3 9m-5 0h4m-3-3h3" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+    </svg>
+  );
+}
+function IconRender(props) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" {...props}>
+      <path d="M4 5h16M4 12h16M4 19h16" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+      <circle cx="9" cy="5" r="2" fill="var(--paper)" stroke="currentColor" strokeWidth="1.7" />
+      <circle cx="15" cy="12" r="2" fill="var(--paper)" stroke="currentColor" strokeWidth="1.7" />
+      <circle cx="8" cy="19" r="2" fill="var(--paper)" stroke="currentColor" strokeWidth="1.7" />
+    </svg>
+  );
+}
+function IconRuntime(props) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" {...props}>
+      <rect x="4" y="4" width="16" height="6" rx="1.5" stroke="currentColor" strokeWidth="1.7" />
+      <rect x="4" y="14" width="16" height="6" rx="1.5" stroke="currentColor" strokeWidth="1.7" />
+      <path d="M7 7h.01M7 17h.01M10 7h7M10 17h7" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+    </svg>
+  );
+}
+function IconGlossary(props) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" {...props}>
+      <path d="M5 4h14v16H5zM8 8h8M8 12h8M8 16h5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M3 6v14a2 2 0 0 0 2 2h14" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+    </svg>
+  );
+}
+function IconAppearance(props) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" {...props}>
+      <path d="M12 3a9 9 0 1 0 9 9c0-.5-.04-1-.12-1.48a5 5 0 0 1-6.4-6.4A9 9 0 0 0 12 3Z" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" />
+      <circle cx="8.5" cy="10" r="1.1" fill="currentColor" />
+      <circle cx="11.5" cy="7.2" r="1.1" fill="currentColor" />
+      <circle cx="15.2" cy="9" r="1.1" fill="currentColor" />
+    </svg>
+  );
+}
+function IconUpdates(props) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" {...props}>
+      <path d="M20 7v5h-5M4 17v-5h5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M5.6 9a7 7 0 0 1 11.7-2L20 12M4 12l2.7 5a7 7 0 0 0 11.7-2" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
 function IconPalette(props) {
   return (
     <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" {...props}>
@@ -72,12 +125,12 @@ function IconUpdate(props) {
 
 const TABS = [
   { id: "api", label: "API 设置", Icon: IconKey },
-  { id: "translation", label: "翻译与 Agent", Icon: IconBook },
-  { id: "rendering", label: "渲染与排版", Icon: IconPalette },
-  { id: "runtime", label: "运行与存储", Icon: IconUpdate },
-  { id: "glossary", label: "词表", Icon: IconBook },
-  { id: "appearance", label: "外观", Icon: IconPalette },
-  { id: "update", label: "更新", Icon: IconUpdate },
+  { id: "translation", label: "翻译与 Agent", Icon: IconTranslation },
+  { id: "rendering", label: "渲染与排版", Icon: IconRender },
+  { id: "runtime", label: "运行与存储", Icon: IconRuntime },
+  { id: "glossary", label: "词表", Icon: IconGlossary },
+  { id: "appearance", label: "外观", Icon: IconAppearance },
+  { id: "update", label: "更新", Icon: IconUpdates },
 ];
 
 const PANE_HEADS = {

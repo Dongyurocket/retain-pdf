@@ -60,13 +60,25 @@ async function settings(page, tab) {
 // legacy drawers and old homepage controls, so it timed out before most states.
 // Preserve the states' intent and add the Phase 1 configuration UI.
 const STATES = [
+  { name: "settings-mobile", viewport: { width: 390, height: 844 }, url: "/index.html?mock=done", prepare: async (page) => {
+    await settings(page, "rendering");
+    const bounds = await page.locator("#app-settings-dialog").boundingBox();
+    if (!bounds || bounds.x < 0 || bounds.y < 0 || bounds.x + bounds.width > 390 || bounds.y + bounds.height > 844) {
+      throw new Error("窄屏设置弹窗超出视口");
+    }
+    const overflowing = await page.locator(".app-settings-pane").evaluate((pane) => pane.scrollWidth > pane.clientWidth + 1);
+    if (overflowing) throw new Error("窄屏设置内容出现横向溢出");
+    const toggle = page.getByLabel("符号表原位替换", { exact: true });
+    const rowDisplay = await toggle.evaluate((input) => getComputedStyle(input.closest("label")).display);
+    if (rowDisplay !== "flex") throw new Error("胶囊开关未按水平行布局");
+  } },
   { name: "settings-desktop-runtime", desktop: true, url: "/index.html?mock=done", prepare: async (page) => {
     await settings(page, "runtime");
     await page.getByText("桌面本地运行环境", { exact: true }).waitFor();
     await page.getByLabel("最大并发任务数（1–8）").fill("6");
     await page.getByLabel("渲染中间缓存保留", { exact: true }).selectOption("14");
     await page.getByRole("button", { name: "保存运行设置", exact: true }).click();
-    await page.getByRole("button", { name: "重启本地后端服务", exact: true }).scrollIntoViewIfNeeded();
+    await page.getByRole("button", { name: "保存并重启本地后端服务", exact: true }).scrollIntoViewIfNeeded();
   } },
   { name: "settings-runtime", url: "/index.html?mock=done", prepare: async (page) => {
     await settings(page, "runtime");
@@ -78,7 +90,12 @@ const STATES = [
     await page.getByLabel("AI 问答使用独立模型").check();
     await page.getByLabel("AI 模型名称", { exact: true }).fill("reader-model");
     await page.getByLabel("AI Full URL", { exact: true }).fill("https://reader.example/v1/chat/completions");
-    await page.locator("[data-ai-ask-options]").scrollIntoViewIfNeeded();
+    await page.getByLabel("AI Full URL", { exact: true }).blur();
+    await page.mouse.move(0, 0);
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForTimeout(300);
+    await page.locator(".app-settings-pane").evaluate((pane) => { pane.scrollTop = pane.scrollHeight; });
+    await page.waitForTimeout(200);
   } },
   { name: "home-favorite-edit", url: "/index.html?mock=done", prepare: async (page) => {
     await page.locator("#library-top-tab-favorites").click();
@@ -205,7 +222,7 @@ const browser = await chromium.launch();
 let failures = 0;
 try {
   for (const state of STATES) {
-    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const page = await browser.newPage({ viewport: state.viewport ?? { width: 1440, height: 900 } });
     await page.clock.install({ time: FIXED_TIME });
     await page.addInitScript(() => {
       // Only local mock credentials; never send a real model request.

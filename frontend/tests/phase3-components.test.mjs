@@ -16,6 +16,7 @@ const { act } = React;
 const { createRoot } = await import("react-dom/client");
 const { RuntimeOptionsPanel } = await import("../src/pages/home/features/settings/RuntimeOptionsPanel.jsx");
 const { AiAskOptionsPanel } = await import("../src/pages/home/features/settings/AiAskOptionsPanel.jsx");
+const { NumberField, SettingAlert } = await import("../src/pages/home/features/settings/OptionFields.jsx");
 const { ReaderSelectionToolbar } = await import("../src/pages/reader/components/react-pdf/ReaderSelectionToolbar.jsx");
 const { ReaderFavoritesPanel } = await import("../src/pages/reader/components/react-pdf/ReaderFavoritesPanel.jsx");
 const { FavoritesView } = await import("../src/pages/home/features/library/favorites/FavoritesView.jsx");
@@ -54,6 +55,44 @@ async function input(element, value) {
 }
 const favorite = { favorite_id: "fav-3", document_id: "doc-3", job_id: "phase3-job", page_idx: 0,
   block_id: "b3", quote_text: "source excerpt", note: "before" };
+
+test("numeric drafts allow clearing without propagating NaN and follow external resets", async () => {
+  const changes = [];
+  const before = console.error;
+  const errors = [];
+  console.error = (...args) => { errors.push(args.join(" ")); };
+  const props = { label: "数字草稿", value: 4, onChange: (value) => changes.push(value) };
+  const panel = await mount(NumberField, props);
+  try {
+    const field = document.querySelector('input[aria-label="数字草稿"]');
+    await input(field, "");
+    assert.equal(field.value, "");
+    assert.deepEqual(changes, []);
+    await input(field, "6");
+    assert.deepEqual(changes, [6]);
+    await panel.render({ ...props, value: 6 });
+    await input(field, "");
+    await act(async () => field.dispatchEvent(new Event("focusout", { bubbles: true })));
+    assert.equal(field.value, "6", "leaving an empty draft restores the last valid value");
+    await input(field, "");
+    await panel.render({ ...props, value: 2 });
+    assert.equal(field.value, "2");
+    assert.deepEqual(changes, [6]);
+    assert.deepEqual(errors, [], "numeric editing must not emit controlled-input warnings");
+  } finally { await panel.stop(); console.error = before; }
+});
+
+test("setting alerts retain status and alert semantics for all tones", async () => {
+  const panel = await mount(SettingAlert, { children: "提示", tone: "status" });
+  try {
+    for (const tone of ["status", "success", "warning", "error"]) {
+      await panel.render({ children: "提示", tone });
+      const message = document.querySelector(".setting-alert");
+      assert.equal(message.getAttribute("role"), ["warning", "error"].includes(tone) ? "alert" : "status");
+      if (tone !== "status") assert.ok(message.classList.contains(`setting-alert-${tone}`));
+    }
+  } finally { await panel.stop(); }
+});
 
 test("runtime assets exposes progress/retry, polls to readiness, stops when hidden and hides desktop controls on Web", async () => {
   const before = globalThis.fetch;

@@ -303,6 +303,7 @@ export function TaskOptionsPanel({ hidden = false } = {}) {
             </button>
           </div>
         </section>
+        <p className="setting-guidance">翻译记忆、专业规则与多轮 Agent 配置请前往「翻译与 Agent」设置页。</p>
       </div>
     </section>
   );

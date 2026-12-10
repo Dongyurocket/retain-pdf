@@ -10,8 +10,8 @@ const { normalizeDesktopRuntimeSettings } = require("./runtime-settings.js");
 const { createDesktopConfigStore } = require("./desktop-config.js");
 const { buildBackendEnv } = require("./backend-env.js");
 const { createBackendRestarter, stopOwnedChild } = require("./backend-restart.js");
-const defaults = { trustEnvProxy: true, deepseekStream: false, allowPrivateProviderUrls: false,
-  maxRunningJobs: 4, derivedCacheRetentionDays: 0, translationCacheTtlDays: 90 };
+const defaults = { trustEnvProxy: true, deepseekStream: true, allowPrivateProviderUrls: false,
+  maxRunningJobs: 4, derivedCacheRetentionDays: 14, translationCacheTtlDays: 90 };
 const settings = { trustEnvProxy: false, deepseekStream: true, allowPrivateProviderUrls: true,
   maxRunningJobs: 8, derivedCacheRetentionDays: 14, translationCacheTtlDays: 365 };
 const envOptions = { backendRoot: "C:/backend", pythonRuntime: { command: "python" },
@@ -55,10 +55,10 @@ test("backend env injects all runtime switches, ignores arbitrary env and resets
   assert.equal(env.RUST_API_BIND_HOST, "127.0.0.1");
   const fallback = buildBackendEnv(envOptions);
   assert.equal(fallback.PDF_TRANSLATOR_TRUST_ENV_PROXY, "1");
-  assert.equal(fallback.PDF_TRANSLATOR_DEEPSEEK_STREAM, "0");
+  assert.equal(fallback.PDF_TRANSLATOR_DEEPSEEK_STREAM, "1");
   assert.equal(fallback.RUST_API_ALLOW_PRIVATE_PROVIDER_URLS, "0");
   assert.equal(fallback.RUST_API_MAX_RUNNING_JOBS, "4");
-  assert.equal(fallback.RUST_API_DERIVED_CACHE_RETENTION_DAYS, "0");
+  assert.equal(fallback.RUST_API_DERIVED_CACHE_RETENTION_DAYS, "14");
   assert.equal(fallback.RETAIN_TRANSLATION_UNIT_CACHE_TTL_DAYS, "90");
 });
 

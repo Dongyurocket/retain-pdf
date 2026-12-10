@@ -30,9 +30,17 @@ const { askLibraryAi } = await import("../src/js/api/ai.js");
 const { fetchRuntimeAssets, downloadRuntimeAssets } = await import("../src/js/api/runtime-assets.js");
 const { patchFavorite, createFavorite, fetchFavorites, deleteFavorite } = await import("../src/js/api/favorites.js");
 const { createReaderDataPort } = await import("../src/js/reader/data-port.js");
+const { normalizeDesktopRuntimeSettings } = await import("../src/js/config/runtime-settings.js");
 const { setRuntimeConfig } = await import("../src/js/config/runtime.js");
 const ai = { useSeparateModel: true, model: "ask-model", apiKey: "separate-key",
   baseUrl: "https://ask.example/v1", url: "https://ask.example/full/chat" };
+
+test("frontend desktop runtime defaults use 14-day derived retention and streaming", () => {
+  assert.equal(normalizeDesktopRuntimeSettings().derivedCacheRetentionDays, 14);
+  assert.equal(normalizeDesktopRuntimeSettings().deepseekStream, true);
+  assert.equal(normalizeDesktopRuntimeSettings({ derivedCacheRetentionDays: 0, deepseekStream: false }).derivedCacheRetentionDays, 0);
+  assert.equal(normalizeDesktopRuntimeSettings({ derivedCacheRetentionDays: 0, deepseekStream: false }).deepseekStream, false);
+});
 
 test("AI independent config survives Web/Desktop shadows, ordinary saves and disabled-model fallback", async () => {
   const browser = { modelApiKey: "translate-key", model: "translate-model", url: "https://translation.example/chat", aiAskConfig: ai };
@@ -163,11 +171,11 @@ test("desktop runtime UI saves all six settings and invokes the real restart bri
     await select(selects[0], "30"); await select(selects[1], "365");
     await click(button("保存运行设置"));
     assert.deepEqual(store.loadDesktopConfig().desktopRuntimeConfig, {
-      trustEnvProxy: false, deepseekStream: true, allowPrivateProviderUrls: true,
+      trustEnvProxy: false, deepseekStream: false, allowPrivateProviderUrls: true,
       maxRunningJobs: 8, derivedCacheRetentionDays: 30, translationCacheTtlDays: 365,
     });
     assert.match(host.textContent, /重启本地服务生效/);
-    await click(button("重启本地后端服务"));
+    await click(button("保存并重启本地后端服务"));
     assert.equal(commands.at(-1), "restart_backend");
     assert.match(host.textContent, /设置已生效/);
     await React.act(async () => desktop.savePersistedDesktopConfig({ desktopRuntimeConfig: { maxRunningJobs: 6 } }));

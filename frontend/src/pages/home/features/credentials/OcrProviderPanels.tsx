@@ -209,14 +209,14 @@ export function OcrProviderPanels() {
                 changed,
               ))}
             {provider.id === "paddle" ? <>
-            {structure ? <p className="credential-dialog-note">PP-StructureV3 使用固定识别参数；V4 识别与后处理选项适用于 PaddleOCR-VL 模型。</p> : <details>
+            {structure ? <p className="credential-dialog-note">PP-StructureV3 使用固定识别参数；V4 识别与后处理选项适用于 PaddleOCR-VL 模型。</p> : <details className="setting-disclosure">
               <summary>V4 识别与后处理参数</summary>
               {advanced(PADDLE_ADVANCED_OPTIONS)}
               {vl18 && ["restructure_pages", "merge_tables", "relevel_titles"].some((key) => current[key] === true)
-                ? <p role="alert" className="credential-dialog-note">警告：PaddleOCR-VL-1.8 在 ≥2 页时开启跨页后处理，可能触发约 100× 耗时的 CPU 后处理模型，并有跨页合表风险。</p> : null}
-              {vl18 ? <>{advanced(PADDLE_VL18_OPTIONS)}<details><summary>版面变形阈值</summary>{advanced(PADDLE_THRESHOLD_OPTIONS)}</details></> : null}
+                ? <p role="alert" className="setting-alert setting-alert-warning">警告：PaddleOCR-VL-1.8 在 ≥2 页时开启跨页后处理，可能触发约 100× 耗时的 CPU 后处理模型，并有跨页合表风险。</p> : null}
+              {vl18 ? <>{advanced(PADDLE_VL18_OPTIONS)}<details className="setting-disclosure"><summary>版面变形阈值</summary>{advanced(PADDLE_THRESHOLD_OPTIONS)}</details></> : null}
             </details>}
-              <p className="credential-dialog-note">扫描件公式编号识别（ocr_crop）：{scanReady === null ? "状态未确认" : scanReady ? "已就绪" : "未安装可选组件"}</p>
+              <p className="credential-dialog-note scan-ocr-status">扫描件公式编号识别（ocr_crop）：<span className={`runtime-asset-state ${scanReady ? "is-ready" : scanReady === false ? "is-missing" : ""}`}>{scanReady === null ? "状态未确认" : scanReady ? "已就绪" : "未安装可选组件"}</span></p>
             </> : <details><summary>MinerU 高级参数</summary>{advanced(MINERU_ADVANCED_OPTIONS)}
               <p className="credential-dialog-note">no_cache / cache_tolerance 仅远程 URL 生效，本地文件上传不使用这两个参数。</p>
             </details>}

@@ -7,6 +7,25 @@
 
 ## [Unreleased]
 
+## [v5.0.1] - 2026-12-10
+
+### 优化与修复
+
+- **设置中心 UI 壳层与统一表单原语重构**：
+  - 将设置弹窗放宽至 `940×680`（含窄屏响应式布局），为 7 个分类 Tab 配备独立语义图标；严格保留既有 `#app-settings-dialog`、`[data-settings-tab]` 与 `forceMount + hidden` DOM 契约。
+  - 统一 `OptionFields` 表单控件（`36px` 控件高度、现代胶囊开关 Pill Switch、带展开指示箭头的 `SettingDisclosure` 折叠区、四态 `SettingAlert` 提示条与底部 `.capability-actions-bar` 动作栏），修复 `NumberField` 临时清空输入时的边界态；全部样式使用语义 CSS Token。
+  - 重构渲染与排版、翻译与 Agent、运行与存储、OCR V4 及 AI 独立模型面板排版，增加跨 Tab 引导并明确区分 AI 独立保存按钮与主保存按钮。
+- **默认配置优选调优**：
+  - `DEFAULT_WORKERS` 调整为 `0`（自动并发，避免通用/本地端点触发 429 限流）。
+  - 桌面端 `derivedCacheRetentionDays` 默认调整为 `14` 天（自动回收过期渲染中间缓存），`deepseekStream` 默认调整为 `true`（开启流式请求提升长任务稳定性）。
+
+### 验证
+
+- `npm --prefix frontend run typecheck`、`npm --prefix frontend test`（`839 passed`）、`npm --prefix frontend run visual:check`（`26/26 passed` 零差异）。
+- `npm --prefix desktop test`（`35 passed`）与 `npm --prefix desktop run verify-frontend-sync` 通过。
+
+[v5.0.1]: https://github.com/Dongyurocket/retain-pdf/releases/tag/v5.0.1
+
 ## [v5.0.0] - 2026-12-10
 
 ### 新增

@@ -1,4 +1,39 @@
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
+
+const ALERT_CLASSES = {
+  status: "setting-alert",
+  success: "setting-alert setting-alert-success",
+  warning: "setting-alert setting-alert-warning",
+  error: "setting-alert setting-alert-error",
+};
+
+export function SettingSection({ title, description, badge, children, className = "", ...attributes }: {
+  title: string; description?: string; badge?: ReactNode; children: ReactNode; className?: string;
+  [attribute: `data-${string}`]: string | undefined;
+}) {
+  return <section className={`credential-card setting-section ${className}`.trim()} {...attributes}>
+    <header className="setting-section-head">
+      <div><h3>{title}</h3>{description ? <p>{description}</p> : null}</div>
+      {badge ? <span className="setting-section-badge">{badge}</span> : null}
+    </header>
+    {children}
+  </section>;
+}
+
+export function SettingDisclosure({ title, badge, children, className = "" }: {
+  title: string; badge?: ReactNode; children: ReactNode; className?: string;
+}) {
+  return <details className={`setting-disclosure ${className}`.trim()}>
+    <summary><span>{title}</span>{badge ? <span className="setting-disclosure-badge">{badge}</span> : null}</summary>
+    <div className="setting-disclosure-content">{children}</div>
+  </details>;
+}
+
+export function SettingAlert({ tone = "status", children }: {
+  tone?: "status" | "success" | "warning" | "error"; children: ReactNode;
+}) {
+  return <p className={ALERT_CLASSES[tone]} role={tone === "warning" || tone === "error" ? "alert" : "status"}>{children}</p>;
+}
 
 export function SelectField({ label, value, onChange, choices, children }: {
   label: string; value: string | number; onChange: (value: string) => void;
@@ -15,16 +50,28 @@ export function SelectField({ label, value, onChange, choices, children }: {
 export function NumberField({ label, value, onChange, min = 0, max, step = "any" }: {
   label: string; value: number; onChange: (value: number) => void; min?: number; max?: number; step?: string;
 }) {
+  // Keep an empty editing draft local so NaN never reaches configuration state.
+  const [draft, setDraft] = useState<string | null>(null);
+  useEffect(() => { setDraft(null); }, [value]);
   return <label className="credential-option-field"><span>{label}</span>
-    <input aria-label={label} type="number" min={min} max={max} step={step} required value={value}
-      onChange={(event) => onChange(event.target.valueAsNumber)} />
+    <input aria-label={label} type="number" min={min} max={max} step={step}
+      value={draft ?? (Number.isFinite(value) ? value : "")}
+      onBlur={() => setDraft(null)}
+      onChange={(event) => {
+        setDraft(event.target.value);
+        if (Number.isFinite(event.target.valueAsNumber)) onChange(event.target.valueAsNumber);
+      }} />
   </label>;
 }
 
 export function ToggleField({ label, value, onChange }: {
   label: string; value: boolean; onChange: (value: boolean) => void;
 }) {
-  return <label className="credential-option-field">
-    <span><input type="checkbox" checked={value} onChange={(event) => onChange(event.target.checked)} /> {label}</span>
+  return <label className="credential-option-field setting-toggle-field">
+    <span>{label}</span>
+    <span className="setting-pill-switch">
+      <input type="checkbox" aria-label={label} checked={value} onChange={(event) => onChange(event.target.checked)} />
+      <span className="setting-pill-track" aria-hidden="true"><span /></span>
+    </span>
   </label>;
 }

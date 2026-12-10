@@ -4,9 +4,10 @@ import {
   normalizeDesktopRuntimeSettings, persistedDesktopSnapshot, restartDesktopBackend,
   savePersistedDesktopConfig, type RuntimeAssets,
 } from "../../composition/external.js";
-import { NumberField, SelectField, ToggleField } from "./OptionFields.jsx";
+import { NumberField, SelectField, SettingSection, ToggleField } from "./OptionFields.jsx";
 
 const STATE_LABELS = { bundled: "应用内置", ready: "已就绪", missing: "未安装", downloading: "下载中", failed: "下载失败" };
+const STATE_CLASSES = { bundled: "is-ready", ready: "is-ready", missing: "is-missing", downloading: "is-downloading", failed: "is-error" };
 
 export function DesktopRuntimeOptions() {
   const [value, setValue] = useState(() => normalizeDesktopRuntimeSettings(persistedDesktopSnapshot()?.desktopRuntimeConfig));
@@ -37,26 +38,27 @@ export function DesktopRuntimeOptions() {
     } catch (error) { setStatus(error.message); }
     finally { setBusy(false); }
   }
-  return <section className="credential-card" data-desktop-runtime-options>
-    <h4>桌面本地运行环境</h4>
+  return <SettingSection title="桌面本地运行环境" className="runtime-settings-section" data-desktop-runtime-options="">
     <p className="credential-dialog-note">仅作用于桌面本地服务。重启会中断当前正在执行的任务，请等待任务完成后操作。</p>
     <ToggleField label="使用系统代理" value={value.trustEnvProxy} onChange={(trustEnvProxy) => change({ trustEnvProxy })} />
     <ToggleField label="DeepSeek / LLM 流式请求" value={value.deepseekStream} onChange={(deepseekStream) => change({ deepseekStream })} />
     <ToggleField label="允许连接本地或局域网私网端点" value={value.allowPrivateProviderUrls} onChange={(allowPrivateProviderUrls) => change({ allowPrivateProviderUrls })} />
     <p className="credential-dialog-note">私网连接仅用于桌面单机的本地 / 内网 Ollama 或 PaddleOCR 服务。</p>
-    <NumberField label="最大并发任务数（1–8）" value={value.maxRunningJobs} min={1} max={8} step="1" onChange={(maxRunningJobs) => change({ maxRunningJobs })} />
-    <SelectField label="渲染中间缓存保留" value={value.derivedCacheRetentionDays}
+    <div className="runtime-settings-grid">
+      <NumberField label="最大并发任务数（1–8）" value={value.maxRunningJobs} min={1} max={8} step="1" onChange={(maxRunningJobs) => change({ maxRunningJobs })} />
+      <SelectField label="渲染中间缓存保留" value={value.derivedCacheRetentionDays}
       choices={[[0, "永久"], [7, "7 天"], [14, "14 天"], [30, "30 天"]]}
       onChange={(next) => change({ derivedCacheRetentionDays: Number(next) })} />
-    <SelectField label="翻译 / 领域 / Agent 缓存 TTL" value={value.translationCacheTtlDays}
+      <SelectField label="翻译 / 领域 / Agent 缓存 TTL" value={value.translationCacheTtlDays}
       choices={[[30, "30 天"], [90, "90 天"], [365, "365 天"]]}
       onChange={(next) => change({ translationCacheTtlDays: Number(next) })} />
-    <div className="actions">
+    </div>
+    <div className="capability-actions-bar runtime-actions">
       <button type="button" className="app-button secondary" disabled={busy} onClick={() => save()}>保存运行设置</button>
-      <button type="button" className="app-button" disabled={busy} onClick={() => save(true)}>重启本地后端服务</button>
+      <button type="button" className="app-button" disabled={busy} onClick={() => save(true)}>保存并重启本地后端服务</button>
     </div>
     <p role="status">{status}</p>
-  </section>;
+  </SettingSection>;
 }
 
 export function RuntimeOptionsPanel({ active = true }) {
@@ -97,11 +99,10 @@ export function RuntimeOptionsPanel({ active = true }) {
     finally { setBusy(false); }
   }
   return <div className="capability-options-form" data-runtime-options-panel>
-    <section className="credential-card">
-      <h4>运行时资产</h4>
+    <SettingSection title="运行时资产" className="runtime-assets-section">
       {!data && !status ? <p role="status">正在查询运行资产…</p> : null}
       {data?.assets.map((asset) => <article key={asset.id} className="runtime-asset-item">
-        <h5>{asset.title} <span>{STATE_LABELS[asset.state] ?? asset.state}</span></h5>
+        <h5>{asset.title} <span className={["runtime-asset-state", STATE_CLASSES[asset.state]].filter(Boolean).join(" ")}>{STATE_LABELS[asset.state] ?? asset.state}</span></h5>
         <p>版本：{asset.version || "未知"} · 来源：{asset.source || (asset.state === "bundled" ? "随应用内置" : "本机或服务端管理")}</p>
         {asset.state === "downloading" ? <div>
           <progress aria-label={`${asset.title}下载进度`} value={asset.bytes_total > 0 ? asset.bytes_done : undefined} max={asset.bytes_total || undefined} />
@@ -114,7 +115,7 @@ export function RuntimeOptionsPanel({ active = true }) {
       {data && !data.downloads_enabled ? <p className="credential-dialog-note">当前服务未启用在线下载，请由服务端管理员安装缺失资产。</p> : null}
       <button type="button" className="app-button secondary" disabled={busy} onClick={() => setRefresh((previous) => previous + 1)}>刷新资产状态</button>
       <p role="status">{status}</p>
-    </section>
+    </SettingSection>
     {isDesktopRuntime() ? <DesktopRuntimeOptions /> : null}
   </div>;
 }
