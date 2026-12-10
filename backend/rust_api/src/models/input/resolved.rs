@@ -7,6 +7,10 @@ use crate::models::{
 
 pub const DEFAULT_DEEPSEEK_TRANSLATION_WORKERS: i64 = 1000;
 pub const DEFAULT_GENERIC_TRANSLATION_WORKERS: i64 = 4;
+/// Loopback and RFC1918 / IPv6-ULA endpoints are commonly local gateways
+/// (Ollama, one-api, LiteLLM). Fanning 1000 workers at them causes 499 storms
+/// and stalls the whole translation; keep those endpoints at a safe default.
+pub const DEFAULT_LOCAL_TRANSLATION_WORKERS: i64 = 4;
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
 pub struct ResolvedJobSpec {
@@ -45,6 +49,9 @@ impl ResolvedJobSpec {
         if self.translation.workers > 0 {
             return self.translation.workers;
         }
+        if is_local_or_private_endpoint(&self.translation.base_url) {
+            return DEFAULT_LOCAL_TRANSLATION_WORKERS;
+        }
         let model = self.translation.model.to_lowercase();
         let base = self.translation.base_url.to_lowercase();
         if model.contains("deepseek") || base.contains("deepseek.com") {
@@ -52,6 +59,42 @@ impl ResolvedJobSpec {
         } else {
             DEFAULT_GENERIC_TRANSLATION_WORKERS
         }
+    }
+}
+
+fn is_local_or_private_endpoint(base_url: &str) -> bool {
+    base_url_host(base_url).is_some_and(|host| is_local_or_private_host(&host))
+}
+
+fn base_url_host(base_url: &str) -> Option<String> {
+    let trimmed = base_url.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let normalized = if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("http://{trimmed}")
+    };
+    url::Url::parse(&normalized)
+        .ok()
+        .and_then(|url| url.host_str().map(ToOwned::to_owned))
+}
+
+fn is_local_or_private_host(host: &str) -> bool {
+    let normalized = host
+        .trim()
+        .trim_end_matches('.')
+        .trim_matches(&['[', ']'][..])
+        .to_ascii_lowercase();
+    if normalized == "localhost" || normalized.ends_with(".localhost") {
+        return true;
+    }
+    match normalized.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private(),
+        // IPv6 loopback (::1) and unique-local addresses (fc00::/7).
+        Ok(std::net::IpAddr::V6(ip)) => ip.is_loopback() || (ip.segments()[0] & 0xfe00) == 0xfc00,
+        Err(_) => false,
     }
 }
 

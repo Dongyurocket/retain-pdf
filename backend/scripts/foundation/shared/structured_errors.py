@@ -6,10 +6,79 @@ import sys
 import traceback
 from dataclasses import asdict
 from dataclasses import dataclass
+from dataclasses import field
 from typing import Any
 
 
 STRUCTURED_FAILURE_LABEL = "structured failure json"
+TRANSLATION_UNRESOLVED_ITEMS_CODE = "translation_unresolved_items"
+TRANSLATION_UNRESOLVED_ITEMS_SUGGESTION = (
+    "可只重试失败片段，或关闭流式/降低并发后重跑"
+)
+
+_SECRET_ASSIGNMENT_PATTERN = re.compile(
+    r"(?i)\b(authorization|api[_-]?key|access[_-]?token|token|secret|password)\b"
+    r"(\s*[:=]\s*)"
+    r"(?:bearer\s+)?[^\s,;]+"
+)
+_BEARER_PATTERN = re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+")
+_SK_KEY_PATTERN = re.compile(r"\bsk-[A-Za-z0-9_-]{8,}\b")
+
+
+def sanitize_failure_text(text: object, *, limit: int = 280) -> str:
+    """Compact and redact credential-looking values from a failure excerpt."""
+    compact = " ".join(str(text or "").split()).strip()
+    if not compact:
+        return ""
+    compact = _SECRET_ASSIGNMENT_PATTERN.sub(r"\1\2<redacted>", compact)
+    compact = _BEARER_PATTERN.sub("Bearer <redacted>", compact)
+    compact = _SK_KEY_PATTERN.sub("sk-<redacted>", compact)
+    if len(compact) <= limit:
+        return compact
+    return compact[: limit - 1].rstrip() + "…"
+
+
+class TranslationUnresolvedItemsError(RuntimeError):
+    """Raised when the export gate still has untranslated items after retries.
+
+    The exception keeps structured context (`items`, `unresolved_count`,
+    `root_cause`) so the Rust classifier can surface a dedicated failure code
+    instead of the generic `python_unhandled_exception`.
+    """
+
+    failure_code = TRANSLATION_UNRESOLVED_ITEMS_CODE
+
+    def __init__(self, items: list[dict[str, Any]], *, root_cause: str = "") -> None:
+        normalized_items: list[dict[str, Any]] = []
+        raw_excerpts: list[str] = []
+        for raw_item in items or []:
+            if not isinstance(raw_item, dict):
+                continue
+            entry = dict(raw_item)
+            excerpt = str(entry.pop("raw_excerpt", "") or "").strip()
+            if excerpt:
+                raw_excerpts.append(excerpt)
+            page_value = entry.get("page")
+            if page_value is None:
+                try:
+                    page_value = int(entry.get("page_idx", 0) or 0) + 1
+                except (TypeError, ValueError):
+                    page_value = 0
+            try:
+                page = int(page_value)
+            except (TypeError, ValueError):
+                page = 0
+            normalized_items.append(
+                {
+                    "item_id": str(entry.get("item_id", "") or ""),
+                    "page": page,
+                    "reason": str(entry.get("reason", "") or "untranslated"),
+                }
+            )
+        self.items = normalized_items
+        self.unresolved_count = len(normalized_items)
+        self.root_cause = sanitize_failure_text(root_cause or (raw_excerpts[0] if raw_excerpts else ""))
+        super().__init__(f"翻译未完成：{self.unresolved_count} 个片段未解决")
 
 
 @dataclass
@@ -31,6 +100,8 @@ class StructuredFailure:
     raw_exception_type: str
     raw_exception_message: str
     traceback: str
+    unresolved_count: int = 0
+    unresolved_items: list[dict[str, Any]] = field(default_factory=list)
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False, separators=(",", ":"))
@@ -146,7 +217,11 @@ def _failure_category_for(*, failure_code: str, failed_stage: str) -> str:
         "render_failed",
     }:
         return "render"
-    if failed_stage == "translation" or failure_code in {"placeholder_unstable", "translation_protocol_shell"}:
+    if failed_stage == "translation" or failure_code in {
+        "placeholder_unstable",
+        "translation_protocol_shell",
+        TRANSLATION_UNRESOLVED_ITEMS_CODE,
+    }:
         return "translation"
     return "internal"
 
@@ -164,6 +239,7 @@ def _suggestion_for(*, failure_code: str, failure_category: str, provider: str) 
         "upstream_bad_request": "检查请求参数、输入文件和上游接口约束，修正后再重试。",
         "placeholder_unstable": "检查公式占位符保护链和当前批次输入，必要时缩小批次或切换保守模式。",
         "translation_protocol_shell": "检查翻译提示词与模型返回；该错误通常表示模型输出了 JSON/协议外壳而不是纯译文。",
+        TRANSLATION_UNRESOLVED_ITEMS_CODE: TRANSLATION_UNRESOLVED_ITEMS_SUGGESTION,
         "typst_dependency_download_failed": "检查 Typst 依赖源网络连通性，必要时预热依赖或重试。",
         "render_failed": "检查渲染输入、字体和 Typst 编译日志，修正渲染问题后重试。",
         "json_decode_failed": "检查 OCR 原始结果是否完整有效，必要时重新拉取或重新生成。",
@@ -199,11 +275,54 @@ def _build_raw_excerpt(detail: str, raw_traceback: str) -> str:
     return compact[:277].rstrip() + "..."
 
 
+def _classify_unresolved_items_failure(
+    exc: TranslationUnresolvedItemsError,
+    *,
+    raw_traceback: str,
+    provider: str,
+) -> StructuredFailure:
+    root_cause = sanitize_failure_text(exc.root_cause)
+    summary = f"翻译未完成：{exc.unresolved_count} 个片段未解决"
+    detail = root_cause or summary
+    failure_category = "translation"
+    return StructuredFailure(
+        failed_stage="translation",
+        failure_code=exc.failure_code,
+        failure_category=failure_category,
+        provider_stage="",
+        provider_code="",
+        suggestion=_suggestion_for(
+            failure_code=exc.failure_code,
+            failure_category=failure_category,
+            provider=provider,
+        ),
+        raw_excerpt=_build_raw_excerpt(detail, raw_traceback),
+        stage="translation",
+        error_type=exc.failure_code,
+        summary=summary,
+        detail=detail,
+        retryable=True,
+        upstream_host=_extract_upstream_host(detail),
+        provider=provider.strip() or "translation",
+        raw_exception_type=type(exc).__name__,
+        raw_exception_message=str(exc).strip(),
+        traceback=raw_traceback.strip(),
+        unresolved_count=exc.unresolved_count,
+        unresolved_items=list(exc.items),
+    )
+
+
 def classify_exception(exc: BaseException, *, default_stage: str, provider: str = "") -> StructuredFailure:
     raw_traceback = traceback.format_exc()
     exc_type = type(exc).__name__
     message = str(exc).strip()
     detail = message or exc_type
+    if isinstance(exc, TranslationUnresolvedItemsError):
+        return _classify_unresolved_items_failure(
+            exc,
+            raw_traceback=raw_traceback,
+            provider=provider,
+        )
     lowered = f"{exc_type}\n{detail}\n{raw_traceback}".lower()
     stage = infer_failure_stage(default_stage=default_stage, trace_text=raw_traceback, detail=detail)
     upstream_host = _extract_upstream_host(f"{detail}\n{raw_traceback}")

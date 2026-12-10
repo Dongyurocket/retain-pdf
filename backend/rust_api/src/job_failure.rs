@@ -18,6 +18,149 @@ use self::job_failure_support::{
 };
 
 pub const STRUCTURED_FAILURE_LABEL: &str = "structured failure json";
+pub const TRANSLATION_UNRESOLVED_ITEMS_CODE: &str = "translation_unresolved_items";
+
+#[derive(Debug, serde::Deserialize)]
+struct UnresolvedItemsFailurePayload {
+    #[serde(default)]
+    unresolved_count: Option<u64>,
+    #[serde(default)]
+    unresolved_items: Vec<serde_json::Value>,
+    #[serde(default)]
+    detail: Option<String>,
+    #[serde(default)]
+    root_cause: Option<String>,
+}
+
+fn extract_unresolved_items_payload(haystack: &str) -> Option<UnresolvedItemsFailurePayload> {
+    for line in haystack.lines().rev() {
+        let trimmed = line.trim();
+        let Some(raw_json) = trimmed
+            .strip_prefix(STRUCTURED_FAILURE_LABEL)
+            .and_then(|rest| rest.strip_prefix(':'))
+            .map(str::trim)
+        else {
+            continue;
+        };
+        if raw_json.is_empty() {
+            continue;
+        }
+        let Ok(payload) = serde_json::from_str::<UnresolvedItemsFailurePayload>(raw_json) else {
+            continue;
+        };
+        if payload.unresolved_count.is_some() || !payload.unresolved_items.is_empty() {
+            return Some(payload);
+        }
+    }
+    None
+}
+
+fn count_after_marker(text: &str, marker: &str) -> Option<usize> {
+    let rest = text.split(marker).nth(1)?;
+    let digits: String = rest
+        .chars()
+        .take_while(|character| character.is_ascii_digit())
+        .collect();
+    digits.parse().ok()
+}
+
+/// Count of unresolved translation items carried by the structured failure
+/// payload. Falls back to the legacy export-gate message for older workers.
+pub(crate) fn unresolved_items_count(haystack: &str) -> Option<usize> {
+    let payload = extract_unresolved_items_payload(haystack);
+    payload
+        .as_ref()
+        .and_then(|item| item.unresolved_count)
+        .map(|value| value as usize)
+        .filter(|value| *value > 0)
+        .or_else(|| {
+            payload
+                .as_ref()
+                .map(|item| item.unresolved_items.len())
+                .filter(|value| *value > 0)
+        })
+        .or_else(|| count_after_marker(haystack, "unresolved_translation_count="))
+}
+
+fn classify_unresolved_items_failure(
+    structured: Option<&PythonStructuredFailure>,
+    failed_stage: &str,
+    job: &JobSnapshot,
+    error: &str,
+    haystack: &str,
+    raw_diagnostic: Option<crate::models::domain::JobRawDiagnostic>,
+) -> Option<JobFailureInfo> {
+    let is_structured_code = structured
+        .and_then(|item| item.failure_code.as_deref())
+        .is_some_and(|code| code == TRANSLATION_UNRESOLVED_ITEMS_CODE);
+    // Older workers only logged the export-gate message; keep those jobs out
+    // of the generic `python_unhandled_exception` bucket as well.
+    let is_legacy_gate = haystack.contains("translation export gate blocked");
+    if !is_structured_code
+        && !haystack.contains(TRANSLATION_UNRESOLVED_ITEMS_CODE)
+        && !is_legacy_gate
+    {
+        return None;
+    }
+
+    let payload = extract_unresolved_items_payload(haystack);
+    let count = unresolved_items_count(haystack).unwrap_or(0);
+    let summary = if count > 0 {
+        format!("翻译未完成：{count} 个片段未解决")
+    } else {
+        structured
+            .and_then(|item| item.summary.clone())
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| "翻译未完成：存在未解决片段".to_string())
+    };
+    let root_cause = payload
+        .as_ref()
+        .and_then(|item| item.root_cause.clone().or_else(|| item.detail.clone()))
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            structured
+                .and_then(|item| item.root_cause.clone())
+                .filter(|value| !value.trim().is_empty())
+        })
+        .or_else(|| first_error_excerpt(error, haystack));
+    let stage = structured
+        .and_then(|item| item.failed_stage.clone())
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| {
+            if failed_stage.trim().is_empty() {
+                "translation".to_string()
+            } else {
+                failed_stage.to_string()
+            }
+        });
+    let provider = structured
+        .and_then(|item| item.provider.clone())
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| Some("translation".to_string()));
+    let mut failure = build_failure(
+        stage,
+        TRANSLATION_UNRESOLVED_ITEMS_CODE,
+        None,
+        &summary,
+        root_cause.clone(),
+        true,
+        extract_upstream_host(haystack),
+        provider,
+        Some("可只重试失败片段，或关闭流式/降低并发后重跑".to_string()),
+        select_relevant_log_line(
+            job,
+            error,
+            &[
+                TRANSLATION_UNRESOLVED_ITEMS_CODE,
+                "translation export gate blocked",
+            ],
+        ),
+        root_cause,
+        raw_diagnostic,
+    );
+    failure.failure_category = Some("translation".to_string());
+    Some(failure)
+}
 
 pub fn classify_job_failure(job: &JobSnapshot) -> Option<JobFailureInfo> {
     if !matches!(job.status, JobStatusKind::Failed) {
@@ -40,6 +183,17 @@ pub fn classify_job_failure(job: &JobSnapshot) -> Option<JobFailureInfo> {
         .as_ref()
         .map(raw_diagnostic_from_structured)
         .or_else(|| raw_diagnostic_from_text(error, &haystack));
+
+    if let Some(unresolved_failure) = classify_unresolved_items_failure(
+        structured.as_ref(),
+        &failed_stage,
+        job,
+        error,
+        &haystack,
+        raw_diagnostic.clone(),
+    ) {
+        return Some(unresolved_failure);
+    }
 
     if let Some(structured_failure) = classify_structured_failure(
         structured.as_ref(),
@@ -1047,6 +1201,81 @@ mod tests {
                 .as_ref()
                 .and_then(|item| item.structured_error_type.as_deref()),
             Some("upstream_bad_request")
+        );
+    }
+
+    #[test]
+    fn classify_job_failure_maps_translation_unresolved_items() {
+        let mut job = JobSnapshot::new(
+            "job-unresolved-items".to_string(),
+            CreateJobInput::default(),
+            vec!["python".to_string()],
+        );
+        job.status = JobStatusKind::Failed;
+        job.stage = Some("failed".to_string());
+        let payload = serde_json::json!({
+            "failed_stage": "translation",
+            "failure_code": "translation_unresolved_items",
+            "failure_category": "translation",
+            "summary": "翻译未完成：6 个片段未解决",
+            "detail": "StreamFrameDecodeError: invalid chunk header at frame 3",
+            "retryable": true,
+            "suggestion": "可只重试失败片段，或关闭流式/降低并发后重跑",
+            "raw_excerpt": "StreamFrameDecodeError: invalid chunk header at frame 3",
+            "unresolved_count": 6,
+            "unresolved_items": [
+                {"item_id": "p001-b001", "page": 1, "reason": "stream_decode_failed"}
+            ],
+            "raw_exception_type": "TranslationUnresolvedItemsError",
+            "raw_exception_message": "翻译未完成：6 个片段未解决",
+            "traceback": "Traceback (most recent call last):"
+        });
+        job.error = Some(format!(
+            "Traceback (most recent call last):\nTranslationUnresolvedItemsError: 翻译未完成：6 个片段未解决\nstructured failure json: {payload}\n"
+        ));
+
+        let failure = classify_job_failure(&job).expect("failure");
+        assert_eq!(
+            failure.failure_code.as_deref(),
+            Some("translation_unresolved_items")
+        );
+        assert_eq!(failure.failure_category.as_deref(), Some("translation"));
+        assert_eq!(failure.stage, "translation");
+        assert_eq!(failure.failed_stage.as_deref(), Some("translation"));
+        assert_eq!(failure.summary, "翻译未完成：6 个片段未解决");
+        assert!(failure.retryable);
+        assert_eq!(
+            failure.root_cause.as_deref(),
+            Some("StreamFrameDecodeError: invalid chunk header at frame 3")
+        );
+        assert_eq!(
+            failure.suggestion.as_deref(),
+            Some("可只重试失败片段，或关闭流式/降低并发后重跑")
+        );
+        assert_eq!(
+            failure
+                .raw_diagnostic
+                .as_ref()
+                .and_then(|item| item.structured_error_type.as_deref()),
+            Some("translation_unresolved_items")
+        );
+    }
+
+    #[test]
+    fn classify_job_failure_maps_legacy_export_gate_message() {
+        let failure = failure_for_text(
+            "RuntimeError: translation export gate blocked: unresolved_translation_count=6 preview=p1:p001-b001:stream_decode_failed",
+            "translation",
+        );
+        assert_eq!(
+            failure.failure_code.as_deref(),
+            Some("translation_unresolved_items")
+        );
+        assert_eq!(failure.summary, "翻译未完成：6 个片段未解决");
+        assert!(failure.retryable);
+        assert_eq!(
+            failure.suggestion.as_deref(),
+            Some("可只重试失败片段，或关闭流式/降低并发后重跑")
         );
     }
 

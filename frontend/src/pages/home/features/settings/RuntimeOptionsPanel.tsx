@@ -55,7 +55,7 @@ export function DesktopRuntimeOptions() {
     />
     <ToggleField
       label="允许连接本地或局域网私网端点"
-      description="仅用于本机 / 局域网 Ollama 或自建 OCR 服务。"
+      description="仅用于本机 / 局域网 Ollama 或自建 OCR 服务；默认关闭。开启后本地/私网翻译端点自动使用 4 并发。"
       value={value.allowPrivateProviderUrls}
       onChange={(allowPrivateProviderUrls) => change({ allowPrivateProviderUrls })}
     />

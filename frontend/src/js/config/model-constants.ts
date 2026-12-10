@@ -11,6 +11,9 @@ export const DEFAULT_REASONING_EFFORT = "auto";
 export const DEFAULT_TRANSLATION_MODE = "sci";
 export const DEFAULT_MATH_MODE = "direct_typst";
 export const DEFAULT_WORKERS = 0;
+// Keep in sync with backend/rust_api/src/models/input/resolved.rs:
+// loopback / RFC1918 / IPv6-ULA endpoints use 4 workers when workers=0.
+export const DEFAULT_LOCAL_WORKERS = 4;
 export const DEFAULT_CONTEXT_MODE = "needed";
 export const DEFAULT_GLOSSARY_MODE = "matched";
 
@@ -64,7 +67,7 @@ export const MATH_MODE_OPTIONS = [
 ];
 
 export const WORKERS_OPTIONS = [
-  { value: "0", label: "自动并发（默认）" },
+  { value: "0", label: `自动并发（默认；本地/私网 ${DEFAULT_LOCAL_WORKERS}）` },
   { value: "1", label: "单线程串行" },
   { value: "2", label: "轻度并发" },
   { value: "4", label: "推荐并发" },

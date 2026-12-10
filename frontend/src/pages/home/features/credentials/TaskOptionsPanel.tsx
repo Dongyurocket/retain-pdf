@@ -182,6 +182,9 @@ export function TaskOptionsPanel({ hidden = false, onOpenTranslationTab }: {
                   <option key={opt.value} value={opt.value}>{opt.label}</option>
                 ))}
               </select>
+              <span className="credential-dialog-note">
+                自动并发：本地/私网端点使用 4；公网 DeepSeek 使用服务端默认值。显式选择优先。
+              </span>
             </label>
 
             <label className="credential-option-field">

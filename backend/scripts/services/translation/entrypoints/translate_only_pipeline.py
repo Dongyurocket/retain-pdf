@@ -12,6 +12,7 @@ from foundation.shared.job_dirs import job_dirs_from_explicit_args
 from foundation.shared.stage_specs import build_stage_invocation_metadata
 from foundation.shared.stage_specs import resolve_credential_ref
 from foundation.shared.stage_specs import TranslateStageSpec
+from foundation.shared.structured_errors import TranslationUnresolvedItemsError
 from foundation.config.render_options import apply_worker_render_options
 from foundation.shared.tee_output import enable_job_log_capture
 from services.document_schema import build_normalization_summary
@@ -37,6 +38,7 @@ from services.pipeline_shared.io import save_json
 from services.translation.artifacts import write_translation_debug_index
 from services.translation.artifacts import write_translation_diagnostics
 from services.translation.artifacts import blocking_untranslated_items
+from services.translation.artifacts.item_summary import raw_excerpt_from_diagnostics
 from services.translation.llm.shared.provider_runtime import DEFAULT_BASE_URL
 from services.translation.llm.shared.provider_runtime import get_api_key
 from services.translation.llm.shared.provider_runtime import active_llm_config_scope
@@ -123,6 +125,43 @@ def _write_document_geometry_migration(path: Path, report: dict, *, job_id: str)
         },
     )
     return True
+
+
+def _unresolved_items_payload(
+    blocked_items: list[dict[str, object]],
+    translated_pages_map: dict[int, list[dict]],
+) -> list[dict[str, object]]:
+    diagnostics_by_key: dict[tuple[int, str], dict] = {}
+    for page_idx, page_items in (translated_pages_map or {}).items():
+        for item in page_items or []:
+            if not isinstance(item, dict):
+                continue
+            try:
+                item_page = int(item.get("page_idx", page_idx) or page_idx)
+            except (TypeError, ValueError):
+                item_page = int(page_idx)
+            item_id = str(item.get("item_id", "") or "")
+            raw_diagnostics = item.get("translation_diagnostics")
+            diagnostics_by_key[(item_page, item_id)] = (
+                raw_diagnostics if isinstance(raw_diagnostics, dict) else {}
+            )
+    payload: list[dict[str, object]] = []
+    for entry in blocked_items:
+        try:
+            page_idx = int(entry.get("page_idx", 0) or 0)
+        except (TypeError, ValueError):
+            page_idx = 0
+        item_id = str(entry.get("item_id", "") or "")
+        diagnostics = diagnostics_by_key.get((page_idx, item_id), {})
+        payload.append(
+            {
+                "item_id": item_id,
+                "page": page_idx + 1,
+                "reason": str(entry.get("reason", "") or "untranslated"),
+                "raw_excerpt": raw_excerpt_from_diagnostics(diagnostics),
+            }
+        )
+    return payload
 
 
 def main() -> None:
@@ -262,12 +301,16 @@ def main() -> None:
 
         blocking_untranslated = blocking_untranslated_items(result.get("translated_pages_map", {}))
         if blocking_untranslated:
-            preview = ", ".join(
-                f"p{int(item['page_idx']) + 1}:{item['item_id']}:{item['reason']}"
-                for item in blocking_untranslated[:8]
+            print(
+                "translation export gate blocked: "
+                f"unresolved_translation_count={len(blocking_untranslated)}",
+                flush=True,
             )
-            raise RuntimeError(
-                f"translation export gate blocked: unresolved_translation_count={len(blocking_untranslated)} preview={preview}"
+            raise TranslationUnresolvedItemsError(
+                _unresolved_items_payload(
+                    blocking_untranslated,
+                    result.get("translated_pages_map", {}),
+                )
             )
         if review_summary.get("has_errors"):
             print(

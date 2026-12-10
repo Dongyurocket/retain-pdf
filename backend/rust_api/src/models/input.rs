@@ -156,6 +156,53 @@ mod tests {
         assert_eq!(spec.source.upload_id, "upload-1");
         assert_eq!(spec.resolved_workers(), 1000);
     }
+
+    fn spec_with_endpoint(model: &str, base_url: &str, workers: i64) -> ResolvedJobSpec {
+        let mut input = CreateJobInput::default();
+        input.translation.model = model.to_string();
+        input.translation.base_url = base_url.to_string();
+        input.translation.workers = workers;
+        ResolvedJobSpec::from_input(input)
+    }
+
+    #[test]
+    fn resolved_workers_uses_four_for_loopback_and_private_endpoints() {
+        for base_url in [
+            "http://127.0.0.1:3425/v1",
+            "127.0.0.1:3425/v1",
+            "http://localhost:11434/v1",
+            "localhost:11434/v1",
+            "http://10.0.0.5:8000/v1",
+            "http://172.16.31.7/v1",
+            "http://192.168.1.20:8080/v1",
+            "http://[::1]:8000/v1",
+            "http://[fd12:3456:789a::1]:8000/v1",
+        ] {
+            let spec = spec_with_endpoint("deepseek-v4-flash", base_url, 0);
+            assert_eq!(spec.resolved_workers(), 4, "endpoint: {base_url}");
+        }
+    }
+
+    #[test]
+    fn resolved_workers_keeps_deepseek_default_for_public_endpoints() {
+        let deepseek = spec_with_endpoint("deepseek-v4-flash", "https://api.deepseek.com/v1", 0);
+        assert_eq!(deepseek.resolved_workers(), 1000);
+
+        let generic = spec_with_endpoint("qwen-plus", "https://dashscope.aliyuncs.com/v1", 0);
+        assert_eq!(generic.resolved_workers(), 4);
+    }
+
+    #[test]
+    fn resolved_workers_prefers_explicit_worker_count() {
+        for workers in [1, 8, 32] {
+            let local =
+                spec_with_endpoint("deepseek-v4-flash", "http://127.0.0.1:3425/v1", workers);
+            assert_eq!(local.resolved_workers(), workers);
+            let public =
+                spec_with_endpoint("deepseek-v4-flash", "https://api.deepseek.com/v1", workers);
+            assert_eq!(public.resolved_workers(), workers);
+        }
+    }
 }
 #[path = "input/translation.rs"]
 mod translation;
