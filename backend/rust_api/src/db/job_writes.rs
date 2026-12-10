@@ -5,8 +5,8 @@ use anyhow::Result;
 use rusqlite::{params, Transaction, TransactionBehavior};
 use serde_json::Value;
 
+use crate::models::api::{redact_text, sensitive_values};
 use crate::models::domain::{JobArtifactRecord, JobSnapshot, ResolvedJobSpec};
-use crate::models::{redact_text, sensitive_values};
 use crate::ocr_provider::{
     configured_provider_credential_env, is_configured_command_provider, provider_token,
     provider_token_env_name, require_supported_provider,
