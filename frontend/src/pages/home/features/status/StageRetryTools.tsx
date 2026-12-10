@@ -91,7 +91,7 @@ export function StageRetryTools({ stage, jobId = "", enabled = true }: {
                   setPatch((previous) => ({ ...previous, ...next }));
                 }} /> : null}
                 <p role="alert">{error}</p>
-                <button type="submit" className="app-button" disabled={loading || !loaded}>原地重渲染</button>
+                <button type="submit" className="app-button render-retry-submit" disabled={loading || !loaded}>原地重渲染</button>
               </form>
             </div>
           </div>

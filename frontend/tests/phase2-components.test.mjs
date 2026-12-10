@@ -67,8 +67,17 @@ test("OCR panel discovers local safely, links VL1.8 defaults/warning and persist
     await select(byId("browser-paddle-option-paddleModel"), "PaddleOCR-VL-1.8");
     assert.equal(byId("browser-paddle-option-merge_tables").checked, false);
     assert.ok(byId("browser-paddle-option-layout_split_formula"));
+    assert.equal(byId("browser-paddle-option-layout_deform_conf_thresh"), null, "关闭变形检测时不展示阈值");
+    await click(byId("browser-paddle-option-use_layout_deform"));
+    assert.ok(byId("browser-paddle-option-layout_deform_conf_thresh"));
     await click(byId("browser-paddle-option-merge_tables"));
     assert.match(document.querySelector('[role="alert"]').textContent, /≥2 页.*100×.*CPU.*跨页合表/);
+    await click([...document.querySelectorAll("button")].find((item) => item.textContent === "一键关闭跨页项"));
+    assert.equal(document.querySelector('[role="alert"]'), null, "一键关闭后警告消失");
+    for (const key of ["restructure_pages", "merge_tables", "relevel_titles"]) {
+      assert.equal(byId(`browser-paddle-option-${key}`).checked, false, key);
+      assert.equal(byId(`browser-paddle-option-${key}`).dataset.optionPresent, "true", key);
+    }
     const threshold = byId("browser-paddle-option-layout_deform_conf_thresh");
     await act(async () => {
       Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value").set.call(threshold, "0.65");
@@ -76,8 +85,9 @@ test("OCR panel discovers local safely, links VL1.8 defaults/warning and persist
     });
     values = readCredentialDialogValues({ elementsPort: services.credentials.view.elementsPort });
     assert.equal(values.ocrOptions.paddle.layout_deform_conf_thresh, 0.65);
-    assert.equal(values.ocrOptions.paddle.merge_tables, true);
-    assert.match(document.body.textContent, /ocr_crop.*已就绪/);
+    assert.equal(values.ocrOptions.paddle.merge_tables, false);
+    assert.equal(values.ocrOptions.paddle.restructure_pages, false);
+    assert.match(document.body.textContent, /扫描件公式编号增强.*已就绪/);
     await select(byId("browser-paddle-option-paddleModel"), "PP-StructureV3");
     assert.equal(byId("browser-paddle-option-use_seal_recognition"), null, "固定参数模型不展示无效的 V4 控件");
     assert.match(document.body.textContent, /PP-StructureV3 使用固定识别参数/);

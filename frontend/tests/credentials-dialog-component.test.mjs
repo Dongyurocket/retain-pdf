@@ -6,7 +6,7 @@ import { JSDOM } from "jsdom";
 // 校验:契约 id、openBrowserCredentials 事件打开(含 setupMode 首次配置态)、
 // OCR/DeepSeek 校验三态、保存两分支(浏览器/桌面)、隐藏 input 与
 // credentialsStatePort 双向同步、SettingsHubDialog 的 #credentials-btn 触发点、
-// 词表/更新两个 tab 的占位 id 契约。
+// 术语表/更新两个 tab 的 id 契约。
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "http://localhost/index.html" });
 for (const key of ["window", "document", "HTMLElement", "HTMLInputElement", "CustomEvent", "Event", "KeyboardEvent", "MouseEvent", "Node", "MutationObserver", "NodeFilter"]) {
@@ -476,7 +476,7 @@ test("CredentialsDialog：隐藏 input 与 credentialsStatePort 单向受控同�
   host.remove();
 });
 
-test("SettingsHubDialog：词表/外观/更新 tab 契约", async () => {
+test("SettingsHubDialog：术语表/外观/更新 tab 契约", async () => {
   const services = createServices();
   const { host, root } = await mountHome(services);
 
@@ -484,8 +484,11 @@ test("SettingsHubDialog：词表/外观/更新 tab 契约", async () => {
   await waitFor(() => byId("app-settings-dialog") !== null, "设置对话框打开");
 
   const glossaryTab = dom.window.document.querySelector('[data-settings-tab="glossary"]');
+  assert.equal(glossaryTab.textContent, "术语表");
   click(glossaryTab);
-  await waitFor(() => byId("glossary-btn"), "词表 tab 占位按钮存在");
+  await waitFor(() => byId("glossary-btn"), "术语表 tab 入口按钮存在");
+  assert.equal(byId("glossary-btn").textContent, "打开术语表");
+  assert.match(dom.window.document.querySelector('[data-settings-panel="glossary"]').textContent, /术语表决定翻译时的固定译法/);
   assert.equal(dom.window.document.querySelector('[data-settings-panel="glossary"]').hidden, false);
 
   const appearanceTab = dom.window.document.querySelector('[data-settings-tab="appearance"]');

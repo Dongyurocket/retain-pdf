@@ -16,6 +16,9 @@ const { act } = React;
 const { createRoot } = await import("react-dom/client");
 const { RuntimeOptionsPanel } = await import("../src/pages/home/features/settings/RuntimeOptionsPanel.jsx");
 const { AiAskOptionsPanel } = await import("../src/pages/home/features/settings/AiAskOptionsPanel.jsx");
+const { CredentialsWorkbench } = await import("../src/pages/home/features/credentials/CredentialsWorkbench.jsx");
+const { TaskOptionsPanel } = await import("../src/pages/home/features/credentials/TaskOptionsPanel.jsx");
+const { createHomeComposition } = await import("../src/pages/home/composition.js");
 const { NumberField, SettingAlert } = await import("../src/pages/home/features/settings/OptionFields.jsx");
 const { ReaderSelectionToolbar } = await import("../src/pages/reader/components/react-pdf/ReaderSelectionToolbar.jsx");
 const { ReaderFavoritesPanel } = await import("../src/pages/reader/components/react-pdf/ReaderFavoritesPanel.jsx");
@@ -94,6 +97,13 @@ test("setting alerts retain status and alert semantics for all tones", async () 
   } finally { await panel.stop(); }
 });
 
+test("token valid styling keeps the warm semantic success pair without the legacy black override", async () => {
+  const { readFileSync } = await import("node:fs");
+  const css = readFileSync(new URL("../src/styles/pages/home/credential-settings.css", import.meta.url), "utf8");
+  assert.match(css, /&\.is-valid\s*\{[^}]*background: var\(--ok-weak\)/s);
+  assert.doesNotMatch(css, /@utility is-valid\s*\{/);
+});
+
 test("runtime assets exposes progress/retry, polls to readiness, stops when hidden and hides desktop controls on Web", async () => {
   const before = globalThis.fetch;
   let reads = 0, posts = 0;
@@ -158,7 +168,12 @@ test("independent AI form saves all fields and notifies both question runtimes w
   document.addEventListener("retainpdf:credentials-changed", onChange);
   const panel = await mount(AiAskOptionsPanel);
   try {
+    const disclosure = document.querySelector("[data-ai-ask-options]");
+    assert.match(disclosure.querySelector("summary").textContent, /复用翻译模型/);
+    assert.equal(document.querySelector('input[aria-label="AI 模型名称"]'), null, "关闭时不渲染独立凭据");
     await click(document.querySelector('[data-ai-ask-options] input[type="checkbox"]'));
+    assert.match(disclosure.querySelector("summary").textContent, /已启用独立模型/);
+    assert.ok(disclosure.querySelector(".setting-disclosure-badge.is-enabled"));
     for (const [label, value] of [["AI 模型名称", "independent"], ["AI Base URL", "https://ai.example/v1"],
       ["AI Full URL", "https://ai.example/full"], ["AI API Key", "independent-key"]]) {
       await input(document.querySelector(`input[aria-label="${label}"]`), value);
@@ -168,7 +183,98 @@ test("independent AI form saves all fields and notifies both question runtimes w
       baseUrl: "https://ai.example/v1", url: "https://ai.example/full", apiKey: "independent-key" });
     assert.equal(loadBrowserStoredConfig().modelApiKey, "translation-key");
     assert.equal(events, 1);
+    assert.match(document.querySelector("[data-ai-ask-options] [role='status']").textContent, /已保存/);
   } finally { await panel.stop(); document.removeEventListener("retainpdf:credentials-changed", onChange); }
+});
+
+test("main credential save flushes the AI ask draft and keeps both configurations", async () => {
+  localStorage.clear();
+  saveBrowserStoredConfig({ modelApiKey: "translation-key", model: "translation-model" });
+  let events = 0;
+  const onChange = () => { events++; };
+  document.addEventListener("retainpdf:credentials-changed", onChange);
+  const services = createHomeComposition({
+    loadPersistedDeveloperConfig: () => ({}),
+    loadPersistedBrowserConfig: () => loadBrowserStoredConfig(),
+    fetchGlossaries: async () => ({ items: [] }),
+  });
+  const panel = await mount(CredentialsWorkbench, {}, services);
+  try {
+    await input(document.getElementById("browser-paddle-token"), "paddle-key");
+    await input(document.getElementById("browser-api-key"), "translation-key");
+    await click(document.querySelector('[data-ai-ask-options] input[type="checkbox"]'));
+    for (const [label, value] of [["AI 模型名称", "ask-main-save"], ["AI Base URL", "https://ask.example/v1"],
+      ["AI Full URL", "https://ask.example/full"], ["AI API Key", "ask-main-key"]]) {
+      await input(document.querySelector(`input[aria-label="${label}"]`), value);
+    }
+    await click(document.getElementById("browser-credentials-save-btn"));
+    await until(() => loadBrowserStoredConfig().aiAskConfig.model === "ask-main-save");
+    const saved = loadBrowserStoredConfig();
+    assert.equal(saved.modelApiKey, "translation-key", "主保存的翻译配置不被 AI 同步覆盖");
+    assert.deepEqual(saved.aiAskConfig, { useSeparateModel: true, model: "ask-main-save",
+      baseUrl: "https://ask.example/v1", url: "https://ask.example/full", apiKey: "ask-main-key" });
+    assert.ok(events >= 2, "主保存与 AI 同步都应通知凭据变化");
+    assert.match(document.querySelector("[data-ai-ask-options] [role='status']").textContent, /随主保存同步/);
+  } finally {
+    await panel.stop();
+    services.dispose();
+    document.removeEventListener("retainpdf:credentials-changed", onChange);
+    localStorage.clear();
+  }
+});
+
+test("main credential save validation does not flush the AI ask draft", async () => {
+  localStorage.clear();
+  saveBrowserStoredConfig({});
+  const services = createHomeComposition({
+    loadPersistedDeveloperConfig: () => ({}),
+    loadPersistedBrowserConfig: () => loadBrowserStoredConfig(),
+    fetchGlossaries: async () => ({ items: [] }),
+  });
+  const panel = await mount(CredentialsWorkbench, {}, services);
+  try {
+    services.ports.credentialsStatePort.setCredentials({
+      ocrProvider: "paddle", paddleToken: "", mineruToken: "", modelApiKey: "", ocrOptions: {},
+    });
+    await click(document.querySelector('[data-ai-ask-options] input[type="checkbox"]'));
+    await input(document.querySelector('input[aria-label="AI 模型名称"]'), "must-not-save");
+    await click(document.getElementById("browser-credentials-save-btn"));
+    await until(() => document.getElementById("browser-credentials-status").textContent.includes("请填写"));
+    const saved = loadBrowserStoredConfig().aiAskConfig;
+    assert.equal(saved.useSeparateModel, false);
+    assert.equal(saved.model, "");
+    assert.equal(document.body.textContent.includes("已随主保存同步"), false);
+  } finally {
+    await panel.stop();
+    services.dispose();
+    localStorage.clear();
+  }
+});
+
+test("task options synced badge reacts to credential backfill and clears reset notice when hidden", async () => {
+  const services = createHomeComposition({
+    loadPersistedDeveloperConfig: () => ({}),
+    loadPersistedBrowserConfig: () => ({ modelApiKey: "key" }),
+    fetchGlossaries: async () => ({ items: [] }),
+  });
+  services.ports.credentialsStatePort.setCredentials({
+    ocrProvider: "paddle", modelApiKey: "key",
+    translationOptions: { temperature: 0.7, topP: 0.8, timeoutSeconds: 180, maxRetries: 3 },
+  });
+  const panel = await mount(TaskOptionsPanel, { hidden: true }, services);
+  try {
+    await act(async () => { services.credentials.feature.prepareCredentialsPanels(); });
+    await panel.render({ hidden: false });
+    const badge = () => document.querySelector('[data-credential-panel="task"] .setting-disclosure-badge');
+    await until(() => badge()?.textContent === "已自定义");
+    await click(button("重置翻译参数为默认值"));
+    await until(() => document.querySelector('[data-credential-panel="task"] [role="status"]')?.textContent.includes("已恢复推荐默认值"));
+    await panel.render({ hidden: true });
+    assert.equal(document.querySelector('[data-credential-panel="task"] [role="status"]'), null);
+  } finally {
+    await panel.stop();
+    services.dispose();
+  }
 });
 
 test("selection toolbar persists normalized block/page anchors and preserves local annotation action", async () => {

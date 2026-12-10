@@ -3,13 +3,13 @@
 // 布局：左侧竖排导航（图标+名称，Radix Tabs orientation=vertical，方向键可用），
 // 右侧内容窗格（每区自带标题行 + 正文，独立滚动）。外观区升格为主题卡片网格
 // 的主舞台；API 区已内嵌 CredentialsWorkbench，首次配置门复用同一
-// 工作台；词表仍由独立 GlossariesDialog 承载。
+// 工作台；术语表仍由独立 GlossariesDialog 承载。
 //
 // 【测试契约，改版不许破】（credentials/glossaries/app-update component tests）：
 // - #app-settings-dialog / #app-settings-close-btn
 // - [data-settings-tab="api|glossary|appearance|update"] 可点击
 // - [data-settings-panel=…] forceMount + hidden 属性切换（测试断言 .hidden）
-// - #glossary-btn 打开词表；旧 #credentials-btn 在 v2 基线已退役
+// - #glossary-btn 打开术语表；旧 #credentials-btn 在 v2 基线已退役
 // - 外观面板 #theme-appearance-panel 与 #theme-option-<id>
 //
 // 开合状态跨子树走 settings-hub-dialog-store；tab 切换是子树内瞬态（useState）。
@@ -128,7 +128,7 @@ const TABS = [
   { id: "translation", label: "翻译与 Agent", Icon: IconTranslation },
   { id: "rendering", label: "渲染与排版", Icon: IconRender },
   { id: "runtime", label: "运行与存储", Icon: IconRuntime },
-  { id: "glossary", label: "词表", Icon: IconGlossary },
+  { id: "glossary", label: "术语表", Icon: IconGlossary },
   { id: "appearance", label: "外观", Icon: IconAppearance },
   { id: "update", label: "更新", Icon: IconUpdates },
 ];
@@ -242,7 +242,7 @@ export function SettingsHubDialog() {
 
                 <TabsPrimitive.Content value="translation" forceMount hidden={activeTab !== "translation"} className={panelClass("translation")} data-settings-panel="translation">
                   <PaneHead tab="translation" />
-                  <TranslationOptionsPanel active={open && activeTab === "translation"} />
+                  <TranslationOptionsPanel active={open && activeTab === "translation"} onOpenApiTab={() => setActiveTab("api")} />
                 </TabsPrimitive.Content>
                 <TabsPrimitive.Content value="rendering" forceMount hidden={activeTab !== "rendering"} className={panelClass("rendering")} data-settings-panel="rendering">
                   <PaneHead tab="rendering" />
@@ -262,7 +262,7 @@ export function SettingsHubDialog() {
                   <PaneHead tab="api" />
                   {/* 凭据工作台直接内嵌（无二层弹窗）；与首次配置门共用
                       CredentialsWorkbench，状态同源。 */}
-                  <CredentialsWorkbench />
+                  <CredentialsWorkbench onOpenTranslationTab={() => setActiveTab("translation")} />
                 </TabsPrimitive.Content>
 
                 <TabsPrimitive.Content
@@ -275,11 +275,11 @@ export function SettingsHubDialog() {
                   <PaneHead tab="glossary" />
                   <div className="app-settings-launcher">
                     <p>
-                      词表决定翻译时的固定译法与保留词。可维护多张词表并
+                      术语表决定翻译时的固定译法与保留词。可维护多张术语表并
                       按需启用，翻译任务发起时生效。
                     </p>
                     <Button id={APP_SETTINGS_DIALOG_IDS.glossaryButton} className="app-settings-action" onClick={openGlossaries}>
-                      打开词表
+                      打开术语表
                     </Button>
                   </div>
                 </TabsPrimitive.Content>

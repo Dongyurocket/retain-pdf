@@ -441,7 +441,7 @@ export function mountBrowserCredentialsFeature({
         viewPort.setDeepSeekValidationMessage(TRANSLATION_PROVIDER_DEFINITION.validationMissingMessage, "error");
       }
       viewPort.setDialogStatus("请填写 OCR Token 与模型 API Key 后再保存", "error");
-      return;
+      return false;
     }
 
     const nextCredentials = {
@@ -505,7 +505,7 @@ export function mountBrowserCredentialsFeature({
       const message = (error as { message?: string })?.message || String(error);
       viewPort.setDialogStatus(message, "error");
       viewPort.setDeepSeekValidationMessage(message, "error");
-      return;
+      return false;
     }
     // 写回可见输入，避免保存后输入框仍显示空
     syncBrowserDialogFromCredentialState();
@@ -516,6 +516,7 @@ export function mountBrowserCredentialsFeature({
     if (setupModePort.currentSetupMode?.()) {
       viewPort.closeDialog();
     }
+    return true;
   }
 
   viewPort.bindEvents({

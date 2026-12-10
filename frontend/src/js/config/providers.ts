@@ -37,22 +37,22 @@ export const OCR_PROVIDER_DEFINITIONS = [
     supportsValidation: true,
     options: [
       {
-        key: "paddleApiUrl",
-        label: "API 地址",
-        type: "text",
-        placeholder: "https://paddleocr.aistudio-app.com",
-        hint: "留空使用默认公共端点。",
-      },
-      {
         key: "paddleModel",
         label: "模型",
         type: "select",
         choices: [
-          { value: "PaddleOCR-VL-1.6", label: "PaddleOCR-VL-1.6（默认）" },
-          { value: "PaddleOCR-VL-1.8", label: "PaddleOCR-VL-1.8（新版）" },
-          { value: "PaddleOCR-VL-1.5", label: "PaddleOCR-VL-1.5" },
-          { value: "PP-StructureV3", label: "PP-StructureV3" },
+          { value: "PaddleOCR-VL-1.6", label: "PaddleOCR-VL-1.6（稳定默认）" },
+          { value: "PaddleOCR-VL-1.8", label: "PaddleOCR-VL-1.8（新版版面）" },
+          { value: "PaddleOCR-VL-1.5", label: "PaddleOCR-VL-1.5（兼容旧版）" },
+          { value: "PP-StructureV3", label: "PP-StructureV3（固定参数）" },
         ],
+      },
+      {
+        key: "paddleApiUrl",
+        label: "API 地址",
+        type: "text",
+        placeholder: "https://paddleocr.aistudio-app.com",
+        hint: "留空使用官方公共端点",
       },
     ],
   },
@@ -97,13 +97,13 @@ export const OCR_PROVIDER_DEFINITIONS = [
         key: "disableFormula",
         label: "禁用公式识别",
         type: "checkbox",
-        hint: "本项目主打行内公式渲染，默认保持开启识别（不勾选）。",
+        hint: "开启后跳过公式识别，行内公式可能变成普通文本。",
       },
       {
         key: "disableTable",
         label: "禁用表格识别",
         type: "checkbox",
-        hint: "默认保持开启识别（不勾选）。",
+        hint: "开启后表格将按普通文本处理，跨页合表效果会受影响。",
       },
     ],
   },
@@ -162,23 +162,23 @@ export function getOcrProviderDefinition(provider) {
 
 export type OcrOptionValue = string | number | boolean;
 export const PADDLE_ADVANCED_OPTIONS = [
-  { key: "use_seal_recognition", label: "印章识别", type: "checkbox" },
-  { key: "restructure_pages", label: "跨页重组", type: "checkbox" },
-  { key: "merge_tables", label: "跨页合表", type: "checkbox" },
-  { key: "relevel_titles", label: "标题层级重建", type: "checkbox" },
+  { key: "use_seal_recognition", label: "印章识别", type: "checkbox", hint: "识别扫描件中的印章，可能增加少量耗时。" },
+  { key: "restructure_pages", label: "跨页重组", type: "checkbox", hint: "按阅读顺序合并被分页切断的段落。" },
+  { key: "merge_tables", label: "跨页合表", type: "checkbox", hint: "尝试把跨页表格合并为一张表。" },
+  { key: "relevel_titles", label: "标题层级重建", type: "checkbox", hint: "按版面层级重建标题结构。" },
 ];
 export const PADDLE_VL18_OPTIONS = [
-  { key: "use_layout_deform", label: "版面变形检测", type: "checkbox" },
-  { key: "layout_split_formula", label: "独立公式拆分", type: "checkbox" },
+  { key: "use_layout_deform", label: "版面变形检测", type: "checkbox", hint: "检测纸张弯曲、倾斜等版面变形。" },
+  { key: "layout_split_formula", label: "独立公式拆分", type: "checkbox", hint: "把独立成行的公式拆分为可渲染单元。" },
 ];
 export const PADDLE_THRESHOLD_OPTIONS = [
-  { key: "layout_deform_conf_thresh", label: "变形置信阈值", type: "number", min: 0, max: 1 },
-  { key: "layout_deform_min_roll", label: "最小旋转阈值", type: "number", min: 0 },
-  { key: "layout_deform_min_shear", label: "最小剪切阈值", type: "number", min: 0 },
-  { key: "layout_deform_min_keystone", label: "最小梯形阈值", type: "number", min: 0 },
+  { key: "layout_deform_conf_thresh", label: "变形置信阈值", type: "number", min: 0, max: 1, placeholder: "0–1，留空自动" },
+  { key: "layout_deform_min_roll", label: "最小旋转阈值", type: "number", min: 0, placeholder: "角度，留空自动" },
+  { key: "layout_deform_min_shear", label: "最小剪切阈值", type: "number", min: 0, placeholder: "留空自动" },
+  { key: "layout_deform_min_keystone", label: "最小梯形阈值", type: "number", min: 0, placeholder: "留空自动" },
 ];
 export const MINERU_ADVANCED_OPTIONS = [
-  { key: "is_ocr", label: "强制 OCR", type: "checkbox" },
+  { key: "is_ocr", label: "强制 OCR", type: "checkbox", hint: "扫描件可开启；原生文本 PDF 通常无需强制。" },
   { key: "poll_interval", label: "轮询间隔（秒）", type: "number", min: 1, integer: true },
   { key: "poll_timeout", label: "轮询超时（秒）", type: "number", min: 1, integer: true },
   { key: "extra_formats", label: "附加格式（逗号分隔，如 docx,html）", type: "text" },

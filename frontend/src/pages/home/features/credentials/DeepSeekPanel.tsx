@@ -10,6 +10,7 @@ import {
 } from "../../composition/external.js";
 
 const { browser: BROWSER_IDS } = CREDENTIAL_DOM_IDS;
+const MODEL_PRESETS = ["deepseek-chat", "deepseek-reasoner", "deepseek-flash"];
 
 function validationIcon(tone = "", content = "") {
   if (!content) {
@@ -48,24 +49,28 @@ export function DeepSeekPanel() {
       {/* 模型名称 */}
       <label className="credential-option-field">
         <span className="developer-label">
-          <span>模型名称 (Model)</span>
+          <span>模型名称</span>
         </span>
         <input
           id={BROWSER_IDS.modelName}
           name="model_name"
           type="text"
+          list="browser-deepseek-model-presets"
           autoComplete="off"
-          placeholder={`例如 ${DEFAULT_MODEL}、deepseek-chat、gpt-4o 等`}
+          placeholder={`例如 ${DEFAULT_MODEL}、deepseek-chat`}
           defaultValue=""
           ref={(node) => { elementsRef.modelNameInput = node || null; }}
           onInput={() => handlers?.resetDeepSeekValidation?.()}
         />
+        <datalist id="browser-deepseek-model-presets">
+          {MODEL_PRESETS.map((model) => <option key={model} value={model} />)}
+        </datalist>
       </label>
 
       {/* API 密钥 */}
       <label className="credential-option-field">
         <span className="developer-label">
-          <span>API 密钥 (API Key)</span>
+          <span>API 密钥</span>
         </span>
         <span className="credential-input-row">
           <span className="credential-secret-field">
@@ -93,7 +98,7 @@ export function DeepSeekPanel() {
       {/* Base URL */}
       <label className="credential-option-field">
         <span className="developer-label">
-          <span>基础 API 地址 (Base URL)</span>
+          <span>基础 API 地址</span>
         </span>
         <input
           id={BROWSER_IDS.modelBaseUrl}
@@ -106,31 +111,31 @@ export function DeepSeekPanel() {
           onInput={() => handlers?.resetDeepSeekValidation?.()}
         />
         <span className="credential-option-hint muted">
-          OpenAI 兼容基础地址，默认自动向该地址拼接 /chat/completions；自定义地址不查询 DeepSeek 官方余额
+          自动拼接 /chat/completions；自定义地址不查官方余额
         </span>
       </label>
 
       {/* 完整 URL (可选) */}
       <label className="credential-option-field">
         <span className="developer-label">
-          <span>完整请求地址 (Full URL，可选)</span>
+          <span>完整请求地址（可选）</span>
         </span>
         <input
           id={BROWSER_IDS.modelUrl}
           name="model_url"
           type="text"
           autoComplete="off"
-          placeholder="可选，例如 https://my-gateway.com/v1/chat/completions"
+          placeholder="留空则使用基础地址"
           defaultValue=""
           ref={(node) => { elementsRef.modelUrlInput = node || null; }}
           onInput={() => handlers?.resetDeepSeekValidation?.()}
         />
         <span className="credential-option-hint muted">
-          若填写则优先向该完整端点发送请求；留空则使用 Base URL
+          填写后优先请求该完整端点
         </span>
       </label>
 
-      <div className="credential-card-actions">
+      <div className="credential-card-actions credential-validation-row">
         <button
           id={BROWSER_IDS.deepSeekValidateButton}
           type="button"
@@ -144,7 +149,8 @@ export function DeepSeekPanel() {
           className={badgeClasses}
           title={content || TRANSLATION_PROVIDER_DEFINITION.validationIdleMessage}
         >
-          {validationIcon(validation.tone, content)}
+          <span className="token-inline-icon" aria-hidden="true">{validationIcon(validation.tone, content)}</span>
+          {content ? <span className="token-inline-text">{content}</span> : null}
         </span>
         <a
           id={BROWSER_IDS.deepSeekTopUpLink}

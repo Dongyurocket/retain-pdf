@@ -41,16 +41,30 @@ export function DesktopRuntimeOptions() {
   }
   return <SettingSection title="桌面本地运行环境" className="runtime-settings-section" data-desktop-runtime-options="">
     <p className="credential-dialog-note">仅作用于桌面本地服务。重启会中断当前正在执行的任务，请等待任务完成后操作。</p>
-    <ToggleField label="使用系统代理" value={value.trustEnvProxy} onChange={(trustEnvProxy) => change({ trustEnvProxy })} />
-    <ToggleField label="DeepSeek / LLM 流式请求" value={value.deepseekStream} onChange={(deepseekStream) => change({ deepseekStream })} />
-    <ToggleField label="允许连接本地或局域网私网端点" value={value.allowPrivateProviderUrls} onChange={(allowPrivateProviderUrls) => change({ allowPrivateProviderUrls })} />
-    <p className="credential-dialog-note">私网连接仅用于桌面单机的本地 / 内网 Ollama 或 PaddleOCR 服务。</p>
+    <ToggleField
+      label="使用系统代理"
+      description="跟随系统代理访问外部服务；直连正常时可关闭。"
+      value={value.trustEnvProxy}
+      onChange={(trustEnvProxy) => change({ trustEnvProxy })}
+    />
+    <ToggleField
+      label="DeepSeek / LLM 流式请求"
+      description="长段落翻译更稳定，推荐开启。"
+      value={value.deepseekStream}
+      onChange={(deepseekStream) => change({ deepseekStream })}
+    />
+    <ToggleField
+      label="允许连接本地或局域网私网端点"
+      description="仅用于本机 / 局域网 Ollama 或自建 OCR 服务。"
+      value={value.allowPrivateProviderUrls}
+      onChange={(allowPrivateProviderUrls) => change({ allowPrivateProviderUrls })}
+    />
     <div className="runtime-settings-grid">
       <NumberField label="最大并发任务数（1–8）" value={value.maxRunningJobs} min={1} max={8} step="1" onChange={(maxRunningJobs) => change({ maxRunningJobs })} />
       <SelectField label="渲染中间缓存保留" value={value.derivedCacheRetentionDays}
       choices={[[0, "永久"], [7, "7 天"], [14, "14 天"], [30, "30 天"]]}
       onChange={(next) => change({ derivedCacheRetentionDays: Number(next) })} />
-      <SelectField label="翻译 / 领域 / Agent 缓存 TTL" value={value.translationCacheTtlDays}
+      <SelectField label="翻译与 Agent 缓存保留" value={value.translationCacheTtlDays}
       choices={[[30, "30 天"], [90, "90 天"], [365, "365 天"]]}
       onChange={(next) => change({ translationCacheTtlDays: Number(next) })} />
     </div>

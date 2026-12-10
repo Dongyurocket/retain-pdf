@@ -30,10 +30,13 @@ export function SettingDisclosure({ title, badge, children, className = "" }: {
   </details>;
 }
 
-export function SettingAlert({ tone = "status", children }: {
-  tone?: "status" | "success" | "warning" | "error"; children: ReactNode;
+export function SettingAlert({ tone = "status", children, action }: {
+  tone?: "status" | "success" | "warning" | "error"; children: ReactNode; action?: ReactNode;
 }) {
-  return <p className={ALERT_CLASSES[tone]} role={tone === "warning" || tone === "error" ? "alert" : "status"}>{children}</p>;
+  return <p className={ALERT_CLASSES[tone]} role={tone === "warning" || tone === "error" ? "alert" : "status"}>
+    <span className="setting-alert-message">{children}</span>
+    {action ? <span className="setting-alert-action-slot">{action}</span> : null}
+  </p>;
 }
 
 export function SelectField({ label, value, onChange, choices, children }: {
@@ -48,28 +51,34 @@ export function SelectField({ label, value, onChange, choices, children }: {
   </label>;
 }
 
-export function NumberField({ label, value, onChange, min = 0, max, step = "any" }: {
+export function NumberField({ label, value, onChange, min = 0, max, step = "any", hint, placeholder }: {
   label: string; value: number; onChange: (value: number) => void; min?: number; max?: number; step?: string;
+  hint?: string; placeholder?: string;
 }) {
   // Keep an empty editing draft local so NaN never reaches configuration state.
   const [draft, setDraft] = useState<string | null>(null);
   useEffect(() => { setDraft(null); }, [value]);
   return <label className="credential-option-field"><span>{label}</span>
     <input aria-label={label} type="number" min={min} max={max} step={step}
+      placeholder={placeholder}
       value={draft ?? (Number.isFinite(value) ? value : "")}
       onBlur={() => setDraft(null)}
       onChange={(event) => {
         setDraft(event.target.value);
         if (Number.isFinite(event.target.valueAsNumber)) onChange(event.target.valueAsNumber);
       }} />
+    {hint ? <span className="muted credential-option-hint">{hint}</span> : null}
   </label>;
 }
 
-export function ToggleField({ label, value, onChange }: {
-  label: string; value: boolean; onChange: (value: boolean) => void;
+export function ToggleField({ label, description, value, onChange }: {
+  label: string; description?: string; value: boolean; onChange: (value: boolean) => void;
 }) {
   return <label className="credential-option-field setting-toggle-field">
-    <span>{label}</span>
+    <span className="setting-toggle-copy">
+      <span className="setting-toggle-label">{label}</span>
+      {description ? <span className="setting-toggle-description">{description}</span> : null}
+    </span>
     <span className="setting-pill-switch">
       <input type="checkbox" aria-label={label} checked={value} onChange={(event) => onChange(event.target.checked)} />
       <span className="setting-pill-track" aria-hidden="true"><span /></span>

@@ -90,6 +90,14 @@ test("render panel disables unavailable rpr with a reason, saves all controls an
   try {
     await until(() => document.body.textContent.includes("缺少 Node"));
     assert.equal(field("排版引擎").querySelector('[value="rpr_fit"]').disabled, true);
+    assert.match(field("排版引擎").querySelector('[value="typst"]').textContent, /默认，稳定推荐/);
+    assert.match(field("排版引擎").querySelector('[value="rpr_fit"]').textContent, /实验性精准版面引擎，不可用/);
+    const probeDetails = document.querySelector(".render-probe-details");
+    assert.ok(probeDetails, "rpr_fit 未就绪提示合并为单层折叠区");
+    assert.match(probeDetails.querySelector("summary").textContent, /暂未就绪.*当前使用 Typst.*查看探测原因/);
+    assert.match(probeDetails.textContent, /缺少 Node/);
+    assert.match(field("正文字号系数").closest("label").textContent, /默认 0\.95/);
+    assert.equal(document.querySelectorAll(".render-shrink-grid input[type='number']").length, 4);
     assert.equal(probe.count(), 1, "同一面板的探针请求合并");
     select("渲染模式", "dual"); select("底本清理策略", "typst_fill");
     select("目录处理", "replace"); toggle("符号表原位替换");
@@ -125,16 +133,22 @@ test("ready rpr exposes font weight; translation panel saves all three Agents an
     select("rpr_fit 正文字重", "400");
     submit("[data-render-options-panel]");
     await until(() => services.features.workflowFeature.developerConfigWithDefaults().renderConfig?.rprFontWeight === 400);
-    stop(); stop = mount(TranslationOptionsPanel, services);
+    stop(); stop = mount(TranslationOptionsPanel, services, { onOpenApiTab: () => {} });
     await until(() => field("翻译记忆"));
+    assert.ok(document.querySelector(".translation-policy-grid"), "策略字段使用紧凑双列栅格");
+    assert.ok(document.querySelector(".translation-advanced-grid"), "高级参数使用双列栅格");
+    assert.match(document.body.textContent, /前往「API 设置」/);
     select("翻译记忆", "broad"); select("专业规则模板", "software_manual");
     select("译后修复", "quality"); toggle("保留原文章节/文档标题不译");
     select("翻译引擎", "agent");
     await until(() => field("Agent 组织方式"));
+    assert.match(document.body.textContent, /先通读整章再逐段翻译/);
+    assert.match(document.body.textContent, /对译文做二次审校/);
     select("Agent 组织方式", "page"); toggle("先通读后翻译"); toggle("启用翻译审校");
     toggle("启用表格专项精翻 Agent"); toggle("启用目录与符号表专项 Agent");
     await until(() => field("目录上下文辅助"));
     select("目录上下文辅助", "model");
+    assert.match(document.querySelector(".setting-alert-warning").textContent, /多模态模型辅助.*视觉输入/);
     input("翻译批大小", "5"); input("分类批大小", "9");
     submit("[data-translation-options-panel]");
     await until(() => document.body.textContent.includes("翻译与 Agent 设置已保存"));
@@ -146,6 +160,10 @@ test("ready rpr exposes font weight; translation panel saves all three Agents an
     assert.deepEqual(latest.options, { engine: "agent", agent_structure: "page", read_first: false,
       review: false, tables: "agent", toc: "agent", toc_context: "model", repair_profile: "quality" });
     assert.equal(services.features.workflowFeature.buildTranslateJobConfig().render.rpr_font_weight, 400);
+    assert.match(document.querySelector("[data-translation-nondefault]").textContent, /自定义 \d+ 项/);
+    click([...document.querySelectorAll("button")].find((element) => element.textContent === "恢复默认"));
+    await until(() => document.querySelector("[data-translation-nondefault]").textContent === "默认参数");
+    assert.match(document.body.textContent, /已恢复默认值，保存后生效/);
   } finally { stop(); services.dispose(); probe.restore(); }
 });
 
@@ -254,6 +272,7 @@ test("in-place render form reads original settings and emits only edits; latest 
     await until(() => document.querySelector(".status-stage-retry-btn"));
     click(document.querySelector(".status-stage-retry-btn"));
     await until(() => field("正文字号系数")?.value === "0.82");
+    assert.ok(document.querySelector(".render-retry-submit"), "原地重渲染主按钮使用收紧样式类");
     assert.equal(field("目录处理").value, "replace");
     input("正文行距系数", "1.3"); toggle("符号表原位替换");
     submit('[aria-describedby="render-retry-description"] form');
@@ -319,10 +338,14 @@ test("Paddle OCR disclosure identifies the selected model", async () => {
     await until(() => document.querySelector("#browser-paddle-option-paddleModel"));
     const model = document.querySelector("#browser-paddle-option-paddleModel");
     const panel = document.querySelector('[data-ocr-provider-panel="paddle"]');
-    for (const [value, title] of [["PaddleOCR-VL-1.6", "PaddleOCR 识别与后处理参数"], ["PaddleOCR-VL-1.8", "PaddleOCR 版面（DocLayoutV4）与后处理参数"]]) {
+    assert.match(panel.textContent, /Access Token/);
+    assert.ok(panel.querySelector("#browser-paddle-option-paddleApiUrl"), "API 地址保持直接可见");
+    for (const [value, badge] of [["PaddleOCR-VL-1.6", "识别与后处理"], ["PaddleOCR-VL-1.8", "DocLayoutV4"]]) {
       model.value = value; model.dispatchEvent(new Event("change", { bubbles: true }));
-      await until(() => panel.querySelector(":scope > details > summary")?.textContent === title);
-      assert.match(panel.textContent, /use_layout_deform.*layout_split_formula.*PaddleOCR-VL-1.8/);
+      await until(() => panel.querySelector(":scope > details > summary")?.textContent.includes(badge));
+      const summary = panel.querySelector(":scope > details > summary");
+      assert.match(summary.textContent, /高级参数/);
+      assert.doesNotMatch(panel.textContent, /use_layout_deform|layout_split_formula|ocr_crop/);
     }
     model.value = "PP-StructureV3"; model.dispatchEvent(new Event("change", { bubbles: true }));
     await until(() => panel.textContent.includes("PP-StructureV3 使用固定识别参数；版面与后处理参数适用于 PaddleOCR-VL 模型。"));

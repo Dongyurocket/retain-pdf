@@ -68,20 +68,51 @@ export function AppUpdateBanner() {
     ? `当前 ${panel.currentVersion} · 最新 ${panel.latestVersion}`
     : `当前 ${panel.currentVersion}`;
   const statusText = `${state.statusText || ""}`;
+  const statusLabel = hasUpdate ? "发现新版本"
+    : state.buttonState === "latest" ? "已是最新"
+      : state.buttonState === "checking" ? "正在检查"
+        : state.buttonState === "error" ? "检查失败" : "待检查";
+  const statusClass = hasUpdate ? "is-available"
+    : state.buttonState === "latest" ? "is-latest"
+      : state.buttonState === "error" ? "is-error"
+        : state.buttonState === "checking" ? "is-checking" : "is-idle";
+  const buttonLabel = hasUpdate ? "查看更新详情" : state.buttonState === "checking" ? "正在检查…" : "检查更新";
 
   return (
     <>
-      <Button
-        id={APP_UPDATE_IDS.button}
-        className={`app-settings-action app-update-btn${hasUpdate ? " has-update" : ""}`}
-        aria-label="检查更新"
-        title={state.buttonTitle}
-        data-update-state={state.buttonState}
-        onClick={() => setDialogOpen(true)}
-      >
-        检查更新
-        <span className="app-update-dot" aria-hidden="true"></span>
-      </Button>
+      <section className="credential-card setting-section app-update-card">
+        <header className="setting-section-head">
+          <div>
+            <h3>版本与更新</h3>
+            <p>查看当前版本与最近检查状态，需要详情时再打开更新说明。</p>
+          </div>
+          <span className={`setting-section-badge app-update-status-badge ${statusClass}`}>{statusLabel}</span>
+        </header>
+        <div className="app-update-version-row">
+          <div className="app-update-version-item">
+            <span>当前版本</span>
+            <strong>{panel.currentVersion}</strong>
+          </div>
+          {panel.latestVersion ? <div className="app-update-version-item">
+            <span>最新版本</span>
+            <strong>{panel.latestVersion}</strong>
+          </div> : null}
+        </div>
+        <p className="credential-dialog-note">{state.buttonTitle || "点击检查更新获取 GitHub Releases 的最新版本。"}</p>
+        <div className="capability-actions-bar app-update-card-actions">
+          <Button
+            id={APP_UPDATE_IDS.button}
+            className={`app-settings-action app-update-btn${hasUpdate ? " has-update" : ""}`}
+            aria-label={buttonLabel}
+            title={state.buttonTitle}
+            data-update-state={state.buttonState}
+            onClick={() => setDialogOpen(true)}
+          >
+            {buttonLabel}
+            <span className="app-update-dot" aria-hidden="true"></span>
+          </Button>
+        </div>
+      </section>
       <DialogPrimitive.Root open={dialogOpen} onOpenChange={handleOpenChange}>
         <DialogPrimitive.Portal>
           <DialogPrimitive.Overlay className="desktop-dialog-overlay app-update-overlay" />

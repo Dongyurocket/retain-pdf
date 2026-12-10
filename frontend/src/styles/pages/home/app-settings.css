@@ -412,6 +412,21 @@
 #app-settings-dialog [data-ai-ask-options] button {
   min-height: 30px; padding: 0 11px; font-size: 12px; font-weight: 600; border-radius: 8px;
 }
+#app-settings-dialog .setting-disclosure input:not([type="checkbox"]):not([type="radio"]),
+#app-settings-dialog .setting-disclosure select,
+#app-settings-dialog .setting-disclosure textarea {
+  background: var(--paper);
+  border: 1px solid var(--line);
+}
+#app-settings-dialog input[type="number"] {
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+#app-settings-dialog input[type="number"]::-webkit-outer-spin-button,
+#app-settings-dialog input[type="number"]::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
 @media (max-width: 620px) {
   #app-settings-dialog .credential-api-grid { grid-template-columns: minmax(0, 1fr); }
 }

@@ -10,6 +10,7 @@
 // 头注释结论：其字段 ref 在保存时被统一读取，卸载会复现"切到 API 面板点
 // 保存，任务选项静默丢失"。
 
+import { useRef } from "react";
 import { Tabs as TabsPrimitive } from "radix-ui";
 import { CREDENTIAL_DOM_IDS } from "./credentials-dom-ids.js";
 import { useCredentialsController } from "./useCredentialsController.js";
@@ -29,8 +30,9 @@ const TABS = [
   { id: "task", label: "任务选项" },
 ];
 
-export function CredentialsWorkbench() {
+export function CredentialsWorkbench({ onOpenTranslationTab }: { onOpenTranslationTab?: () => void } = {}) {
   const { view, feature, handlers } = useCredentialsController();
+  const aiAskFlushRef = useRef<(() => Promise<boolean>) | null>(null);
 
   const setupMode = Boolean(view.setupMode);
   const activeTab = view.activeTab || "api";
@@ -42,6 +44,14 @@ export function CredentialsWorkbench() {
     dialogStatus.tone === "valid" ? "is-valid" : "",
     dialogStatus.tone === "error" ? "is-error" : "",
   ].filter(Boolean).join(" ");
+
+  async function handleSave() {
+    const saved = await handlers?.save?.();
+    if (saved === true) {
+      // 仅主保存真正落盘后才同步 AI 草稿；校验拦截/异常不得偷存。
+      await aiAskFlushRef.current?.();
+    }
+  }
 
   return (
     <TabsPrimitive.Root
@@ -87,20 +97,20 @@ export function CredentialsWorkbench() {
           </TabsPrimitive.Content>
           {/* 不套 TabsPrimitive.Content 的理由见 CredentialsDialog 原注释：
               TaskOptionsPanel 自带 role=tabpanel，再包一层语义重复 */}
-          <TaskOptionsPanel hidden={activeTab !== "task"} />
+          <TaskOptionsPanel hidden={activeTab !== "task"} onOpenTranslationTab={onOpenTranslationTab} />
         </div>
         <div className="actions credential-dialog-actions">
           <span id={BROWSER_IDS.status} className={statusClasses}>{statusContent}</span>
           <Button
             id={BROWSER_IDS.saveButton}
             className="app-button"
-            onClick={() => handlers?.save?.()}
+            onClick={handleSave}
           >
             {setupMode ? "保存并启动" : "保存"}
           </Button>
         </div>
         <div hidden={activeTab !== "api"}>
-          <AiAskOptionsPanel />
+          <AiAskOptionsPanel flushRef={aiAskFlushRef} />
         </div>
       </div>
     </TabsPrimitive.Root>

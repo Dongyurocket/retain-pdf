@@ -170,6 +170,12 @@ test("desktop runtime UI saves all six settings and invokes the real restart bri
   });
   try {
     await React.act(async () => reactRoot.render(React.createElement(DesktopRuntimeOptions)));
+    assert.match(host.textContent, /翻译与 Agent 缓存保留/);
+    assert.match(host.textContent, /跟随系统代理访问外部服务/);
+    assert.match(host.textContent, /长段落翻译更稳定/);
+    assert.match(host.textContent, /仅用于本机 \/ 局域网 Ollama/);
+    assert.doesNotMatch(host.textContent, /缓存 TTL|私网连接仅用于桌面单机/);
+    assert.ok(host.querySelector(".runtime-actions"));
     const checks = host.querySelectorAll('input[type="checkbox"]');
     await click(checks[0]); await click(checks[1]); await click(checks[2]);
     const workers = host.querySelector('input[type="number"]');

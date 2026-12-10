@@ -23,21 +23,24 @@ export function RenderOptionFields({ value, onChange, active = true, compact = f
   const select = (key: string, label: string, choices: readonly (readonly [string | number, string])[]) =>
     <SelectField label={label} value={value[key]} choices={choices} onChange={(next) => onChange({ [key]: next })} />;
   const bodyFactors = <div className="render-body-factors">
-    <NumberField label="正文字号系数" value={value.bodyFontSizeFactor} min={0.01} onChange={(bodyFontSizeFactor) => onChange({ bodyFontSizeFactor })} />
-    <NumberField label="正文行距系数" value={value.bodyLeadingFactor} min={0.01} onChange={(bodyLeadingFactor) => onChange({ bodyLeadingFactor })} />
+    <NumberField label="正文字号系数" value={value.bodyFontSizeFactor} min={0.01} hint="默认 0.95" placeholder="默认 0.95" onChange={(bodyFontSizeFactor) => onChange({ bodyFontSizeFactor })} />
+    <NumberField label="正文行距系数" value={value.bodyLeadingFactor} min={0.01} hint="默认 1.08" placeholder="默认 1.08" onChange={(bodyLeadingFactor) => onChange({ bodyLeadingFactor })} />
   </div>;
   return <div className={compact ? "credential-card-grid credential-card-grid-compact render-option-fields is-compact" : "credential-card-grid credential-card-grid-compact render-option-fields"}>
     <SettingSection title={compact ? "排版参数" : "核心排版"}>
       <SelectField label="排版引擎" value={value.engine} onChange={(engine) => onChange({ engine })}>
-        <option value="typst">Typst</option>
-        <option value="rpr_fit" disabled={!rprAvailable}>rpr_fit{rprAvailable ? "" : "（不可用）"}</option>
+        <option value="typst">Typst（默认，稳定推荐）</option>
+        <option value="rpr_fit" disabled={!rprAvailable}>{`rpr_fit（实验性精准版面引擎${rprAvailable ? "" : "，不可用"}）`}</option>
       </SelectField>
-      {!rprAvailable ? <>
-        <SettingAlert>rpr_fit 暂未就绪，请使用 Typst。</SettingAlert>
-        <details className="setting-disclosure render-probe-details"><summary>环境探测详情</summary><p className="credential-dialog-note" role="status">{rprReason}</p></details>
-      </> : <p className="credential-dialog-note" role="status">{rprReason}</p>}
+      {!rprAvailable ? <SettingDisclosure
+        title="rpr_fit 暂未就绪（当前使用 Typst）"
+        badge="查看探测原因"
+        className="render-probe-details"
+      >
+        <p className="credential-dialog-note" role="status">{rprReason}</p>
+      </SettingDisclosure> : <p className="credential-dialog-note" role="status">{rprReason}</p>}
       {value.engine === "rpr_fit" && !rprAvailable
-        ? <p role="alert">当前选择的 rpr_fit 尚未就绪。请修复运行环境或主动选择 Typst 后提交。</p> : null}
+        ? <SettingAlert tone="error">当前选择的 rpr_fit 尚未就绪。请修复运行环境或主动选择 Typst 后提交。</SettingAlert> : null}
       {select("renderMode", "渲染模式", RENDER_MODES)}
       {select("sourceCleanupStrategy", "底本清理策略", [["pikepdf_text_strip", "移除底本文字，保留图形"], ["typst_fill", "按文本区域填充底色"]])}
       {compact ? bodyFactors : null}
@@ -59,10 +62,13 @@ export function RenderOptionFields({ value, onChange, active = true, compact = f
         onChange={(dpi) => onChange({ pdfCompressDpi: Number(dpi) })} />
       <SettingDisclosure title="高级排版参数" badge="进阶">
         <NumberField label="编译并发（0 自动）" value={value.compileWorkers} step="1" onChange={(compileWorkers) => onChange({ compileWorkers })} />
-        {([
-          ["innerBboxShrinkX", "文本框水平收缩"], ["innerBboxShrinkY", "文本框垂直收缩"],
-          ["innerBboxDenseShrinkX", "密集文本框水平收缩"], ["innerBboxDenseShrinkY", "密集文本框垂直收缩"],
-        ] as const).map(([key, label]) => <NumberField key={key} label={label} value={value[key]} onChange={(next) => onChange({ [key]: next })} />)}
+        <p className="credential-dialog-note">微调译文框相对原框的内边距收缩；留默认即可，数值越大框越紧。</p>
+        <div className="render-shrink-grid">
+          {([
+            ["innerBboxShrinkX", "文本框水平收缩"], ["innerBboxShrinkY", "文本框垂直收缩"],
+            ["innerBboxDenseShrinkX", "密集文本框水平收缩"], ["innerBboxDenseShrinkY", "密集文本框垂直收缩"],
+          ] as const).map(([key, label]) => <NumberField key={key} label={label} value={value[key]} onChange={(next) => onChange({ [key]: next })} />)}
+        </div>
         {value.engine === "rpr_fit" ? <SelectField label="rpr_fit 正文字重" value={value.rprFontWeight}
           choices={[[300, "300 细体"], [400, "400 常规"]]} onChange={(weight) => onChange({ rprFontWeight: Number(weight) })} /> : null}
       </SettingDisclosure>
@@ -110,7 +116,6 @@ export function RenderOptionsPanel({ active = true }) {
     finally { setPending(false); }
   }
   return <form onSubmit={save} className="capability-options-form" data-render-options-panel>
-    <p className="credential-dialog-note">适用于后续任务；已有译文可通过“调整排版”原地重渲染。</p>
     <RenderOptionFields value={value} onChange={(patch) => setValue((previous) => ({ ...previous, ...patch }))} active={active} capability={capability} />
     {nodeNeedsUpgrade ? <SettingAlert>安装 rpr_fit 需要 Node ≥ 22.8。请升级服务运行时后再使用。</SettingAlert> : null}
     {canInstallRpr ? <div className="rpr-install-row">

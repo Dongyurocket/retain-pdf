@@ -22,6 +22,9 @@ import { useCredentialsController } from "./useCredentialsController.js";
 import { useEffect, useState } from "react";
 import { OCR_PROVIDER_DEFINITIONS, fetchOcrProviders, fetchCapabilities,
   PADDLE_ADVANCED_OPTIONS, PADDLE_VL18_OPTIONS, PADDLE_THRESHOLD_OPTIONS, MINERU_ADVANCED_OPTIONS } from "../../composition/external.js";
+import { SettingAlert, SettingDisclosure } from "../settings/OptionFields.jsx";
+
+const CROSS_PAGE_KEYS = ["restructure_pages", "merge_tables", "relevel_titles"];
 
 function validationIcon(tone = "", content = "") {
   if (!content) {
@@ -45,8 +48,12 @@ function renderOptionField(provider, option, savedValue, optionInputRef, onReset
   const optionalAttrs = optional ? { "data-option-present": savedValue === undefined ? "false" : "true" } : {};
   if (option.type === "checkbox") {
     return (
-      <label key={option.reactKey || option.key} className="credential-option-field credential-option-checkbox">
-        <span className="credential-input-row">
+      <label key={option.reactKey || option.key} className="credential-option-field setting-toggle-field setting-toggle-field-compact">
+        <span className="setting-toggle-copy">
+          <span className="setting-toggle-label">{option.label}</span>
+          {option.hint ? <span className="setting-toggle-description">{option.hint}</span> : null}
+        </span>
+        <span className="setting-pill-switch">
           <input
             id={fieldId}
             type="checkbox"
@@ -55,9 +62,8 @@ function renderOptionField(provider, option, savedValue, optionInputRef, onReset
             ref={optionInputRef(provider.id, option.key)}
             onChange={change}
           />
-          <span>{option.label}</span>
+          <span className="setting-pill-track" aria-hidden="true"><span /></span>
         </span>
-        {option.hint ? <span className="muted credential-option-hint">{option.hint}</span> : null}
       </label>
     );
   }
@@ -106,7 +112,7 @@ function renderOptionField(provider, option, savedValue, optionInputRef, onReset
 }
 
 export function OcrProviderPanels() {
-  const { credentials, view, handlers, tokenInputRef, optionInputRef } = useCredentialsController();
+  const { credentials, view, handlers, tokenInputRef, optionInputRef, elementsRef } = useCredentialsController();
   const activeProvider = credentials.ocrProvider;
   const [discovered, setDiscovered] = useState<any[]>([]);
   const [scanReady, setScanReady] = useState<boolean | null>(null);
@@ -132,6 +138,21 @@ export function OcrProviderPanels() {
   const changed = (id, key, value) => {
     handlers?.resetOcrValidation?.(id);
     setDraft((previous) => ({ ...previous, [id]: { ...previous[id], [key]: value } }));
+  };
+
+  const disableCrossPageOptions = (providerId) => {
+    const nodes = elementsRef.optionInputs[providerId] || {};
+    const patch = {};
+    for (const key of CROSS_PAGE_KEYS) {
+      const node = nodes[key] as HTMLInputElement | undefined;
+      if (node) {
+        node.checked = false;
+        node.dataset.optionPresent = "true";
+      }
+      patch[key] = false;
+    }
+    setDraft((previous) => ({ ...previous, [providerId]: { ...previous[providerId], ...patch } }));
+    handlers?.resetOcrValidation?.(providerId);
   };
 
   return (
@@ -164,8 +185,14 @@ export function OcrProviderPanels() {
           ...option,
           reactKey: `${option.key}:${vl18}`,
           defaultChecked: provider.id === "paddle" && !vl18
-            && ["restructure_pages", "merge_tables", "relevel_titles"].includes(option.key),
+            && CROSS_PAGE_KEYS.includes(option.key),
         }, current[option.key], optionInputRef, changed, true));
+        const recognitionOptions = [
+          ...(vl18 ? PADDLE_VL18_OPTIONS : []),
+          ...PADDLE_ADVANCED_OPTIONS.filter((option) => option.key === "use_seal_recognition"),
+        ];
+        const crossPageOptions = PADDLE_ADVANCED_OPTIONS.filter((option) => CROSS_PAGE_KEYS.includes(option.key));
+        const crossPageWarning = vl18 && CROSS_PAGE_KEYS.some((key) => current[key] === true);
         const badgeClasses = [
           "token-inline-status",
           content ? "" : "hidden",
@@ -173,6 +200,18 @@ export function OcrProviderPanels() {
           validation.tone === "error" ? "is-error" : "",
           content && !validation.tone ? "is-pending" : "",
         ].filter(Boolean).join(" ");
+        const validationBadge = <span id={credentialValidationId(provider.id)} className={badgeClasses} title={content || provider.validationIdleMessage}>
+          <span className="token-inline-icon" aria-hidden="true">{validationIcon(validation.tone, content)}</span>
+          {content ? <span className="token-inline-text">{content}</span> : null}
+        </span>;
+        const validationAction = provider.supportsValidation ? <button
+          id={credentialValidateButtonId(provider.id)}
+          type="button"
+          className="app-button secondary"
+          onClick={() => handlers?.validateOcr?.()}
+        >
+          {provider.validationButtonLabel}
+        </button> : null;
 
         return (
           <section
@@ -182,60 +221,73 @@ export function OcrProviderPanels() {
             role="tabpanel"
             hidden={!active}
           >
-            {provider.serverConfigured ? <p className="credential-dialog-note">由服务端环境变量配置。此处不接收命令或原始 Provider 参数。</p> : <><label>
-              <span className="credential-input-row">
-                <span className="credential-secret-field">
-                  <input
-                    id={credentialTokenInputId(provider.id)}
-                    type="password"
-                    autoComplete="off"
-                    placeholder={provider.tokenPlaceholder}
-                    defaultValue=""
-                    ref={tokenInputRef(provider.id)}
-                    onInput={() => handlers?.resetOcrValidation?.(provider.id)}
-                  />
+            {provider.serverConfigured ? <p className="credential-dialog-note">由服务端环境变量配置。此处不接收命令或原始 Provider 参数。</p> : <>
+              <label className="credential-option-field">
+                <span className="developer-label">
+                  <span>Access Token</span>
                 </span>
-                <a className="credential-card-link" href={provider.docsUrl} target="_blank" rel="noopener noreferrer">
-                  {provider.docsLabel}
-                </a>
-              </span>
-            </label>
-            {(provider.options || []).map((option) =>
-              renderOptionField(
-                provider,
-                option,
-                savedOptions[option.key],
-                optionInputRef,
-                changed,
-              ))}
-            {provider.id === "paddle" ? <>
-            {structure ? <p className="credential-dialog-note">PP-StructureV3 使用固定识别参数；版面与后处理参数适用于 PaddleOCR-VL 模型。</p> : <details className="setting-disclosure">
-              <summary>{vl18 ? "PaddleOCR 版面（DocLayoutV4）与后处理参数" : "PaddleOCR 识别与后处理参数"}</summary>
-              <p className="credential-dialog-note">use_layout_deform 与 layout_split_formula 仅在 PaddleOCR-VL-1.8（DocLayoutV4）生效。</p>
-              {advanced(PADDLE_ADVANCED_OPTIONS)}
-              {vl18 && ["restructure_pages", "merge_tables", "relevel_titles"].some((key) => current[key] === true)
-                ? <p role="alert" className="setting-alert setting-alert-warning">警告：PaddleOCR-VL-1.8 在 ≥2 页时开启跨页后处理，可能触发约 100× 耗时的 CPU 后处理模型，并有跨页合表风险。</p> : null}
-              {vl18 ? <>{advanced(PADDLE_VL18_OPTIONS)}<details className="setting-disclosure"><summary>版面变形阈值</summary>{advanced(PADDLE_THRESHOLD_OPTIONS)}</details></> : null}
-            </details>}
-              <p className="credential-dialog-note scan-ocr-status">扫描件公式编号识别（ocr_crop）：<span className={`runtime-asset-state ${scanReady ? "is-ready" : scanReady === false ? "is-missing" : ""}`}>{scanReady === null ? "状态未确认" : scanReady ? "已就绪" : "未安装可选组件"}</span></p>
-            </> : <details><summary>MinerU 高级参数</summary>{advanced(MINERU_ADVANCED_OPTIONS)}
-              <p className="credential-dialog-note">no_cache / cache_tolerance 仅远程 URL 生效，本地文件上传不使用这两个参数。</p>
-            </details>}
-            <div className="credential-card-actions">
-              {provider.supportsValidation ? (
-                <button
-                  id={credentialValidateButtonId(provider.id)}
-                  type="button"
-                  className="app-button secondary"
-                  onClick={() => handlers?.validateOcr?.()}
+                <span className="credential-input-row">
+                  <span className="credential-secret-field">
+                    <input
+                      id={credentialTokenInputId(provider.id)}
+                      type="password"
+                      autoComplete="off"
+                      placeholder={provider.tokenPlaceholder}
+                      defaultValue=""
+                      ref={tokenInputRef(provider.id)}
+                      onInput={() => handlers?.resetOcrValidation?.(provider.id)}
+                    />
+                  </span>
+                  <a className="credential-card-link" href={provider.docsUrl} target="_blank" rel="noopener noreferrer">
+                    {provider.docsLabel}
+                  </a>
+                </span>
+              </label>
+              {(provider.options || []).map((option) =>
+                renderOptionField(
+                  provider,
+                  option,
+                  savedOptions[option.key],
+                  optionInputRef,
+                  changed,
+                ))}
+              <div className="credential-card-actions credential-validation-row">
+                {validationAction}
+                {validationBadge}
+              </div>
+              {provider.id === "paddle" ? <>
+                {structure ? <p className="credential-dialog-note">PP-StructureV3 使用固定识别参数；版面与后处理参数适用于 PaddleOCR-VL 模型。</p> : <SettingDisclosure
+                  title="高级参数"
+                  badge={vl18 ? "DocLayoutV4" : "识别与后处理"}
                 >
-                  {provider.validationButtonLabel}
-                </button>
-              ) : null}
-              <span id={credentialValidationId(provider.id)} className={badgeClasses} title={content || provider.validationIdleMessage}>
-                {validationIcon(validation.tone, content)}
-              </span>
-            </div></>}
+                  <div className="setting-option-group">
+                    <p className="setting-option-group-title">版面与识别增强</p>
+                    {advanced(recognitionOptions)}
+                    {vl18 && current.use_layout_deform === true ? <div className="setting-threshold-group">
+                      <p className="setting-threshold-note">留空均使用模型默认阈值</p>
+                      <div className="setting-threshold-grid">{advanced(PADDLE_THRESHOLD_OPTIONS)}</div>
+                    </div> : null}
+                  </div>
+                  <div className="setting-option-group setting-option-group-divided">
+                    <p className="setting-option-group-title">
+                      <span>跨页后处理</span>
+                      {vl18 ? <span className="setting-option-group-note">VL-1.8 建议关闭</span> : null}
+                    </p>
+                    {advanced(crossPageOptions)}
+                    {crossPageWarning ? <SettingAlert tone="warning" action={
+                      <button type="button" className="setting-alert-action" onClick={() => disableCrossPageOptions(provider.id)}>
+                        一键关闭跨页项
+                      </button>
+                    }>
+                      警告：PaddleOCR-VL-1.8 在 ≥2 页时开启跨页后处理，可能触发约 100× 耗时的 CPU 后处理模型，并有跨页合表风险。
+                    </SettingAlert> : null}
+                  </div>
+                  <p className="credential-dialog-note scan-ocr-status">扫描件公式编号增强：<span className={`runtime-asset-state ${scanReady ? "is-ready" : scanReady === false ? "is-missing" : ""}`}>{scanReady === null ? "状态未确认" : scanReady ? "已就绪" : "未启用（可选，不影响常规翻译）"}</span></p>
+                </SettingDisclosure>}
+              </> : <SettingDisclosure title="MinerU 高级参数" badge="可选">
+                {advanced(MINERU_ADVANCED_OPTIONS)}
+              </SettingDisclosure>}
+            </>}
           </section>
         );
       })}

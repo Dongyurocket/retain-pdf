@@ -3,6 +3,77 @@
   display: inline-flex;
 }
 
+@utility app-update-card {
+  gap: 12px;
+}
+
+@utility app-update-status-badge {
+  &.is-available {
+    border-color: color-mix(in srgb, var(--warn) 45%, var(--line));
+    background: var(--warn-weak);
+    color: var(--ink);
+  }
+
+  &.is-latest {
+    border-color: color-mix(in srgb, var(--ok) 45%, var(--line));
+    background: var(--ok-weak);
+    color: var(--ink);
+  }
+
+  &.is-error {
+    border-color: color-mix(in srgb, var(--danger) 45%, var(--line));
+    background: var(--danger-weak);
+    color: var(--danger);
+  }
+
+  &.is-checking {
+    border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+    background: var(--accent-weak);
+    color: var(--ink);
+  }
+}
+
+@utility app-update-version-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+@utility app-update-version-item {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg) 55%, var(--paper));
+
+  & span {
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 1.4;
+  }
+
+  & strong {
+    color: var(--ink);
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+}
+
+@utility app-update-card-actions {
+  padding-top: 4px;
+  border-top: 0;
+}
+
+@media (max-width: 620px) {
+  .app-update-version-row {
+    grid-template-columns: 1fr;
+  }
+}
+
 @utility app-update-btn {
   position: relative;
 

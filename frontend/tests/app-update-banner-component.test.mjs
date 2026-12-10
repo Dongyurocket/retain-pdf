@@ -117,6 +117,8 @@ test("AppUpdateBanner：契约 id、AppShellHeader 不再残留重复模板", as
   for (const id of ["app-update-btn", "app-update-dialog", "app-update-status", "app-update-check-btn"]) {
     assert.ok(byId(id), `契约 id 缺失：#${id}`);
   }
+  assert.ok(dom.window.document.querySelector(".app-update-card"), "更新入口升级为版本状态卡");
+  assert.match(dom.window.document.querySelector(".app-update-card").textContent, /当前版本.*待检查/s);
   // 唯一性:AppShellHeader 旧骨架清理后,#app-update-dialog 只应存在一份
   // (蓝图 §5:重复 id 会违反视觉基线/门禁)。
   assert.equal(dom.window.document.querySelectorAll("#app-update-dialog").length, 1);
@@ -179,6 +181,8 @@ test("AppUpdateBanner：启动缓存命中(fresh)直接展示,不发起网络请
 
   await waitFor(() => byId("app-update-btn").dataset.updateState === "available", "缓存命中直接展示 available 态");
   assert.equal(byId("app-update-btn").classList.contains("has-update"), true);
+  assert.equal(dom.window.document.querySelector(".app-update-status-badge").textContent, "发现新版本");
+  assert.match(dom.window.document.querySelector(".app-update-card").textContent, /当前版本.*1\.0\.0.*最新版本.*9\.9\.9/s);
 
   click(byId("app-update-btn"));
   await waitFor(() => byId("app-update-dialog") !== null, "打开详情对话框");
