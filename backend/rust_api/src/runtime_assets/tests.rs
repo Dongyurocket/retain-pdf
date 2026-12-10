@@ -51,6 +51,71 @@ fn npm_tarball(entries: &[(&str, u8, &[u8])]) -> Vec<u8> {
     gzip.finish().expect("finish gzip")
 }
 
+/// Append one raw tar entry so tests can control the exact 100-byte USTAR name
+/// field (npm_tarball rejects names that do not fit).
+fn append_tar_entry(tar: &mut Vec<u8>, name: &[u8], kind: u8, body: &[u8]) {
+    assert!(name.len() <= 100);
+    let mut header = [0_u8; 512];
+    header[..name.len()].copy_from_slice(name);
+    header[100..108].copy_from_slice(b"0000644\0");
+    header[124..136].copy_from_slice(format!("{:011o}\0", body.len()).as_bytes());
+    header[156] = kind;
+    header[257..263].copy_from_slice(b"ustar\0");
+    header[263..265].copy_from_slice(b"00");
+    header[148..156].copy_from_slice(b"        ");
+    let checksum = header.iter().map(|byte| *byte as u32).sum::<u32>();
+    header[148..156].copy_from_slice(format!("{checksum:06o}\0 ").as_bytes());
+    tar.extend_from_slice(&header);
+    tar.extend_from_slice(body);
+    tar.resize(tar.len().div_ceil(512) * 512, 0);
+}
+
+fn finish_tarball(mut tar: Vec<u8>) -> Vec<u8> {
+    tar.extend_from_slice(&[0_u8; 1024]);
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    gzip.write_all(&tar).expect("write tar into gzip");
+    gzip.finish().expect("finish gzip")
+}
+
+fn pax_record(key: &str, value: &str) -> String {
+    let payload = format!(" {key}={value}\n");
+    let mut length = payload.len() + 1;
+    loop {
+        let record = format!("{length}{payload}");
+        if record.len() == length {
+            return record;
+        }
+        length = record.len();
+    }
+}
+
+fn pax_payload(records: &[(&str, &str)]) -> Vec<u8> {
+    records
+        .iter()
+        .map(|(key, value)| pax_record(key, value))
+        .collect::<String>()
+        .into_bytes()
+}
+
+fn archive_tree_spec(tarball: &[u8], required: &[&str]) -> AssetSpec {
+    AssetSpec {
+        id: "scan_ocr",
+        title: "scan_ocr".into(),
+        version: "1.0.0".into(),
+        dir_name: "1.0.0".into(),
+        package: PackageSpec {
+            optional: true,
+            verify_mode: VerifyMode::ArchiveTree,
+            archive_sha256: sha256(tarball),
+            archive_size: tarball.len() as u64,
+            max_unpacked_bytes: 1024 * 1024,
+            required_entries: required.iter().map(|entry| entry.to_string()).collect(),
+            ..PackageSpec::default()
+        },
+        bin: None,
+    }
+}
+
 fn spec(id: &'static str, file_path: &str, body: &[u8]) -> AssetSpec {
     AssetSpec {
         id,
@@ -468,6 +533,183 @@ fn unsafe_paths_and_links_are_rejected_before_extraction() {
         )
         .expect_err("hard and symbolic links must fail");
         assert!(error.to_string().contains("links are not allowed"));
+    }
+}
+
+#[test]
+fn pax_long_path_replaces_ustar_name_truncated_at_a_dot() {
+    let temp = TempRoot::new("pax-dot");
+    let body = b"print('ok')\n";
+    let long_path = "site-packages/onnxruntime/tools/ort_format_model/ort_flatbuffers_py/fbs/DeprecatedKernelCreateInfos.py";
+    assert_eq!(long_path.len(), 102);
+    let truncated = &long_path.as_bytes()[..100];
+    assert!(truncated.ends_with(b"."));
+
+    let mut tar = Vec::new();
+    append_tar_entry(
+        &mut tar,
+        b"PaxHeaders/entry",
+        b'x',
+        &pax_payload(&[("path", long_path)]),
+    );
+    append_tar_entry(&mut tar, truncated, b'0', body);
+    let bytes = finish_tarball(tar);
+    let staging = temp.path().join("pax-dot");
+    super::download::unpack_and_verify(
+        &write_tarball(temp.path(), "pax-dot.tgz", &bytes),
+        &staging,
+        &archive_tree_spec(&bytes, &[long_path]),
+    )
+    .expect("PAX path must replace a USTAR name truncated at a dot");
+    assert_eq!(std::fs::read(staging.join(long_path)).unwrap(), body);
+
+    // A later PAX header without `path` must not clear the pending override.
+    let mut tar = Vec::new();
+    append_tar_entry(
+        &mut tar,
+        b"PaxHeaders/path",
+        b'x',
+        &pax_payload(&[("path", long_path)]),
+    );
+    append_tar_entry(
+        &mut tar,
+        b"PaxHeaders/mtime",
+        b'x',
+        &pax_payload(&[("mtime", "1700000000")]),
+    );
+    append_tar_entry(&mut tar, truncated, b'0', body);
+    let bytes = finish_tarball(tar);
+    let staging = temp.path().join("pax-dot-chained");
+    super::download::unpack_and_verify(
+        &write_tarball(temp.path(), "pax-dot-chained.tgz", &bytes),
+        &staging,
+        &archive_tree_spec(&bytes, &[long_path]),
+    )
+    .expect("a PAX header without path must keep the pending override");
+    assert_eq!(std::fs::read(staging.join(long_path)).unwrap(), body);
+}
+
+#[test]
+fn pax_and_gnu_long_paths_replace_other_truncated_ustar_names() {
+    let temp = TempRoot::new("long-path-boundaries");
+    let body = b"payload";
+
+    // USTAR name truncated at `/`; regular files may not end with a slash.
+    let slash_prefix = format!("site-packages/{}/", "a".repeat(85));
+    assert_eq!(slash_prefix.len(), 100);
+    let slash_path = format!("{slash_prefix}module.py");
+    let mut tar = Vec::new();
+    append_tar_entry(
+        &mut tar,
+        b"PaxHeaders/entry",
+        b'x',
+        &pax_payload(&[("path", slash_path.as_str())]),
+    );
+    append_tar_entry(&mut tar, slash_prefix.as_bytes(), b'0', body);
+    let bytes = finish_tarball(tar);
+    let staging = temp.path().join("pax-slash");
+    super::download::unpack_and_verify(
+        &write_tarball(temp.path(), "pax-slash.tgz", &bytes),
+        &staging,
+        &archive_tree_spec(&bytes, &[slash_path.as_str()]),
+    )
+    .expect("PAX path must replace a USTAR name truncated at a slash");
+    assert_eq!(std::fs::read(staging.join(&slash_path)).unwrap(), body);
+
+    // USTAR name truncated at a space.
+    let space_prefix = format!("site-packages/{} ", "a".repeat(85));
+    assert_eq!(space_prefix.len(), 100);
+    let space_path = format!("{space_prefix}module.py");
+    let mut tar = Vec::new();
+    append_tar_entry(
+        &mut tar,
+        b"PaxHeaders/entry",
+        b'x',
+        &pax_payload(&[("path", space_path.as_str())]),
+    );
+    append_tar_entry(&mut tar, space_prefix.as_bytes(), b'0', body);
+    let bytes = finish_tarball(tar);
+    let staging = temp.path().join("pax-space");
+    super::download::unpack_and_verify(
+        &write_tarball(temp.path(), "pax-space.tgz", &bytes),
+        &staging,
+        &archive_tree_spec(&bytes, &[space_path.as_str()]),
+    )
+    .expect("PAX path must replace a USTAR name truncated at a space");
+    assert_eq!(std::fs::read(staging.join(&space_path)).unwrap(), body);
+
+    // GNU long name covers a USTAR name truncated at a dot.
+    let long_path = "site-packages/onnxruntime/tools/ort_format_model/ort_flatbuffers_py/fbs/DeprecatedKernelCreateInfos.py";
+    assert_eq!(long_path.len(), 102);
+    let truncated = &long_path.as_bytes()[..100];
+    assert!(truncated.ends_with(b"."));
+    let mut long_name = long_path.as_bytes().to_vec();
+    long_name.push(0);
+    let mut tar = Vec::new();
+    append_tar_entry(&mut tar, b"GNUHeaders/entry", b'L', &long_name);
+    append_tar_entry(&mut tar, truncated, b'0', body);
+    let bytes = finish_tarball(tar);
+    let staging = temp.path().join("gnu-dot");
+    super::download::unpack_and_verify(
+        &write_tarball(temp.path(), "gnu-dot.tgz", &bytes),
+        &staging,
+        &archive_tree_spec(&bytes, &[long_path]),
+    )
+    .expect("GNU long name must replace a USTAR name truncated at a dot");
+    assert_eq!(std::fs::read(staging.join(long_path)).unwrap(), body);
+}
+
+#[test]
+fn pax_and_gnu_long_paths_still_reject_unsafe_effective_paths() {
+    let temp = TempRoot::new("long-path-unsafe");
+    let mut cases = Vec::new();
+
+    for path in ["../escape", "/absolute", "site-packages/bad."] {
+        let mut tar = Vec::new();
+        append_tar_entry(
+            &mut tar,
+            b"PaxHeaders/entry",
+            b'x',
+            &pax_payload(&[("path", path)]),
+        );
+        append_tar_entry(&mut tar, b"safe.txt", b'0', b"bad");
+        cases.push((format!("PAX path {path}"), finish_tarball(tar)));
+    }
+
+    for (key, value) in [("mtime", "1700000000"), ("size", "0")] {
+        for header_name in ["../escape", "site-packages/bad."] {
+            let mut tar = Vec::new();
+            append_tar_entry(
+                &mut tar,
+                b"PaxHeaders/entry",
+                b'x',
+                &pax_payload(&[(key, value)]),
+            );
+            append_tar_entry(&mut tar, header_name.as_bytes(), b'0', b"bad");
+            cases.push((
+                format!("PAX {key} with USTAR name {header_name}"),
+                finish_tarball(tar),
+            ));
+        }
+    }
+
+    let mut long_name = b"../escape".to_vec();
+    long_name.push(0);
+    let mut tar = Vec::new();
+    append_tar_entry(&mut tar, b"GNUHeaders/entry", b'L', &long_name);
+    append_tar_entry(&mut tar, b"safe.txt", b'0', b"bad");
+    cases.push(("GNU long path ../escape".to_string(), finish_tarball(tar)));
+
+    for (index, (label, bytes)) in cases.iter().enumerate() {
+        let error = super::download::unpack_and_verify(
+            &write_tarball(temp.path(), &format!("unsafe-long-{index}.tgz"), bytes),
+            &temp.path().join(format!("unsafe-long-stage-{index}")),
+            &archive_tree_spec(bytes, &["safe.txt"]),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("unsafe tar path"), "{label}: {error}");
+        assert!(!temp.path().join("escape").exists(), "{label}");
     }
 }
 

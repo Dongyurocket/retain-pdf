@@ -7,6 +7,22 @@
 
 ## [Unreleased]
 
+## [v5.0.6] - 2026-12-10
+
+### 修复
+
+- **修复 `scan_ocr` 离线包解压误报 `unsafe tar path` 导致安装失败的问题**：
+  - `backend/rust_api/src/runtime_assets/download.rs` 的 `for_each_tar_entry` 仅对最终生效路径 `name`（PAX `b'x'` 或 GNU `b'L'` 长路径覆盖后的路径，无覆盖时回退为 USTAR `header_name`）执行 `safe_relative_path` 校验，不再校验已被长路径覆盖丢弃的 100 字节截断 `header_name`（解决 `scan-ocr-runtime-v3.10.0-cp311-win32-x64.tgz` 中 102 字节合法路径 `.../DeprecatedKernelCreateInfos.py` 因 USTAR 100 字节截断为尾 `.` 被误拒的问题）。
+  - 同步加固 PAX `b'x'` 扩展头解析：仅在存在 `path`/`size` 字段时更新待覆盖值，避免不含 `path` 的 PAX 元数据头清空已有长路径覆盖。
+  - `backend/rust_api/src/runtime_assets/tests.rs` 新增 PAX 尾点截断精确复现、尾 `/`/尾空格/GNU `b'L'` 边界正向用例，以及 PAX/GNU 恶意路径安全反向用例。
+
+### 验证
+
+- Rust：`cargo test runtime_assets` `34 passed, 0 failed`（含新增 3 项长路径/安全回归测试）。
+- 前端与桌面端：`RETAIN_PDF_VERSION=5.0.6` 下 `frontend` 构建与 `desktop` `verify-frontend-sync`（`desktop-first-run-smoke`、`desktop frontend bundle check`）全部通过。
+
+[v5.0.6]: https://github.com/Dongyurocket/retain-pdf/releases/tag/v5.0.6
+
 ## [v5.0.5] - 2026-12-10
 
 ### 修复与新增

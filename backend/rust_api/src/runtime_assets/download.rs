@@ -541,8 +541,12 @@ fn for_each_tar_entry<R: Read>(
             b'x' => {
                 let payload = read_metadata_body(&mut reader, header_size)?;
                 let overrides = parse_pax(&payload)?;
-                next_path = overrides.path;
-                next_size = overrides.size;
+                if let Some(path) = overrides.path {
+                    next_path = Some(path);
+                }
+                if let Some(size) = overrides.size {
+                    next_size = Some(size);
+                }
                 continue;
             }
             b'g' => {
@@ -577,11 +581,9 @@ fn for_each_tar_entry<R: Read>(
             bail!("tar archive exceeds the allowed expanded size");
         }
 
-        let name = next_path.take().unwrap_or_else(|| header_name.clone());
+        let name = next_path.take().unwrap_or(header_name);
         let allow_trailing_slash = kind == b'5';
-        if !safe_relative_path(&header_name, allow_trailing_slash)
-            || !safe_relative_path(&name, allow_trailing_slash)
-        {
+        if !safe_relative_path(&name, allow_trailing_slash) {
             bail!("unsafe tar path: {name}");
         }
 
