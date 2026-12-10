@@ -7,18 +7,10 @@
 
 ## [Unreleased]
 
-## [v5.0.4] - 2026-12-10
+## [v5.0.5] - 2026-12-10
 
 ### 修复与新增
 
-- **修复打开 PDF 预览（软阅读层）后无法关闭的问题**：
-  - **跨帧通信兼容 `file://` 与 `http://`**：`ReaderCloseHome` 改用 `readerMessageTargetOrigin()`，修复 Windows Electron 桌面端 `file://` 协议下向 `postMessage` 传入 `"null"` 抛出 `SyntaxError` 导致父页收不到关闭信号的问题，并禁止嵌入态在消息失败时把主页嵌套加载进 iframe；`SoftReaderHost` 绑定 `iframeRef` 并通过 `isTrustedWindowMessage` 严格校验消息来源。
-  - **确定性关闭状态机**：`soft-reader.ts` 与 `navigate-to-reader.ts` 记录 `pushed` / `returnUrl` 并透传 `replace` 语义，支持 `file://` 下 `pushState` 异常降级；收到关闭请求后先同步派发 `SOFT_READER_FORCE_CLOSE_EVENT` 立即卸层，再按历史状态安全 `back()` 或 `replaceState`，辅以 120ms 地址还原兜底与 600ms `popstate` 防重开守卫。
-  - **加载遮罩层级、宿主兜底关闭与 `Escape` 快捷键**：将 `.reader-close-home-btn` 提升至 `z-index: 45`（高于 `.reader-boot-loading` 的 `40`）；`SoftReaderHost` 在 iframe 未加载或报错时展示宿主兜底关闭按钮 `#soft-reader-fallback-close-btn`；宿主页与阅读器（react-pdf / legacy）均补齐 `Escape` 快捷键（优先关闭子面板/选区，再关闭预览）。
-- **扫描件公式编号识别（`ocr_crop` / `scan_ocr`）按需一键下载安装**：
-  - **离线包构建与分发**：新增可复现构建脚本 `backend/scripts/devtools/build_scan_ocr_bundle.py`，面向桌面端 Windows x64 + Python 3.11（`cp311`）生成 `rapidocr==3.10.0` + `onnxruntime` `.tgz` 离线包（内置 `BUNDLE_META.json` 与 ONNX SHA-256 强校验），并经 GitHub Releases（`scan-ocr-runtime-v3.10.0-cp311`）按需分发。
-  - **Rust `runtime_assets` 与 Python ABI 保护加载**：`runtime_assets.json` 与 `manifest.rs` 新增分平台可选 `archive_tree` 资产 `scan_ocr`（支持 `RETAIN_PDF_SCAN_OCR_ARCHIVE_URL` 覆盖）；Python `foundation/config/runtime_assets.py` 新增带 `python_abi` 校验的 `ensure_scan_ocr_on_sys_path()`，统一接入 `runtime_capabilities.py`、`formula_number_ocr.py` 与 `toc-agent/context.py`。
-  - **前端一键安装入口**：「API 设置 → OCR 卡片」与「运行与存储」双入口支持 `scan_ocr` 一键安装、实时进度条、失败重试、Python ABI 不匹配提示与就绪后自动刷新能力状态。
 - **安装版任务频繁失败修复（流式帧读取 / 旧 OCR 几何 / 自动并发 / 错误分类）**：
   - **SSE 帧按原始字节读取**：DeepSeek 流式响应改为按 UTF-8 原始字节切分 `data:` 帧，不再依赖 `iter_lines(decode_unicode=True)` / `splitlines()`，消除中文 UTF-8 字节 `0x85` 被误判为换行导致的 `JSONDecodeError`、零重试与 499 风暴；新增 `StreamFrameDecodeError`、有限重试与 `RETAIN_TRANSLATION_SSE_READER=legacy` 回滚开关。
   - **旧 OCR 产物几何迁移**：翻译入口读取旧 `document.v1.json` 时，仅当 `block.bbox` 在页内且 `geometry.bbox` 越界/不一致时按需迁移，并写出 `artifacts/document_geometry_migration.json` sidecar；原文件不被覆盖，迁移幂等，`block.bbox` 本身越界仍失败。
@@ -34,11 +26,30 @@
 
 ### 验证
 
+- Python 全量回归：`1509 passed, 3 skipped`（含 SSE 流式 15 项、旧几何迁移 10 项、未解决片段 6 项、部分导出闸门 9 项及 `test_phase1_capability_options` 15 项全部通过；仅存基线既有 `test_bbox_text_strip_document` pikepdf 环境失败）；真实网关探针 60/60 零坏帧。
+- Rust：`cargo test` `455 passed, 0 failed`。
+- 前端与桌面端：`RETAIN_PDF_VERSION=5.0.5` 下 `frontend` `typecheck`、`npm test`（870 passed）、`npm run build`，以及 `desktop` `npm test`（40 passed）与 `verify-frontend-sync` 全部通过。
+
+[v5.0.5]: https://github.com/Dongyurocket/retain-pdf/releases/tag/v5.0.5
+
+## [v5.0.4] - 2026-12-10
+
+### 修复与新增
+
+- **修复打开 PDF 预览（软阅读层）后无法关闭的问题**：
+  - **跨帧通信兼容 `file://` 与 `http://`**：`ReaderCloseHome` 改用 `readerMessageTargetOrigin()`，修复 Windows Electron 桌面端 `file://` 协议下向 `postMessage` 传入 `"null"` 抛出 `SyntaxError` 导致父页收不到关闭信号的问题，并禁止嵌入态在消息失败时把主页嵌套加载进 iframe；`SoftReaderHost` 绑定 `iframeRef` 并通过 `isTrustedWindowMessage` 严格校验消息来源。
+  - **确定性关闭状态机**：`soft-reader.ts` 与 `navigate-to-reader.ts` 记录 `pushed` / `returnUrl` 并透传 `replace` 语义，支持 `file://` 下 `pushState` 异常降级；收到关闭请求后先同步派发 `SOFT_READER_FORCE_CLOSE_EVENT` 立即卸层，再按历史状态安全 `back()` 或 `replaceState`，辅以 120ms 地址还原兜底与 600ms `popstate` 防重开守卫。
+  - **加载遮罩层级、宿主兜底关闭与 `Escape` 快捷键**：将 `.reader-close-home-btn` 提升至 `z-index: 45`（高于 `.reader-boot-loading` 的 `40`）；`SoftReaderHost` 在 iframe 未加载或报错时展示宿主兜底关闭按钮 `#soft-reader-fallback-close-btn`；宿主页与阅读器（react-pdf / legacy）均补齐 `Escape` 快捷键（优先关闭子面板/选区，再关闭预览）。
+- **扫描件公式编号识别（`ocr_crop` / `scan_ocr`）按需一键下载安装**：
+  - **离线包构建与分发**：新增可复现构建脚本 `backend/scripts/devtools/build_scan_ocr_bundle.py`，面向桌面端 Windows x64 + Python 3.11（`cp311`）生成 `rapidocr==3.10.0` + `onnxruntime` `.tgz` 离线包（内置 `BUNDLE_META.json` 与 ONNX SHA-256 强校验），并经 GitHub Releases（`scan-ocr-runtime-v3.10.0-cp311`）按需分发。
+  - **Rust `runtime_assets` 与 Python ABI 保护加载**：`runtime_assets.json` 与 `manifest.rs` 新增分平台可选 `archive_tree` 资产 `scan_ocr`（支持 `RETAIN_PDF_SCAN_OCR_ARCHIVE_URL` 覆盖）；Python `foundation/config/runtime_assets.py` 新增带 `python_abi` 校验的 `ensure_scan_ocr_on_sys_path()`，统一接入 `runtime_capabilities.py`、`formula_number_ocr.py` 与 `toc-agent/context.py`。
+  - **前端一键安装入口**：「API 设置 → OCR 卡片」与「运行与存储」双入口支持 `scan_ocr` 一键安装、实时进度条、失败重试、Python ABI 不匹配提示与就绪后自动刷新能力状态。
+
+### 验证
+
 - Rust：`cargo test runtime_assets`、`cargo test capabilities` 全部通过。
 - Python：`backend/python-tests/run_python_tests.py` 覆盖 `build_scan_ocr_bundle`、`runtime_assets_scan_ocr`、`formula_number_ocr`、`toc-agent` 全部通过。
 - 前端与桌面端：`RETAIN_PDF_VERSION=5.0.4` 下 `npm --prefix desktop run verify-frontend-sync`、`frontend` `typecheck` 与全量 `npm test`（含新增 `soft-reader-navigation` 与 `scan-ocr-install-ui` 单测）全部通过。
-- 安装版失败修复全量回归：Python `1508 passed, 3 skipped`（2 个既有失败在 Batch 4 基线 `042ebbf46` 已存在：`test_phase1_capability_options` 的历史 mock 兼容问题、`test_bbox_text_strip_document` 的 pikepdf 环境问题）；Rust `cargo test` `455 passed`；前端 `typecheck` + `870 passed` + `build`；桌面端 `npm test` `40 passed` 与 `verify-frontend-sync` 通过。
-- Windows 安装包：本工作区缺少不入库的内置 Python 运行时（`desktop/src/runtime/win32/python` / `backend/python`），`prepare-app` 在打包前按设计中止，未生成 NSIS 包，也未覆盖本机安装。
 
 [v5.0.4]: https://github.com/Dongyurocket/retain-pdf/releases/tag/v5.0.4
 
