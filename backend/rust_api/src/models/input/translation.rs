@@ -59,6 +59,8 @@ pub struct TranslationInput {
     #[serde(default)]
     pub api_key: String,
     #[serde(default)]
+    pub credential_ref: String,
+    #[serde(default)]
     pub model: String,
     #[serde(default)]
     pub base_url: String,
@@ -106,6 +108,7 @@ impl Default for TranslationInput {
             glossary_mode: default_translation_glossary_mode(),
             memory_mode: default_translation_memory_mode(),
             api_key: String::new(),
+            credential_ref: String::new(),
             model: String::new(),
             base_url: String::new(),
             url: String::new(),

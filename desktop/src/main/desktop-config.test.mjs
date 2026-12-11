@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const require = createRequire(import.meta.url);
-const { createDesktopConfigStore } = require("./desktop-config.js");
+const { createDesktopConfigStore, syncCredentialBackend } = require("./desktop-config.js");
 const { buildBackendEnv } = require("./backend-env.js");
 
 const CREDENTIAL_ENV_NAMES = [
@@ -313,4 +313,33 @@ test("advanced settings saved via developer section survive reload and all deskt
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+
+test("clearing credentials removes their environment variables", () => {
+  const root = mkdtempSync(join(tmpdir(), "retainpdf-clear-"));
+  const snapshot = snapshotCredentialEnv();
+  try {
+    const store = createDesktopConfigStore({ getPath: () => root }, { safeStorage: createFakeSafeStorage() });
+    store.saveDesktopConfig({ paddleToken: "p", mineruToken: "m", modelApiKey: "k" });
+    store.saveDesktopConfig({ paddleToken: "", mineruToken: "", modelApiKey: "" });
+    for (const name of CREDENTIAL_ENV_NAMES) assert.equal(process.env[name], undefined);
+  } finally { restoreCredentialEnv(snapshot); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("credential changes restart only an idle owned backend", async () => {
+  let restarts = 0;
+  const options = { before: ["old"], after: ["new"], external: false, running: true,
+    health: async () => ({ data: { running_jobs: 0, queue_depth: 0 } }), restart: async () => { restarts++; } };
+  assert.deepEqual(await syncCredentialBackend(options), { backendRestarted: true, backendRestartRequired: false });
+  for (const changes of [
+    { health: async () => ({ data: { running_jobs: 1, queue_depth: 0 } }) },
+    { health: async () => ({ data: { running_jobs: 0, queue_depth: 1 } }) },
+    { health: async () => { throw Error("unavailable"); } },
+    { health: async () => ({ data: {} }) },
+    { external: true }, { running: false },
+    { restart: async () => { throw Error("failed"); } },
+  ]) assert.deepEqual(await syncCredentialBackend({ ...options, ...changes }), { backendRestarted: false, backendRestartRequired: true });
+  assert.deepEqual(await syncCredentialBackend({ ...options, after: ["old"] }), { backendRestarted: false, backendRestartRequired: false });
+  assert.equal(restarts, 1);
 });

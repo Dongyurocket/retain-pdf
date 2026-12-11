@@ -118,3 +118,69 @@ async fn client_server_only_ocr_options_return_http_400() {
             .contains(&format!("ocr.options.{key}")));
     }
 }
+
+#[tokio::test]
+async fn encrypted_credentials_return_structured_bad_request() {
+    for field in [
+        "paddle_token",
+        "mineru_token",
+        "translation",
+        "credential",
+        "token",
+        "api_key",
+    ] {
+        let mut payload = json!({"workflow":"book", "ocr":{"options":{}}});
+        match field {
+            "paddle_token" | "mineru_token" => payload["ocr"][field] = json!("safe:v1:cipher"),
+            "translation" => payload["translation"] = json!({"api_key":"safe:v1:cipher"}),
+            _ => payload["ocr"]["options"][field] = json!("safe:v1:cipher"),
+        }
+        let response = build_app(test_state(&format!("encrypted-{field}")))
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/jobs")
+                    .header("X-API-Key", "test-key")
+                    .header("content-type", "application/json")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = read_json(response).await;
+        assert_eq!(body["code"], 40000);
+        assert_eq!(body["error"]["code"], "encrypted_credential_rejected");
+        assert_eq!(
+            body["error"]["details"]["reason"],
+            "encrypted_credential_rejected"
+        );
+        assert!(!body.to_string().contains("safe:v1:cipher"));
+    }
+}
+
+#[tokio::test]
+async fn job_creation_rejects_disallowed_credential_references() {
+    for payload in [
+        json!({"workflow":"book", "ocr":{"provider":"paddle", "credential_ref":"env:PATH"}}),
+        json!({"workflow":"translate", "translation":{"credential_ref":"env:PATH"}}),
+    ] {
+        let response = build_app(test_state("invalid-ref"))
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/jobs")
+                    .header("X-API-Key", "test-key")
+                    .header("content-type", "application/json")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(read_json(response).await["message"]
+            .as_str()
+            .unwrap()
+            .contains("credential_ref"));
+    }
+}

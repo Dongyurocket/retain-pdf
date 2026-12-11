@@ -188,12 +188,14 @@ function createDesktopConfigStore(app, options = {}) {
     return encoded;
   }
 
-  function publishCredentialEnv(config) {
+  function publishCredentialEnv(config, clearedFields = []) {
     for (const field of CREDENTIAL_FIELDS) {
       if (!field.envName) continue;
       const value = credentialValue(config, field).trim();
       if (value) {
         process.env[field.envName] = value;
+      } else if (clearedFields.includes(field.key)) {
+        delete process.env[field.envName];
       }
     }
   }
@@ -247,7 +249,11 @@ function createDesktopConfigStore(app, options = {}) {
     // Throws when a plaintext credential would have to be written without
     // safeStorage; callers surface the message instead of silently degrading.
     writeConfigFile(nextConfig);
-    publishCredentialEnv(nextConfig);
+    const runtime = payload.runtimeConfig && typeof payload.runtimeConfig === "object" ? payload.runtimeConfig : {};
+    const clearedFields = CREDENTIAL_FIELDS.filter((field) => field.envName &&
+      (Object.prototype.hasOwnProperty.call(payload, field.key) || Object.prototype.hasOwnProperty.call(runtime, field.key)))
+      .map((field) => field.key);
+    publishCredentialEnv(nextConfig, clearedFields);
     return nextConfig;
   }
 
@@ -415,6 +421,25 @@ function mergeDesktopConfig(currentConfig, payload = {}) {
   return normalizeDesktopConfig(merged);
 }
 
-module.exports = {
-  createDesktopConfigStore,
-};
+const credentialEnvNames = CREDENTIAL_FIELDS.map((field) => field.envName).filter(Boolean);
+function snapshotCredentialEnv(env = process.env) {
+  return credentialEnvNames.map((name) => env[name] || "");
+}
+
+async function syncCredentialBackend({ before, after, external, running, health, restart }) {
+  const deferred = { backendRestarted: false, backendRestartRequired: true };
+  if (before.every((value, index) => value === after[index])) {
+    return { backendRestarted: false, backendRestartRequired: false };
+  }
+  if (external || !running) return deferred;
+  try {
+    const state = await health();
+    if (state?.data?.running_jobs !== 0 || state?.data?.queue_depth !== 0) return deferred;
+    await restart();
+    return { backendRestarted: true, backendRestartRequired: false };
+  } catch {
+    return deferred;
+  }
+}
+
+module.exports = { createDesktopConfigStore, snapshotCredentialEnv, syncCredentialBackend };

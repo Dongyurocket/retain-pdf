@@ -102,6 +102,8 @@ async fn retry_stage_route_rehydrates_redacted_paddle_token_from_credential_ref(
         },
     );
     source_job.request_payload.ocr.provider = "paddle".to_string();
+    source_job.request_payload.ocr.credential_ref = "env:RETAIN_PADDLE_API_TOKEN".into();
+    source_job.request_payload.translation.credential_ref = "env:RETAIN_TRANSLATION_API_KEY".into();
     source_job.request_payload.ocr.paddle_token = token.clone();
     source_job.status = JobStatusKind::Succeeded;
     seed_ocr_checkpoint_files(&state, &source_job);
@@ -111,6 +113,10 @@ async fn retry_stage_route_rehydrates_redacted_paddle_token_from_credential_ref(
     assert_eq!(stored["ocr"]["paddle_token"], "");
     assert_eq!(stored["ocr"]["credential_ref"], format!("env:{ENV_NAME}"));
     assert_eq!(stored["translation"]["api_key"], "");
+    assert_eq!(
+        stored["translation"]["credential_ref"],
+        "env:RETAIN_TRANSLATION_API_KEY"
+    );
     assert!(!stored.to_string().contains(&token));
     assert!(!stored.to_string().contains("sk-rerun-test"));
 

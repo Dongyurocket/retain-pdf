@@ -31,6 +31,23 @@ async fn capabilities_route_is_authenticated_read_only_and_reports_unavailable_r
             assert!(payload["data"]["render_engines"]["rpr_fit"]["reason"].is_string());
             assert!(payload["data"]["ocr"]["providers"]["paddle"]["max_bytes"].is_number());
             assert!(payload["data"]["runtime_assets"]["assets"].is_array());
+            assert_eq!(payload["data"]["supports_desktop_credential_ref"], true);
+            let credentials = &payload["data"]["desktop_credentials"];
+            assert!(credentials["has_paddle_token"].is_boolean());
+            assert!(credentials["has_mineru_token"].is_boolean());
+            assert!(credentials["has_translation_api_key"].is_boolean());
+            assert_eq!(
+                credentials["ocr_env_refs"]["paddle"],
+                "env:RETAIN_PADDLE_API_TOKEN"
+            );
+            assert_eq!(
+                credentials["ocr_env_refs"]["mineru"],
+                "env:RETAIN_MINERU_API_TOKEN"
+            );
+            assert_eq!(
+                credentials["translation_env_ref"],
+                "env:RETAIN_TRANSLATION_API_KEY"
+            );
         }
     }
     let response = app

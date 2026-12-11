@@ -11,7 +11,7 @@ const { createBackendRestarter, stopOwnedChild } = require("./src/main/backend-r
 const { buildBackendEnv } = require("./src/main/backend-env");
 const { createBackendHttp } = require("./src/main/backend-http");
 const { createBackendRuntime } = require("./src/main/backend-runtime");
-const { createDesktopConfigStore } = require("./src/main/desktop-config");
+const { createDesktopConfigStore, snapshotCredentialEnv, syncCredentialBackend } = require("./src/main/desktop-config");
 const { createDesktopLogger } = require("./src/main/desktop-logging");
 const { createDesktopWindows } = require("./src/main/desktop-windows");
 const { createPortOccupant } = require("./src/main/port-occupant");
@@ -707,8 +707,15 @@ ipcMain.handle("desktop:invoke", async (_event, command, args = {}) => {
       return buildDesktopConfigResponse(config);
     }
     case "save_desktop_config": {
+      const before = snapshotCredentialEnv();
       const config = saveDesktopConfig(args?.payload || {});
-      return buildDesktopConfigResponse(config);
+      const result = await syncCredentialBackend({
+        before, after: snapshotCredentialEnv(), external: usingExternalBackend,
+        running: Boolean(backendChild && !backendChild.killed && resolvedApiPort),
+        health: () => requestJson(`http://127.0.0.1:${resolvedApiPort}/health`, {}, 2000),
+        restart: restartBackend,
+      });
+      return { ...buildDesktopConfigResponse(config), ...result };
     }
     case "restart_backend":
       return restartBackend();

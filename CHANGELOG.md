@@ -7,6 +7,23 @@
 
 ## [Unreleased]
 
+## [v5.0.8] - 2026-12-12
+
+### 新增与安全加固
+
+- **桌面加密凭证引用与能力发现契约（面向本地集成端免重复配 Key）**：
+  - **显式拦截加密密文误传**：`backend/rust_api/src/error.rs` 新增结构化 400 错误 `ReasonedBadRequest`（`AppError::bad_request_because`）；`services/job_validation.rs` 在任务准备与 OCR 校验阶段拦截 `ocr.paddle_token`、`ocr.mineru_token`、`ocr.options[credential|token|api_key]` 与 `translation.api_key` 中误传的 `safe:v1:` Electron 密文，直接返回 HTTP 400（`code: 40000`，`error.code: "encrypted_credential_rejected"`），不再转发给上游触发 401。
+  - **创建任务白名单 `env:` 凭证引用解析**：`models/input/translation.rs` 为 `TranslationInput` 增补可选 `credential_ref`（保留 `#[serde(deny_unknown_fields)]` 向后兼容）；`services/jobs/creation/prepare.rs` 与 `services/job_validation.rs` 在校验前按严格白名单解析 `ocr.credential_ref`（仅允许对应 provider 声明的环境变量，如 `env:RETAIN_PADDLE_API_TOKEN`、`env:RETAIN_MINERU_API_TOKEN`）与 `translation.credential_ref`（仅允许 `env:RETAIN_TRANSLATION_API_KEY`），拒绝越权/空值环境变量并保持数据库持久化脱敏不落盘明文。
+  - **`GET /api/v1/capabilities` 脱敏凭证就绪摘要**：新增 `supports_desktop_credential_ref: true` 与 `desktop_credentials`（`has_paddle_token`、`has_mineru_token`、`has_translation_api_key`、`ocr_env_refs`、`translation_env_ref`），严格不含任何明文密钥。
+  - **桌面端保存凭证同步与空闲自动重启**：`desktop/src/main/desktop-config.js` 在显式清空凭证字段时同步清除对应环境变量，并新增 `snapshotCredentialEnv` / `syncCredentialBackend`；`desktop/main.js` 的 `save_desktop_config` 检测到凭证变更时，若自有内置后端处于空闲（`running_jobs === 0 && queue_depth === 0`）则自动热重启后端使新凭证立即生效，忙碌或外部后端则跳过重启并返回 `backendRestartRequired: true`。
+
+### 验证
+
+- Rust：`cargo build`（0 警告）与契约/验证/能力/重试/安全测试 `45 passed, 0 failed`（覆盖 `safe:v1:` 结构化拒收、白名单 `env:` 凭证解析、越权引用拒收、DB 脱敏回放与 `/api/v1/capabilities` 无明文摘要）；双架构门禁 `check_architecture.py`、`check_pipeline_architecture.py` 与 `sync_python_requirements.py --check` 全部通过。
+- 前端与桌面端：`RETAIN_PDF_VERSION=5.0.8` 下 `frontend` `npm run typecheck`、`desktop` `npm test`（`42 passed, 0 failed`）与 `verify-frontend-sync`（`APP_VERSION = "5.0.8"`、`desktop-first-run-smoke`、`desktop frontend bundle check`）全部通过。
+
+[v5.0.8]: https://github.com/Dongyurocket/retain-pdf/releases/tag/v5.0.8
+
 ## [v5.0.7] - 2026-12-11
 
 ### 优化与修复

@@ -3,8 +3,9 @@ use crate::models::domain::{JobSnapshot, ResolvedJobSpec, UploadRecord, Workflow
 use crate::models::request::CreateJobInput;
 use crate::services::glossaries::resolve_task_glossary_request;
 use crate::services::job_validation::{
-    validate_mineru_upload_limits, validate_ocr_provider_request, validate_provider_credentials,
-    validate_render_options, validate_translation_credentials,
+    reject_encrypted_credentials, resolve_job_credentials, validate_mineru_upload_limits,
+    validate_ocr_provider_request, validate_provider_credentials, validate_render_options,
+    validate_translation_credentials,
 };
 use crate::storage_paths::resolve_data_path;
 
@@ -31,7 +32,8 @@ pub(super) fn prepare_full_pipeline_input(
     ctx: &SnapshotBuildDeps<'_>,
     input: &CreateJobInput,
 ) -> Result<PreparedTranslationUpload, AppError> {
-    let input = resolve_task_glossary_request(ctx.db, input)?;
+    let mut input = resolve_task_glossary_request(ctx.db, input)?;
+    resolve_job_credentials(&mut input)?;
     validate_render_options(&input)?;
     if !input.source.artifact_job_id.trim().is_empty() {
         validate_translation_credentials(&input)?;
@@ -51,7 +53,8 @@ pub(super) fn prepare_translate_only_input(
     ctx: &SnapshotBuildDeps<'_>,
     input: &CreateJobInput,
 ) -> Result<PreparedTranslateOnlyInput, AppError> {
-    let input = resolve_task_glossary_request(ctx.db, input)?;
+    let mut input = resolve_task_glossary_request(ctx.db, input)?;
+    resolve_job_credentials(&mut input)?;
     validate_render_options(&input)?;
     if input.source.artifact_job_id.trim().is_empty() {
         let _ = require_translation_upload(ctx, &input)?;
@@ -69,6 +72,7 @@ pub(super) fn prepare_render_input(
     ctx: &SnapshotBuildDeps<'_>,
     input: &CreateJobInput,
 ) -> Result<PreparedRenderInput, AppError> {
+    reject_encrypted_credentials(input)?;
     if input.source.artifact_job_id.trim().is_empty() {
         return Err(AppError::bad_request(
             "source.artifact_job_id is required for render workflow",
@@ -91,7 +95,9 @@ pub(super) fn prepare_ocr_input(
     input: &CreateJobInput,
     upload: Option<&UploadRecord>,
 ) -> Result<PreparedOcrInput, AppError> {
-    validate_ocr_provider_request(input)?;
+    let mut input = input.clone();
+    resolve_job_credentials(&mut input)?;
+    validate_ocr_provider_request(&input)?;
     if upload.is_none() && input.source.source_url.trim().is_empty() {
         return Err(AppError::bad_request(
             "either file or source_url is required",
@@ -102,7 +108,7 @@ pub(super) fn prepare_ocr_input(
     resolved.workflow = WorkflowKind::Ocr;
     if let Some(upload) = upload {
         resolved.source.upload_id = upload.upload_id.clone();
-        validate_mineru_upload_limits(input, upload, ctx.config.provider_limits, false)?;
+        validate_mineru_upload_limits(&input, upload, ctx.config.provider_limits, false)?;
     }
     Ok(PreparedOcrInput { spec: resolved })
 }

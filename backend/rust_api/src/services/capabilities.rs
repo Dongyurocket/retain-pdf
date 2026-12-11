@@ -13,9 +13,34 @@ use crate::runtime_assets::{runtime_assets_status, RuntimeAssetsView};
 
 #[derive(Debug, Serialize)]
 pub struct CapabilitiesView {
+    pub supports_desktop_credential_ref: bool,
+    pub desktop_credentials: DesktopCredentialsView,
     pub render_engines: Value,
     pub ocr: Value,
     pub runtime_assets: RuntimeAssetsView,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DesktopCredentialsView {
+    pub has_paddle_token: bool,
+    pub has_mineru_token: bool,
+    pub has_translation_api_key: bool,
+    pub ocr_env_refs: BTreeMap<&'static str, &'static str>,
+    pub translation_env_ref: &'static str,
+}
+
+fn desktop_credentials(env: impl Fn(&str) -> Option<String>) -> DesktopCredentialsView {
+    let has = |name| env(name).is_some_and(|value| !value.trim().is_empty());
+    DesktopCredentialsView {
+        has_paddle_token: has("RETAIN_PADDLE_API_TOKEN"),
+        has_mineru_token: has("RETAIN_MINERU_API_TOKEN"),
+        has_translation_api_key: has("RETAIN_TRANSLATION_API_KEY"),
+        ocr_env_refs: BTreeMap::from([
+            ("paddle", "env:RETAIN_PADDLE_API_TOKEN"),
+            ("mineru", "env:RETAIN_MINERU_API_TOKEN"),
+        ]),
+        translation_env_ref: "env:RETAIN_TRANSLATION_API_KEY",
+    }
 }
 
 pub async fn capabilities(
@@ -78,6 +103,8 @@ fn build_view(
         );
     }
     CapabilitiesView {
+        supports_desktop_credential_ref: true,
+        desktop_credentials: desktop_credentials(|name| std::env::var(name).ok()),
         render_engines: probe.get("render_engines").cloned().unwrap_or_else(|| json!({
             "rpr_fit": {"available": false, "code": "probe_failed", "reason": "运行环境探测失败或超时，请检查本地 Python、Node ≥22.8 与 rendering-engine。"}
         })),
@@ -96,6 +123,21 @@ fn build_view(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_credential_summary_never_contains_values() {
+        let view = desktop_credentials(|name| match name {
+            "RETAIN_PADDLE_API_TOKEN" => Some("secret-paddle".into()),
+            "RETAIN_MINERU_API_TOKEN" => Some("  ".into()),
+            "RETAIN_TRANSLATION_API_KEY" => Some("secret-model".into()),
+            _ => None,
+        });
+        let json = serde_json::to_value(view).unwrap();
+        assert_eq!(json["has_paddle_token"], true);
+        assert_eq!(json["has_mineru_token"], false);
+        assert_eq!(json["has_translation_api_key"], true);
+        assert!(!json.to_string().contains("secret-"));
+    }
 
     #[test]
     fn probe_command_receives_effective_data_root_and_cache_directory() {

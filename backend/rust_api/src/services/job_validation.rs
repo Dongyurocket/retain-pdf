@@ -5,9 +5,111 @@ use std::path::Path;
 use crate::models::domain::{OcrProviderKind, UploadRecord, SOURCE_CLEANUP_STRATEGIES};
 use crate::models::request::CreateJobInput;
 use crate::ocr_provider::{
-    parse_provider_kind, provider_display_name, provider_token, provider_token_field_name,
+    configured_provider_credential_env, is_configured_command_provider, parse_provider_kind,
+    provider_display_name, provider_token, provider_token_env_name, provider_token_field_name,
     require_supported_provider,
 };
+
+pub fn resolve_job_credentials(input: &mut CreateJobInput) -> Result<(), AppError> {
+    resolve_job_credentials_with(input, |name| std::env::var(name).ok())
+}
+
+fn resolve_job_credentials_with(
+    input: &mut CreateJobInput,
+    env: impl Fn(&str) -> Option<String>,
+) -> Result<(), AppError> {
+    reject_encrypted_credentials(input)?;
+    let reference = input.ocr.credential_ref.trim();
+    if !reference.is_empty() {
+        let provider = input.ocr.provider.trim();
+        let kind = require_supported_provider(provider)
+            .map_err(|e| AppError::bad_request(e.to_string()))?;
+        let configured = is_configured_command_provider(provider);
+        let expected = if configured {
+            configured_provider_credential_env(provider)
+        } else {
+            provider_token_env_name(&kind).map(str::to_string)
+        };
+        let name = expected.ok_or_else(|| {
+            AppError::bad_request("ocr.credential_ref is not allowed for this provider")
+        })?;
+        if reference != format!("env:{name}") {
+            return Err(AppError::bad_request(
+                "ocr.credential_ref is not allowed for this provider",
+            ));
+        }
+        let has_token = if configured {
+            ["credential", "token", "api_key"].iter().any(|key| {
+                input
+                    .ocr
+                    .options
+                    .get(*key)
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|v| !v.trim().is_empty())
+            })
+        } else {
+            !provider_token(&kind, &input.ocr).trim().is_empty()
+        };
+        if !has_token {
+            let token = env(&name)
+                .filter(|v| !v.trim().is_empty())
+                .ok_or_else(|| AppError::bad_request(format!("{name} is unset or empty")))?;
+            let token = token.trim().to_string();
+            if configured {
+                input.ocr.options.insert("credential".into(), token.into());
+            } else {
+                match kind {
+                    OcrProviderKind::Paddle => input.ocr.paddle_token = token,
+                    OcrProviderKind::Mineru => input.ocr.mineru_token = token,
+                    _ => {}
+                }
+            }
+        }
+    }
+    let reference = input.translation.credential_ref.trim();
+    if !reference.is_empty() {
+        const NAME: &str = "RETAIN_TRANSLATION_API_KEY";
+        if reference != "env:RETAIN_TRANSLATION_API_KEY" {
+            return Err(AppError::bad_request(
+                "translation.credential_ref is not allowed",
+            ));
+        }
+        if input.translation.api_key.trim().is_empty() {
+            input.translation.api_key = env(NAME)
+                .filter(|v| !v.trim().is_empty())
+                .ok_or_else(|| AppError::bad_request(format!("{NAME} is unset or empty")))?
+                .trim()
+                .to_string();
+        }
+    }
+    reject_encrypted_credentials(input)
+}
+
+pub fn reject_encrypted_credentials(input: &CreateJobInput) -> Result<(), AppError> {
+    let values = [
+        &input.ocr.paddle_token,
+        &input.ocr.mineru_token,
+        &input.translation.api_key,
+    ];
+    let encrypted = values
+        .iter()
+        .any(|v| v.trim_start().starts_with("safe:v1:"))
+        || ["credential", "token", "api_key"].iter().any(|key| {
+            input
+                .ocr
+                .options
+                .get(*key)
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|v| v.trim_start().starts_with("safe:v1:"))
+        });
+    if encrypted {
+        return Err(AppError::bad_request_because(
+            "encrypted_credential_rejected",
+            "Encrypted desktop credentials cannot be used as API credentials",
+        ));
+    }
+    Ok(())
+}
 
 const RENDER_MODES: &[&str] = &["auto", "overlay", "typst", "typst_visual", "dual"];
 const RENDER_ENGINES: &[&str] = &["", "typst", "rpr_fit", "rpr"];
@@ -86,21 +188,29 @@ pub fn validate_translation_credentials(input: &CreateJobInput) -> Result<(), Ap
 pub fn validate_render_options(input: &CreateJobInput) -> Result<(), AppError> {
     if let Some(mode) = &input.render.toc_mode {
         if !["reflow", "replace"].contains(&mode.as_str()) {
-            return Err(AppError::bad_request("render.toc_mode must be reflow or replace"));
+            return Err(AppError::bad_request(
+                "render.toc_mode must be reflow or replace",
+            ));
         }
     }
     if let Some(weight) = input.render.rpr_font_weight {
         if ![300, 400].contains(&weight) {
-            return Err(AppError::bad_request("render.rpr_font_weight must be 300 or 400"));
+            return Err(AppError::bad_request(
+                "render.rpr_font_weight must be 300 or 400",
+            ));
         }
     }
     if let Some(profile) = input.translation.options.get("repair_profile") {
         if !matches!(profile.as_str(), Some("fast" | "quality")) {
-            return Err(AppError::bad_request("translation.options.repair_profile must be fast or quality"));
+            return Err(AppError::bad_request(
+                "translation.options.repair_profile must be fast or quality",
+            ));
         }
     }
     if input.runtime.timeout_seconds <= 0 {
-        return Err(AppError::bad_request("runtime.timeout_seconds must be positive"));
+        return Err(AppError::bad_request(
+            "runtime.timeout_seconds must be positive",
+        ));
     }
     validate_optional_output_filename(
         "render.translated_pdf_name",
@@ -203,6 +313,7 @@ pub fn validate_ocr_provider_request(input: &CreateJobInput) -> Result<(), AppEr
 }
 
 pub fn validate_client_ocr_options(input: &CreateJobInput) -> Result<(), AppError> {
+    reject_encrypted_credentials(input)?;
     let owned_keys = crate::ocr_provider::server_owned_ocr_option_keys(&input.ocr.provider);
     let supplied = input
         .ocr
@@ -369,13 +480,101 @@ mod tests {
     use crate::models::domain::{now_iso, DEFAULT_SOURCE_CLEANUP_STRATEGY};
 
     #[test]
+    fn credential_references_are_allowlisted_and_require_nonempty_values() {
+        for (provider, env_name) in [
+            ("paddle", "RETAIN_PADDLE_API_TOKEN"),
+            ("mineru", "RETAIN_MINERU_API_TOKEN"),
+        ] {
+            let mut input = CreateJobInput::default();
+            input.ocr.provider = provider.into();
+            input.ocr.credential_ref = format!("env:{env_name}");
+            input.translation.credential_ref = "env:RETAIN_TRANSLATION_API_KEY".into();
+            assert!(resolve_job_credentials_with(&mut input.clone(), |_| None)
+                .unwrap_err()
+                .to_string()
+                .contains("unset or empty"));
+            resolve_job_credentials_with(&mut input, |name| Some(format!(" {name}-secret ")))
+                .unwrap();
+            assert_eq!(
+                provider_token(&require_supported_provider(provider).unwrap(), &input.ocr),
+                format!("{env_name}-secret")
+            );
+            assert_eq!(
+                input.translation.api_key,
+                "RETAIN_TRANSLATION_API_KEY-secret"
+            );
+            input.ocr.credential_ref = "env:PATH".into();
+            assert!(resolve_job_credentials_with(&mut input, |_| Some("x".into())).is_err());
+            input.ocr.credential_ref.clear();
+            input.translation.credential_ref = "env:PATH".into();
+            assert!(resolve_job_credentials_with(&mut input, |_| Some("x".into())).is_err());
+            input.translation.credential_ref = "env:RETAIN_TRANSLATION_API_KEY".into();
+            input.translation.api_key.clear();
+            assert!(
+                resolve_job_credentials_with(&mut input, |_| Some("  ".into()))
+                    .unwrap_err()
+                    .to_string()
+                    .contains("unset or empty")
+            );
+        }
+    }
+
+    #[test]
+    fn encrypted_credentials_are_rejected_in_every_field_and_after_env_resolution() {
+        for field in [
+            "paddle",
+            "mineru",
+            "translation",
+            "credential",
+            "token",
+            "api_key",
+        ] {
+            let mut input = CreateJobInput::default();
+            match field {
+                "paddle" => input.ocr.paddle_token = "safe:v1:cipher".into(),
+                "mineru" => input.ocr.mineru_token = "safe:v1:cipher".into(),
+                "translation" => input.translation.api_key = "safe:v1:cipher".into(),
+                _ => {
+                    input
+                        .ocr
+                        .options
+                        .insert(field.into(), "safe:v1:cipher".into());
+                }
+            }
+            assert!(matches!(
+                reject_encrypted_credentials(&input),
+                Err(AppError::ReasonedBadRequest {
+                    reason: "encrypted_credential_rejected",
+                    ..
+                })
+            ));
+        }
+        let mut input = CreateJobInput::default();
+        input.translation.credential_ref = "env:RETAIN_TRANSLATION_API_KEY".into();
+        assert!(matches!(
+            resolve_job_credentials_with(&mut input, |_| Some("safe:v1:cipher".into())),
+            Err(AppError::ReasonedBadRequest { .. })
+        ));
+    }
+
+    #[test]
     fn all_translation_workflows_require_positive_runtime_timeout() {
-        for workflow in [crate::models::WorkflowKind::Book, crate::models::WorkflowKind::Translate, crate::models::WorkflowKind::Render] {
-            let mut input = CreateJobInput { workflow, ..Default::default() };
+        for workflow in [
+            crate::models::WorkflowKind::Book,
+            crate::models::WorkflowKind::Translate,
+            crate::models::WorkflowKind::Render,
+        ] {
+            let mut input = CreateJobInput {
+                workflow,
+                ..Default::default()
+            };
             input.render.source_cleanup_strategy = "typst_fill".into();
             for timeout in [0, -1] {
                 input.runtime.timeout_seconds = timeout;
-                assert!(validate_render_options(&input).unwrap_err().to_string().contains("runtime.timeout_seconds"));
+                assert!(validate_render_options(&input)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("runtime.timeout_seconds"));
             }
             input.runtime.timeout_seconds = 1;
             assert!(validate_render_options(&input).is_ok());
@@ -570,7 +769,10 @@ mod tests {
             input.render.toc_mode = Some(toc.into());
             input.render.symbol_replace = Some(false);
             input.render.rpr_font_weight = Some(weight);
-            input.translation.options.insert("repair_profile".into(), serde_json::json!(profile));
+            input
+                .translation
+                .options
+                .insert("repair_profile".into(), serde_json::json!(profile));
             assert!(validate_render_options(&input).is_ok());
         }
         for patch in [
@@ -583,7 +785,6 @@ mod tests {
             assert!(validate_render_options(&invalid).is_err());
         }
     }
-
 
     #[test]
     fn render_engine_accepts_default_and_legacy_aliases() {

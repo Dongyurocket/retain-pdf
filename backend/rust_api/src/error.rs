@@ -11,6 +11,12 @@ pub enum AppError {
     Unauthorized(String),
     #[error("{0}")]
     BadRequest(String),
+    #[error("{message}")]
+    ReasonedBadRequest {
+        message: String,
+        reason: &'static str,
+        details: Value,
+    },
     #[error("{0}")]
     NotFound(String),
     #[error("{0}")]
@@ -50,6 +56,14 @@ impl AppError {
 
     pub fn bad_request(msg: impl Into<String>) -> Self {
         Self::BadRequest(msg.into())
+    }
+
+    pub fn bad_request_because(reason: &'static str, message: impl Into<String>) -> Self {
+        Self::ReasonedBadRequest {
+            message: message.into(),
+            reason,
+            details: json!({}),
+        }
     }
 
     pub fn not_found(msg: impl Into<String>) -> Self {
@@ -97,7 +111,9 @@ impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let (status, code) = match &self {
             AppError::Unauthorized(_) => (StatusCode::UNAUTHORIZED, 40100),
-            AppError::BadRequest(_) => (StatusCode::BAD_REQUEST, 40000),
+            AppError::BadRequest(_) | AppError::ReasonedBadRequest { .. } => {
+                (StatusCode::BAD_REQUEST, 40000)
+            }
             AppError::NotFound(_) => (StatusCode::NOT_FOUND, 40400),
             AppError::Conflict(_) | AppError::ReasonedConflict { .. } => {
                 (StatusCode::CONFLICT, 40900)
@@ -111,6 +127,9 @@ impl IntoResponse for AppError {
             message: self.to_string(),
             error: match &self {
                 AppError::ReasonedConflict {
+                    reason, details, ..
+                }
+                | AppError::ReasonedBadRequest {
                     reason, details, ..
                 } => {
                     let mut details = details.clone();
