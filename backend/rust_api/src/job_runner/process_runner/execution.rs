@@ -38,9 +38,21 @@ pub(super) async fn collect_process_execution(
     let stdout = child.stdout.take().context("missing stdout pipe")?;
     let stderr = child.stderr.take().context("missing stderr pipe")?;
     let child_pid = job.pid;
+    let page_count = job
+        .upload_id
+        .as_deref()
+        .filter(|id| !id.trim().is_empty())
+        .or_else(|| {
+            let id = job.request_payload.source.upload_id.as_str();
+            (!id.trim().is_empty()).then_some(id)
+        })
+        .and_then(|id| persist.db.get_upload(id).ok())
+        .map(|upload| upload.page_count);
     let timeout_secs = effective_worker_timeout_secs(
         job.request_payload.runtime.timeout_seconds,
         job.request_payload.translation.timeout_seconds,
+        &job.workflow,
+        page_count,
     );
     let mut stdout_handle = tokio::spawn(read_stdout(
         persist.clone(),

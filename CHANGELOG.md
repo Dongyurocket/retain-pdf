@@ -7,6 +7,23 @@
 
 ## [Unreleased]
 
+## [v5.0.9] - 2026-12-12
+
+### 修复与优化
+
+- **修复低并发/本地中转场景下长文档翻译线程空转与 30 分钟超时中断**：
+  - **快队列双向动态窃取**：`backend/scripts/services/translation/workflow/batch_runner.py` 让 `batched_fast` 与 `single_fast` 线程池在各自优先队列排空后互相窃取对方剩余批次，消除轻任务先跑完导致线程长期空转、重批次退化为单线程串行的瓶颈；总快并发上限与 `single_slow` 慢队列隔离策略保持不变。
+  - **按待译条数加权分配并发**：`backend/scripts/services/translation/workflow/scheduling/allocation.py` 与 `pending_units.py` 新增可选工作量权重参数并传入各队列实际待译条数，使低并发下多条合批队列（`batched_fast`）不再因批数少而被饿死到 `1` 线程（不传权重时保持原有分配行为兼容）。
+  - **长文档默认进程超时自适应放宽**：`backend/rust_api/src/job_runner/process_runner/timeout_support.rs` 与 `execution.rs` 仅在 `book`/`translate` 任务采用默认 `1800s` 进程墙且源文档超过 40 页时，按 `min(page_count × 45, 14400)` 放宽有效进程超时（如 89 页文档自动放宽至 4005 秒），避免长文档在 99% 进度被默认超时误杀；所有显式自定义超时与外部调用参数原样保留。
+
+### 验证
+
+- Python：`run_python_tests.py` 5 个翻译调度/批量回归测试套件 `46 passed, 0 failed`（含快队列双向窃取、并发上限、562 条真实工作量分配验证）；`check_architecture.py`、`check_pipeline_architecture.py` 与 `sync_python_requirements.py --check` 全部通过。
+- Rust：`cargo build`（0 警告）与 `cargo test --lib timeout_support` `5 passed, 0 failed`。
+- 前端与桌面端：`RETAIN_PDF_VERSION=5.0.9` 下 `frontend` `npm run typecheck`、`desktop` `npm test`（`42 passed, 0 failed`）与 `verify-frontend-sync`（`APP_VERSION = "5.0.9"`、`desktop-first-run-smoke`、`desktop frontend bundle check`）全部通过。
+
+[v5.0.9]: https://github.com/Dongyurocket/retain-pdf/releases/tag/v5.0.9
+
 ## [v5.0.8] - 2026-12-12
 
 ### 新增与安全加固

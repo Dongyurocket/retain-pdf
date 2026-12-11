@@ -101,6 +101,7 @@ def run_translation_batches_sequential(
 def _run_translation_queue_worker(
     *,
     task_queue: Queue[TranslationTask],
+    fallback_task_queue: Queue[TranslationTask] | None,
     result_queue: Queue[TranslationResult],
     api_key: str,
     model: str,
@@ -111,9 +112,17 @@ def _run_translation_queue_worker(
     memory_store: JobMemoryStore | None,
 ) -> None:
     while True:
-        try:
-            queue_name, index, queue_total, batch = task_queue.get_nowait()
-        except Empty:
+        # All tasks are enqueued before workers start; an empty preferred queue
+        # can safely fall back to the other fast queue without waiting.
+        for available_queue in (task_queue, fallback_task_queue):
+            if available_queue is None:
+                continue
+            try:
+                queue_name, index, queue_total, batch = available_queue.get_nowait()
+                break
+            except Empty:
+                continue
+        else:
             return
         translated: dict[str, dict[str, str]] | None = None
         exc: Exception | None = None
@@ -133,13 +142,15 @@ def _run_translation_queue_worker(
         except Exception as caught:
             exc = caught
         finally:
-            task_queue.task_done()
+            available_queue.task_done()
         result_queue.put((queue_name, index, batch, translated, exc))
 
 
 def _start_translation_queue_workers(
     *,
-    tasks: list[TranslationTask],
+    task_queue: Queue[TranslationTask],
+    fallback_task_queue: Queue[TranslationTask] | None,
+    task_count: int,
     worker_count: int,
     result_queue: Queue[TranslationResult],
     api_key: str,
@@ -150,15 +161,13 @@ def _start_translation_queue_workers(
     translation_context: TranslationControlContext | None,
     memory_store: JobMemoryStore | None,
 ) -> tuple[ThreadPoolExecutor, list]:
-    task_queue: Queue[TranslationTask] = Queue()
-    for task in tasks:
-        task_queue.put(task)
-    resolved_worker_count = max(1, min(int(worker_count or 1), len(tasks)))
+    resolved_worker_count = max(1, min(int(worker_count or 1), task_count))
     executor = ThreadPoolExecutor(max_workers=resolved_worker_count)
     futures = [
         executor.submit(
             _run_translation_queue_worker,
             task_queue=task_queue,
+            fallback_task_queue=fallback_task_queue,
             result_queue=result_queue,
             api_key=api_key,
             model=model,
@@ -236,31 +245,51 @@ def run_translation_batches_parallel(
     }
     total_batches = sum(len(batches) for batches in batches_by_queue.values())
     tail_retry_workers = _transport_tail_retry_workers(queue_workers)
-    slow_tasks = _translation_tasks("single_slow", single_slow_batches)
+    task_queues: dict[str, Queue[TranslationTask]] = {}
+    for queue_name, batches in batches_by_queue.items():
+        task_queues[queue_name] = Queue()
+        for task in _translation_tasks(queue_name, batches):
+            task_queues[queue_name].put(task)
+    fast_task_count = len(batched_fast_batches) + len(single_fast_batches)
+    if fast_task_count and not any(
+        int(queue_workers.get(name, 0) or 0) > 0
+        for name in ("batched_fast", "single_fast")
+        if batches_by_queue[name]
+    ):
+        raise ValueError("fast translation tasks require at least one fast worker")
     pool_specs = [
         (
             "batched_fast",
-            _translation_tasks("batched_fast", batched_fast_batches),
+            "single_fast",
             int(queue_workers.get("batched_fast", 0) or 0),
         ),
         (
             "single_fast",
-            _translation_tasks("single_fast", single_fast_batches),
+            "batched_fast",
             int(queue_workers.get("single_fast", 0) or 0),
         ),
         (
-            "slow",
-            slow_tasks,
+            "single_slow",
+            None,
             int(queue_workers.get("single_slow", 0) or 0),
         ),
     ]
-    for pool_name, tasks, worker_count in pool_specs:
-        if not tasks:
+    for pool_name, fallback_name, worker_count in pool_specs:
+        if not batches_by_queue[pool_name]:
+            continue
+        if fallback_name and worker_count <= 0:
             continue
         worker_count = max(1, int(worker_count or 0))
-        print(f"book: start {pool_name} translation pool tasks={len(tasks)} workers={min(worker_count, len(tasks))}", flush=True)
+        task_count = fast_task_count if fallback_name else len(single_slow_batches)
+        print(
+            f"book: start {pool_name} translation pool tasks={len(batches_by_queue[pool_name])} "
+            f"workers={min(worker_count, task_count)}",
+            flush=True,
+        )
         executor, futures = _start_translation_queue_workers(
-            tasks=tasks,
+            task_queue=task_queues[pool_name],
+            fallback_task_queue=task_queues[fallback_name] if fallback_name else None,
+            task_count=task_count,
             worker_count=worker_count,
             result_queue=result_queue,
             api_key=api_key,

@@ -107,12 +107,20 @@ def _fast_queue_targets(*, batched_fast_count: int, single_fast_count: int) -> l
     ]
 
 
-def _weighted_fast_queue_targets(*, batched_fast_count: int, single_fast_count: int) -> list[tuple[str, int]]:
+def _weighted_fast_queue_targets(
+    *,
+    batched_fast_count: int,
+    single_fast_count: int,
+    batched_fast_weight: int | None,
+    single_fast_weight: int | None,
+) -> list[tuple[str, int]]:
     targets: list[tuple[str, int]] = []
     if batched_fast_count > 0:
-        targets.append(("batched_fast", max(1, batched_fast_count)))
+        weight = batched_fast_count if batched_fast_weight is None else batched_fast_weight
+        targets.append(("batched_fast", max(1, weight)))
     if single_fast_count > 0:
-        targets.append(("single_fast", max(1, single_fast_count)))
+        weight = single_fast_count if single_fast_weight is None else single_fast_weight
+        targets.append(("single_fast", max(1, weight)))
     return targets
 
 
@@ -140,6 +148,8 @@ def _allocate_translation_queue_workers(
     single_fast_count: int,
     single_slow_count: int,
     slow_worker_limit: int | None = None,
+    batched_fast_weight: int | None = None,
+    single_fast_weight: int | None = None,
 ) -> dict[str, int]:
     workers = max(1, total_workers)
     allocation = _empty_worker_allocation()
@@ -176,6 +186,8 @@ def _allocate_translation_queue_workers(
     weighted_targets = _weighted_fast_queue_targets(
         batched_fast_count=batched_fast_count,
         single_fast_count=single_fast_count,
+        batched_fast_weight=batched_fast_weight,
+        single_fast_weight=single_fast_weight,
     )
     for name, extra in _distribute_extra_workers(remaining_after_floor, weighted_targets).items():
         allocation[name] += extra

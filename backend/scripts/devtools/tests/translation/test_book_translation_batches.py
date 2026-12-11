@@ -327,6 +327,46 @@ def test_queue_worker_allocation_balances_fast_queues_by_workload() -> None:
     ) == {"batched_fast": 72, "single_fast": 28, "single_slow": 0}
 
 
+def test_queue_worker_allocation_weights_long_document_by_item_workload() -> None:
+    allocation = _allocate_translation_queue_workers(
+        4,
+        batched_fast_count=34,
+        single_fast_count=156,
+        single_slow_count=0,
+        batched_fast_weight=406,
+        single_fast_weight=156,
+    )
+    assert allocation == {"batched_fast": 2, "single_fast": 2, "single_slow": 0}
+
+
+def test_pending_units_allocates_workers_using_total_batch_items(monkeypatch) -> None:
+    from services.translation.workflow.batching import pending_units
+
+    batched = [
+        [_item(f"b{index}-{offset}", f"Unique batched text {index}-{offset}", page_idx=0)
+         for offset in range(10 if index == 33 else 12)]
+        for index in range(34)
+    ]
+    singles = [[_item(f"s{index}", f"Unique single text {index}", page_idx=0)] for index in range(156)]
+    batches = batched + singles
+    monkeypatch.setattr(pending_units, "_build_translation_batches", lambda *_args, **_kwargs: (batches, []))
+    captured = {}
+    monkeypatch.setattr(pending_units, "run_translation_batches_parallel", lambda **kwargs: captured.update(kwargs))
+
+    stats = pending_units.translate_pending_units(
+        page_payloads={0: [item for batch in batches for item in batch]},
+        translation_paths={},
+        batch_size=12,
+        workers=4,
+        api_key="sk-test",
+        model="deepseek-chat",
+        base_url="https://example.test",
+    )
+
+    assert stats["pending_items"] == 562
+    assert captured["queue_workers"] == {"batched_fast": 2, "single_fast": 2, "single_slow": 0}
+
+
 def test_translation_batch_run_stats_reports_queue_worker_split() -> None:
     stats = TranslationBatchRunStats(
         pending_items=12,

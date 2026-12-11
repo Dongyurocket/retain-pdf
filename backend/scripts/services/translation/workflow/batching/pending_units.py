@@ -138,6 +138,8 @@ def translate_pending_units(
         single_fast_count=len(single_fast_batches),
         single_slow_count=len(single_slow_batches),
         slow_worker_limit=slow_worker_limit,
+        batched_fast_weight=sum(len(batch) for batch in batched_fast_batches),
+        single_fast_weight=sum(len(batch) for batch in single_fast_batches),
     )
     run_stats = TranslationBatchRunStats(
         pending_items=len(pending),

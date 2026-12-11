@@ -3,29 +3,42 @@ use std::path::Path;
 use std::time::Instant;
 
 use crate::job_events::persist_job_with_resources;
-use crate::models::domain::{now_iso, JobRuntimeState, JobSnapshot, JobStatusKind, ProcessResult};
+use crate::models::domain::{
+    now_iso, JobRuntimeState, JobSnapshot, JobStatusKind, ProcessResult, WorkflowKind,
+};
 
 use super::super::JobPersistDeps;
 
 /// 设置项「单次请求超时」的最大档。与前端 TIMEOUT_OPTIONS 上限一致。
 pub(super) const PER_REQUEST_TIMEOUT_CEILING_SECS: i64 = 300;
 
-/// 进程墙。单次请求超时曾被原样写入 `runtime.timeout_seconds`，
-/// 整本翻译会在渲染末段被 120 秒杀掉。两者相等且不超过单次请求上限时，
-/// 回退到默认进程超时；显式更短的进程超时（测试里的 1 秒）仍生效。
+/// Only the default process timeout scales with document size. Legacy copies of
+/// the UI request timeout (60..=300s) first fall back to that default; short
+/// process deadlines and other explicit overrides retain their exact value.
 pub(super) fn effective_worker_timeout_secs(
     runtime_timeout_secs: i64,
     translation_timeout_secs: Option<i64>,
+    workflow: &WorkflowKind,
+    page_count: Option<u32>,
 ) -> i64 {
+    let default_timeout = crate::models::default_timeout_seconds();
+    let mut process_timeout = runtime_timeout_secs;
     if let Some(request_timeout) = translation_timeout_secs {
-        if runtime_timeout_secs > 0
-            && runtime_timeout_secs == request_timeout
-            && runtime_timeout_secs <= PER_REQUEST_TIMEOUT_CEILING_SECS
+        if runtime_timeout_secs == request_timeout
+            && (60..=PER_REQUEST_TIMEOUT_CEILING_SECS).contains(&runtime_timeout_secs)
         {
-            return crate::models::default_timeout_seconds();
+            process_timeout = default_timeout;
         }
     }
-    runtime_timeout_secs
+    if process_timeout == default_timeout
+        && matches!(workflow, WorkflowKind::Book | WorkflowKind::Translate)
+    {
+        if let Some(pages) = page_count.filter(|pages| *pages > 40) {
+            let document_floor = (i64::from(pages) * 45).min(14_400);
+            return process_timeout.max(document_floor);
+        }
+    }
+    process_timeout
 }
 
 pub(super) fn timeout_detail_for_stage(stage: Option<&str>) -> &'static str {
@@ -115,18 +128,85 @@ pub(super) fn persist_timeout_failure(
 #[cfg(test)]
 mod tests {
     use super::effective_worker_timeout_secs;
+    use crate::models::domain::WorkflowKind;
 
     #[test]
     fn copied_request_timeout_does_not_kill_the_worker_at_120s() {
-        assert_eq!(effective_worker_timeout_secs(120, Some(120)), 1800);
-        assert_eq!(effective_worker_timeout_secs(300, Some(300)), 1800);
+        for request_timeout in [60, 120, 180, 300] {
+            assert_eq!(
+                effective_worker_timeout_secs(
+                    request_timeout,
+                    Some(request_timeout),
+                    &WorkflowKind::Book,
+                    None,
+                ),
+                1800,
+            );
+            assert_eq!(
+                effective_worker_timeout_secs(
+                    request_timeout,
+                    Some(request_timeout),
+                    &WorkflowKind::Translate,
+                    Some(89),
+                ),
+                4005,
+            );
+        }
     }
 
     #[test]
     fn explicit_process_timeout_is_preserved() {
-        assert_eq!(effective_worker_timeout_secs(1, None), 1);
-        assert_eq!(effective_worker_timeout_secs(1, Some(120)), 1);
-        assert_eq!(effective_worker_timeout_secs(10, Some(180)), 10);
-        assert_eq!(effective_worker_timeout_secs(1800, Some(120)), 1800);
+        for workflow in [WorkflowKind::Book, WorkflowKind::Translate] {
+            for pages in [None, Some(40), Some(89), Some(u32::MAX)] {
+                for process_timeout in [-1, 0, 1, 10, 600, 7200, 18_000] {
+                    for request_timeout in [None, Some(120), Some(process_timeout)] {
+                        assert_eq!(
+                            effective_worker_timeout_secs(
+                                process_timeout,
+                                request_timeout,
+                                &workflow,
+                                pages,
+                            ),
+                            process_timeout,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn default_timeout_for_short_or_unknown_documents_is_unchanged() {
+        assert_eq!(crate::models::default_timeout_seconds(), 1800);
+        for workflow in [WorkflowKind::Book, WorkflowKind::Translate] {
+            for pages in [None, Some(0), Some(1), Some(40)] {
+                assert_eq!(
+                    effective_worker_timeout_secs(1800, Some(120), &workflow, pages),
+                    1800,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn default_timeout_scales_for_long_translation_documents_and_is_capped() {
+        for workflow in [WorkflowKind::Book, WorkflowKind::Translate] {
+            for (pages, expected) in [(41, 1845), (89, 4005), (320, 14_400), (u32::MAX, 14_400)] {
+                assert_eq!(
+                    effective_worker_timeout_secs(1800, Some(120), &workflow, Some(pages)),
+                    expected,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn default_timeout_for_other_workflows_is_unchanged() {
+        for workflow in [WorkflowKind::Ocr, WorkflowKind::Render] {
+            assert_eq!(
+                effective_worker_timeout_secs(1800, Some(120), &workflow, Some(89)),
+                1800,
+            );
+        }
     }
 }
