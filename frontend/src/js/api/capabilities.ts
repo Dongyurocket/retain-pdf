@@ -19,7 +19,7 @@ export async function ensureRenderEngineAvailable(render: any) {
   if (isMockMode() || !["rpr", "rpr_fit"].includes(render?.engine)) return;
   const capability = (await fetchCapabilities())?.render_engines?.rpr_fit;
   if (!capability) throw new Error("能力探测响应无效，请稍后重试。");
-  if (!capability.available) throw new Error(capability.reason || "rpr_fit 未就绪，请选择 Typst 或修复本地运行环境。");
+  if (!capability.available) throw new Error(capability.reason || "精准排版引擎尚未就绪，请选择 Typst 或安装本地运行环境。");
 }
 
 let pendingProbe: Promise<Capabilities> | undefined;

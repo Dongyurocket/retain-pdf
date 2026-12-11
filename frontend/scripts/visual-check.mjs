@@ -88,9 +88,10 @@ const STATES = [
     await settings(page, "api");
     await page.locator("[data-ai-ask-options] summary").click();
     await page.getByLabel("AI 问答使用独立模型").check();
-    await page.getByLabel("AI 模型名称", { exact: true }).fill("reader-model");
-    await page.getByLabel("AI Full URL", { exact: true }).fill("https://reader.example/v1/chat/completions");
-    await page.getByLabel("AI Full URL", { exact: true }).blur();
+    const aiAskFields = page.locator("[data-ai-ask-options]");
+    await aiAskFields.getByLabel("模型名称", { exact: true }).fill("reader-model");
+    await aiAskFields.getByLabel("完整请求地址（可选）", { exact: true }).fill("https://reader.example/v1/chat/completions");
+    await aiAskFields.getByLabel("完整请求地址（可选）", { exact: true }).blur();
     await page.mouse.move(0, 0);
     await page.evaluate(() => document.fonts.ready);
     await page.waitForTimeout(300);
@@ -171,6 +172,7 @@ const STATES = [
     await page.locator('[data-ocr-provider-panel="paddle"] > details').evaluate((node) => { node.open = true; });
     await page.locator("#browser-paddle-option-merge_tables").check();
     await page.locator("#browser-paddle-option-layout_split_formula").scrollIntoViewIfNeeded();
+    await page.waitForTimeout(150);
   } },
   { name: "book-exports", url: "/index.html?mock=done", prepare: async (page) => {
     await bookDetails(page);

@@ -35,7 +35,7 @@ export function useCapabilities(active = true) {
     nodeVersion: rpr?.node_version,
     nodeErrorCode: rpr?.node_error_code,
     rprAsset: capabilities?.runtime_assets?.assets?.find((asset) => asset.id === "rpr_fit"),
-    rprReason: error || rpr?.reason || (rpr?.available ? `Node ${rpr.node_version || "≥22.8"}，引擎已就绪。` : "正在检测本地 Node ≥22.8 与 rendering-engine…"),
+    rprReason: error || rpr?.reason || (rpr?.available ? `Node ${rpr.node_version || "≥22.8"}，引擎已就绪。` : "正在检测本地排版运行环境…"),
     scanOcrInstalled: !error && scanOcr?.scan_ocr_installed === true,
     scanOcrReason: scanOcr?.scan_ocr_reason ?? "",
     scanOcrAsset: capabilities?.runtime_assets?.assets?.find((asset) => asset.id === "scan_ocr"),

@@ -7,6 +7,26 @@
 
 ## [Unreleased]
 
+## [v5.0.7] - 2026-12-11
+
+### 优化与修复
+
+- **设置中心视觉、字体、字号与布局深度统一（基于 `/qiaomu-ui-learn` 规范）**：
+  - **统一字体栈、字号标尺与字重层级**：在设置中心及关联弹窗（`#app-settings-dialog`、`#browser-credentials-dialog`、`.capability-options-form`、`app-update-dialog`、`glossary-manager-dialog`、`render-retry-dialog`）统一 Windows/macOS 无衬线字体栈，收敛为 4+1 档清晰字号标尺（`16 / 14 / 13 / 12px` + `11px` 徽标）与标准字重（`400 / 600 / 700`，取消易在 Windows 中文字体跳变的 `550 / 650`）；切断输入框/下拉框/文本框继承 `<label>` 粗体的链路，彻底消除“输入框文字粗体、标签细体、多行框字体不同”的倒置观感。
+  - **统一表面、圆角与对齐节奏**：建立同心圆角层级（`24 → 12 → 10 → 8px`），统一卡片与折叠区内输入框亮底清晰描边；升级 `API 设置 / 任务选项` 子标签为现代分段控件；修复左侧 OCR 展开高级参数时右侧翻译卡片被拉伸出大片空白与内层嵌套滚动裁切的问题；将「翻译与 Agent」策略区改为 3 列对齐下拉 + 独立整行标题开关，并将多轮 Agent 引擎与组织方式并排 2 列；修复「任务选项」同行网格偏移、拉齐主保存（`36px`）与内联次按钮（`32px`）高度、统一「术语表」Tab 为标准全宽卡片并优化「原地重渲染」弹窗标题与错误告警渲染。
+- **彻底清理面向用户的带下划线英文词与工程术语**：
+  - 保留底层协议键名与 DOM ID 契约不变，全设置区及单次任务/能力提示中所有 `rpr_fit` 统一改为「精准排版引擎」（同步更新 `backend/config/runtime_assets.json` 资产标题）；「运行与存储」资产卡片按钮不再直出 `rpr_fit` / `scan_ocr` 资产 ID，改为直白「安装 / 重试安装」并附带完整无障碍标签。
+  - 「阅读 AI 问答独立模型」字段标签与顺序全面对齐翻译模型卡片（`模型名称`、`API 密钥`、`基础 API 地址`、`完整请求地址（可选）`）；精简 `DocLayoutV4` → `新版版面增强`、`DeepSeek / LLM 流式请求` → `翻译流式传输`、`允许连接本地或局域网私网端点` → `允许连接本地或局域网服务`、`0 = 无损原图` → `无损原图` 等工程表述，并将渲染未就绪折叠头收短为单行「精准排版引擎未就绪」。
+- **PaddleOCR-VL-1.8 适配云端 API 默认体验**：
+  - 前后端（`OcrProviderPanels.tsx`、`backend/rust_api/src/job_runner/ocr_flow/paddle_payload.rs`、`backend/scripts/services/ocr_provider/paddle_api.py`）统一将 PaddleOCR-VL-1.8 的跨页后处理三项（`跨页重组`、`跨页合表`、`标题层级重建`）恢复默认开启（与 VL-1.6 一致，显式传入 `false` 仍可关闭），移除过时的「约 100× CPU 耗时」警告、「VL-1.8 建议关闭」标注及「一键关闭跨页项」按钮，改为简洁提示说明云端 API 开启对速度影响很小。
+
+### 验证
+
+- 前端与桌面端：`RETAIN_PDF_VERSION=5.0.7` 下 `frontend` `typecheck`、`npm run build`、`npm test`（870 passed）、视觉回归 26/26（18 项非设置页零回归、8 项设置/重渲染页逐图核验并更新基线），以及 `desktop` `npm test`（40 passed）与 `verify-frontend-sync` 全部通过。
+- 后端与架构门禁：Rust `cargo test paddle_payload`（3 passed）、`cargo test runtime_assets`（34 passed）、CI 架构/烟测用例及 Python `test_paddle_api_retry.py`（17 passed）、`check_architecture.py`、`check_pipeline_architecture.py`、`sync_python_requirements.py --check` 全部通过。
+
+[v5.0.7]: https://github.com/Dongyurocket/retain-pdf/releases/tag/v5.0.7
+
 ## [v5.0.6] - 2026-12-10
 
 ### 修复

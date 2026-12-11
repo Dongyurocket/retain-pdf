@@ -90,11 +90,13 @@ test("render panel disables unavailable rpr with a reason, saves all controls an
   try {
     await until(() => document.body.textContent.includes("缺少 Node"));
     assert.equal(field("排版引擎").querySelector('[value="rpr_fit"]').disabled, true);
+    assert.doesNotMatch(document.body.textContent, /rpr_fit|scan_ocr/);
     assert.match(field("排版引擎").querySelector('[value="typst"]').textContent, /默认，稳定推荐/);
-    assert.match(field("排版引擎").querySelector('[value="rpr_fit"]').textContent, /实验性精准版面引擎，不可用/);
+    assert.match(field("排版引擎").querySelector('[value="rpr_fit"]').textContent, /精准排版引擎（实验性，不可用）/);
     const probeDetails = document.querySelector(".render-probe-details");
     assert.ok(probeDetails, "rpr_fit 未就绪提示合并为单层折叠区");
-    assert.match(probeDetails.querySelector("summary").textContent, /暂未就绪.*当前使用 Typst.*查看探测原因/);
+    assert.match(probeDetails.querySelector("summary").textContent, /精准排版引擎未就绪.*查看原因/);
+    assert.match(probeDetails.textContent, /当前使用 Typst/);
     assert.match(probeDetails.textContent, /缺少 Node/);
     assert.match(field("正文字号系数").closest("label").textContent, /默认 0\.95/);
     assert.equal(document.querySelectorAll(".render-shrink-grid input[type='number']").length, 4);
@@ -102,7 +104,7 @@ test("render panel disables unavailable rpr with a reason, saves all controls an
     select("渲染模式", "dual"); select("底本清理策略", "typst_fill");
     select("目录处理", "replace"); toggle("符号表原位替换");
     input("正文字号系数", "0.87"); input("正文行距系数", "1.2");
-    input("中文字体族", "Noto Serif CJK SC"); input("编译并发（0 自动）", "0");
+    input("正文中文字体", "Noto Serif CJK SC"); input("编译并发数", "0");
     input("文本框水平收缩", "1"); input("文本框垂直收缩", "2");
     input("密集文本框水平收缩", "3"); input("密集文本框垂直收缩", "4");
     select("PDF 压缩 DPI", "200"); select("字号统一策略", "off");
@@ -129,8 +131,8 @@ test("ready rpr exposes font weight; translation panel saves all three Agents an
   try {
     await until(() => field("排版引擎")?.querySelector('[value="rpr_fit"]').disabled === false);
     select("排版引擎", "rpr_fit");
-    await until(() => field("rpr_fit 正文字重"));
-    select("rpr_fit 正文字重", "400");
+    await until(() => field("精准排版正文字重"));
+    select("精准排版正文字重", "400");
     submit("[data-render-options-panel]");
     await until(() => services.features.workflowFeature.developerConfigWithDefaults().renderConfig?.rprFontWeight === 400);
     stop(); stop = mount(TranslationOptionsPanel, services, { onOpenApiTab: () => {} });
@@ -202,10 +204,10 @@ test("rpr one-click install polls progress, refreshes capabilities and unlocks s
   const services = composition();
   const stop = mount(RenderOptionsPanel, services);
   try {
-    await until(() => document.body.textContent.includes("快速安装 rpr_fit"));
+    await until(() => document.body.textContent.includes("快速安装精准排版引擎"));
     assert.equal(probe.count(), 1, "渲染面板父子共用一次能力探测");
-    click([...document.querySelectorAll("button")].find((element) => element.textContent === "快速安装 rpr_fit"));
-    await until(() => document.body.textContent.includes("rpr_fit 已就绪，可切换使用"));
+    click([...document.querySelectorAll("button")].find((element) => element.textContent === "快速安装精准排版引擎"));
+    await until(() => document.body.textContent.includes("精准排版引擎已就绪，可切换使用"));
     await until(() => field("排版引擎").querySelector('[value="rpr_fit"]').disabled === false);
     assert.ok(assetPollCount >= 2, "轮询展示下载进度并观察到 ready");
     assert.equal(field("排版引擎").querySelector('[value="rpr_fit"]').disabled, false);
@@ -229,8 +231,8 @@ test("node runtime errors hide the rpr installer and explain Node 22.8 requireme
   const services = composition();
   const stop = mount(RenderOptionsPanel, services);
   try {
-    await until(() => document.body.textContent.includes("Node ≥ 22.8"));
-    assert.equal([...document.querySelectorAll("button")].some((element) => /安装 rpr_fit/.test(element.textContent)), false);
+    await until(() => document.body.textContent.includes("Node 22.8"));
+    assert.equal([...document.querySelectorAll("button")].some((element) => /安装精准排版引擎/.test(element.textContent)), false);
   } finally { stop(); services.dispose(); globalThis.fetch = before; }
 });
 
@@ -338,9 +340,9 @@ test("Paddle OCR disclosure identifies the selected model", async () => {
     await until(() => document.querySelector("#browser-paddle-option-paddleModel"));
     const model = document.querySelector("#browser-paddle-option-paddleModel");
     const panel = document.querySelector('[data-ocr-provider-panel="paddle"]');
-    assert.match(panel.textContent, /Access Token/);
+    assert.match(panel.textContent, /API 令牌/);
     assert.ok(panel.querySelector("#browser-paddle-option-paddleApiUrl"), "API 地址保持直接可见");
-    for (const [value, badge] of [["PaddleOCR-VL-1.6", "识别与后处理"], ["PaddleOCR-VL-1.8", "DocLayoutV4"]]) {
+    for (const [value, badge] of [["PaddleOCR-VL-1.6", "识别与后处理"], ["PaddleOCR-VL-1.8", "新版版面增强"]]) {
       model.value = value; model.dispatchEvent(new Event("change", { bubbles: true }));
       await until(() => panel.querySelector(":scope > details > summary")?.textContent.includes(badge));
       const summary = panel.querySelector(":scope > details > summary");

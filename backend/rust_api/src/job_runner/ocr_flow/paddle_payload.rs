@@ -54,11 +54,6 @@ pub(super) fn build_paddle_optional_payload(model: &str, max_input_images: u16, 
 
     let mut payload: Value = serde_json::from_str(VL_OPTIONAL_PAYLOAD).expect("shared Paddle payload JSON is valid");
     payload["max_num_input_imgs"] = json!(max_input_images);
-    if is_paddle_vl_18_model(model) {
-        payload["restructurePages"] = json!(false);
-        payload["mergeTables"] = json!(false);
-        payload["relevelTitles"] = json!(false);
-    }
     for (option, key) in [("restructure_pages", "restructurePages"), ("merge_tables", "mergeTables"), ("relevel_titles", "relevelTitles"), ("use_seal_recognition", "useSealRecognition")] {
         if let Some(value) = options.get(option) { payload[key] = value.clone(); }
     }
@@ -93,7 +88,9 @@ mod tests {
         assert!(old.get("useLayoutDeform").is_none());
         assert!(old.get("layoutSplitFormula").is_none());
         let vl18 = build_paddle_optional_payload("PaddleOCR-VL-1.8", 999, &BTreeMap::new());
-        assert_eq!(vl18["restructurePages"], false);
+        for key in ["restructurePages", "mergeTables", "relevelTitles"] {
+            assert_eq!(vl18[key], true, "{key}");
+        }
         assert_eq!(vl18["useLayoutDeform"], false);
         let legacy_defaults = build_paddle_optional_payload("PaddleOCR-VL-1.6", 999, &BTreeMap::new());
         assert_eq!(legacy_defaults["restructurePages"], true);

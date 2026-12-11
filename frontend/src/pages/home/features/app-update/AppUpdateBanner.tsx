@@ -151,7 +151,7 @@ export function AppUpdateBanner() {
                   target="_blank"
                   rel="noopener noreferrer"
                 >
-                  打开 Release
+                  前往发布页
                 </a>
               </div>
             </div>

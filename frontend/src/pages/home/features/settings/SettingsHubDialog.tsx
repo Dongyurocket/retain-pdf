@@ -273,15 +273,17 @@ export function SettingsHubDialog() {
                   data-settings-panel="glossary"
                 >
                   <PaneHead tab="glossary" />
-                  <div className="app-settings-launcher">
-                    <p>
+                  <section className="credential-card setting-section">
+                    <p className="credential-dialog-note">
                       术语表决定翻译时的固定译法与保留词。可维护多张术语表并
                       按需启用，翻译任务发起时生效。
                     </p>
+                    <div className="capability-actions-bar">
                     <Button id={APP_SETTINGS_DIALOG_IDS.glossaryButton} className="app-settings-action" onClick={openGlossaries}>
                       打开术语表
                     </Button>
-                  </div>
+                    </div>
+                  </section>
                 </TabsPrimitive.Content>
 
                 <TabsPrimitive.Content

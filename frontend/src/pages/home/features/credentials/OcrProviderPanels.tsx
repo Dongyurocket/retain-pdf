@@ -114,7 +114,7 @@ function renderOptionField(provider, option, savedValue, optionInputRef, onReset
 }
 
 export function OcrProviderPanels() {
-  const { credentials, view, handlers, tokenInputRef, optionInputRef, elementsRef } = useCredentialsController();
+  const { credentials, view, handlers, tokenInputRef, optionInputRef } = useCredentialsController();
   const activeProvider = credentials.ocrProvider;
   const [discovered, setDiscovered] = useState<any[]>([]);
   const [draft, setDraft] = useState<Record<string, any>>({});
@@ -158,21 +158,6 @@ export function OcrProviderPanels() {
     setDraft((previous) => ({ ...previous, [id]: { ...previous[id], [key]: value } }));
   };
 
-  const disableCrossPageOptions = (providerId) => {
-    const nodes = elementsRef.optionInputs[providerId] || {};
-    const patch = {};
-    for (const key of CROSS_PAGE_KEYS) {
-      const node = nodes[key] as HTMLInputElement | undefined;
-      if (node) {
-        node.checked = false;
-        node.dataset.optionPresent = "true";
-      }
-      patch[key] = false;
-    }
-    setDraft((previous) => ({ ...previous, [providerId]: { ...previous[providerId], ...patch } }));
-    handlers?.resetOcrValidation?.(providerId);
-  };
-
   const scanDownloading = scanOcrAsset?.state === "downloading";
   const otherDownloading = Boolean(runtime.data?.assets.some((asset) => asset.id !== "scan_ocr" && asset.state === "downloading"));
   const canInstallScanOcr = !scanReady && scanOcrReason !== "python_abi_mismatch"
@@ -209,15 +194,13 @@ export function OcrProviderPanels() {
         const advanced = (fields) => fields.map((option) => renderOptionField(provider, {
           ...option,
           reactKey: `${option.key}:${vl18}`,
-          defaultChecked: provider.id === "paddle" && !vl18
-            && CROSS_PAGE_KEYS.includes(option.key),
+          defaultChecked: provider.id === "paddle" && CROSS_PAGE_KEYS.includes(option.key),
         }, current[option.key], optionInputRef, changed, true));
         const recognitionOptions = [
           ...(vl18 ? PADDLE_VL18_OPTIONS : []),
           ...PADDLE_ADVANCED_OPTIONS.filter((option) => option.key === "use_seal_recognition"),
         ];
         const crossPageOptions = PADDLE_ADVANCED_OPTIONS.filter((option) => CROSS_PAGE_KEYS.includes(option.key));
-        const crossPageWarning = vl18 && CROSS_PAGE_KEYS.some((key) => current[key] === true);
         const badgeClasses = [
           "token-inline-status",
           content ? "" : "hidden",
@@ -249,7 +232,7 @@ export function OcrProviderPanels() {
             {provider.serverConfigured ? <p className="credential-dialog-note">由服务端环境变量配置。此处不接收命令或原始 Provider 参数。</p> : <>
               <label className="credential-option-field">
                 <span className="developer-label">
-                  <span>Access Token</span>
+                  <span>API 令牌</span>
                 </span>
                 <span className="credential-input-row">
                   <span className="credential-secret-field">
@@ -283,7 +266,7 @@ export function OcrProviderPanels() {
               {provider.id === "paddle" ? <>
                 {structure ? <p className="credential-dialog-note">PP-StructureV3 使用固定识别参数；版面与后处理参数适用于 PaddleOCR-VL 模型。</p> : <SettingDisclosure
                   title="高级参数"
-                  badge={vl18 ? "DocLayoutV4" : "识别与后处理"}
+                  badge={vl18 ? "新版版面增强" : "识别与后处理"}
                 >
                   <div className="setting-option-group">
                     <p className="setting-option-group-title">版面与识别增强</p>
@@ -296,18 +279,11 @@ export function OcrProviderPanels() {
                   <div className="setting-option-group setting-option-group-divided">
                     <p className="setting-option-group-title">
                       <span>跨页后处理</span>
-                      {vl18 ? <span className="setting-option-group-note">VL-1.8 建议关闭</span> : null}
                     </p>
                     {advanced(crossPageOptions)}
-                    {crossPageWarning ? <SettingAlert tone="warning" action={
-                      <button type="button" className="setting-alert-action" onClick={() => disableCrossPageOptions(provider.id)}>
-                        一键关闭跨页项
-                      </button>
-                    }>
-                      警告：PaddleOCR-VL-1.8 在 ≥2 页时开启跨页后处理，可能触发约 100× 耗时的 CPU 后处理模型，并有跨页合表风险。
-                    </SettingAlert> : null}
+                    <p className="credential-dialog-note">云端 API 开启后对速度影响很小；如遇跨页表格排版异常再按需关闭。</p>
                   </div>
-                  <p className="credential-dialog-note scan-ocr-status">扫描件公式编号增强：<span className={`runtime-asset-state ${scanReady ? "is-ready" : scanReady === false ? "is-missing" : ""}`}>{scanReady === null ? "状态未确认" : scanReady ? "已就绪" : "未启用（可选，不影响常规翻译）"}</span></p>
+                  <p className="credential-dialog-note scan-ocr-status"><span>扫描件公式编号增强</span><span className={`runtime-asset-state ${scanReady ? "is-ready" : scanReady === false ? "is-missing" : ""}`}>{scanReady === null ? "状态未确认" : scanReady ? "已就绪" : "未启用（可选）"}</span></p>
                   <div className="scan-ocr-install">
                     {!scanReady && scanOcrReason === "python_abi_mismatch" ? <p className="credential-dialog-note scan-ocr-install-note" role="status">当前 Python 运行环境版本与扫描公式识别离线包不匹配，暂不可用</p> : null}
                     {canInstallScanOcr ? <div className="rpr-install-row scan-ocr-install-row">

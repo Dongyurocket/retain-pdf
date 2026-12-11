@@ -50,14 +50,14 @@
 
   & span {
     color: var(--muted);
-    font-size: 11px;
-    line-height: 1.4;
+    font-size: 12px;
+    line-height: 1.55;
   }
 
   & strong {
     color: var(--ink);
     font-size: 13px;
-    font-weight: 700;
+    font-weight: 600;
     line-height: 1.4;
     overflow-wrap: anywhere;
   }
@@ -192,7 +192,7 @@
   background: var(--bg);
   color: var(--muted);
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 @utility app-update-notes {
@@ -227,11 +227,11 @@
   min-height: 38px;
   padding: 0 16px;
   border: 1px solid var(--ink);
-  border-radius: 999px;
+  border-radius: 8px;
   background: var(--ink);
   color: var(--paper);
   font-size: 13px;
-  font-weight: 650;
+  font-weight: 600;
   line-height: 1;
   text-decoration: none;
 

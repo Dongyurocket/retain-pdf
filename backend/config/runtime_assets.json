@@ -14,7 +14,7 @@
   ],
   "assets": {
     "rpr_fit": {
-      "title": "rpr_fit 排版引擎",
+      "title": "精准排版引擎",
       "optional": true,
       "verify_mode": "archive_tree",
       "version": "0.1.0-aba7be899676",

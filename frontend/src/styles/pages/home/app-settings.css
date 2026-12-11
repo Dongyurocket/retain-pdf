@@ -165,7 +165,7 @@
   & p {
     margin: 4px 0 0;
     color: var(--muted);
-    font-size: 12.5px;
+    font-size: 12px;
     line-height: 1.6;
   }
 }
@@ -178,7 +178,7 @@
   max-width: 460px;
   padding: 18px;
   border: 1px solid var(--line);
-  border-radius: 14px;
+  border-radius: 12px;
 
   & p {
     margin: 0;
@@ -195,11 +195,11 @@
   min-height: 34px;
   padding: 0 16px;
   border: 1px solid transparent;
-  border-radius: var(--btn-radius);
+  border-radius: 8px;
   background: var(--btn-primary-bg);
   color: var(--btn-primary-fg);
   font-size: 13px;
-  font-weight: 650;
+  font-weight: 600;
   line-height: 1;
   box-shadow: none;
   cursor: pointer;
@@ -233,7 +233,7 @@
   margin: 0;
   color: var(--muted);
   font-size: 11px;
-  font-weight: 650;
+  font-weight: 600;
   letter-spacing: 0.09em;
   text-transform: uppercase;
 }
@@ -250,7 +250,7 @@
   gap: 8px;
   padding: 8px 8px 10px;
   border: 1px solid var(--line);
-  border-radius: 14px;
+  border-radius: 12px;
   background: var(--paper);
   text-align: left;
   cursor: pointer;
@@ -340,8 +340,8 @@
 
   & strong {
     color: var(--ink);
-    font-size: 12.5px;
-    font-weight: 650;
+    font-size: 12px;
+    font-weight: 600;
   }
 
   & span {
@@ -370,63 +370,60 @@
   box-shadow: 0 2px 6px color-mix(in srgb, var(--shadow-color) 18%, transparent);
 }
 
-/* Shared settings scale; the standalone credentials dialog retains its own styling. */
-#app-settings-dialog .app-settings-pane-head p { line-height: 1.55; }
+/* Settings hub layout; shared form primitives live in credential-settings.css. */
 #app-settings-dialog .credential-card,
 #app-settings-dialog .credential-card-grid-compact .credential-card {
-  padding: 14px 16px; border-radius: 14px; gap: 10px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  gap: 10px;
+  align-content: start;
 }
 #app-settings-dialog .credential-card-head { flex-wrap: wrap; align-items: baseline; }
-#app-settings-dialog .credential-card-head h3,
-#app-settings-dialog .setting-section-head h3 { font-size: 14px; font-weight: 700; color: var(--ink); }
 #app-settings-dialog .credential-card-head p,
 #app-settings-dialog .credential-card-grid-compact .credential-card-head p {
-  display: block; flex-basis: 100%; order: 3; margin: 0;
-  color: var(--muted); font-size: 12px; line-height: 1.5;
-}
-#app-settings-dialog .credential-api-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-#app-settings-dialog .credential-option-field,
-#app-settings-dialog .developer-label,
-#app-settings-dialog .credential-card label { color: var(--ink); font-size: 12px; font-weight: 550; }
-#app-settings-dialog .credential-card input:not([type="checkbox"]):not([type="radio"]),
-#app-settings-dialog .credential-card select {
-  min-width: 0; max-width: 100%; height: 36px; min-height: 36px;
-  padding: 0 10px; border-radius: 9px; font-size: 12.5px;
-}
-#app-settings-dialog .credential-dialog-note,
-#app-settings-dialog .credential-option-hint { color: var(--muted); font-size: 12px; line-height: 1.5; }
-#app-settings-dialog .setting-section-badge,
-#app-settings-dialog .setting-disclosure-badge,
-#app-settings-dialog .runtime-asset-state,
-#app-settings-dialog .credential-card-link,
-#app-settings-dialog .credential-top-up-link {
-  min-height: 22px; padding: 2px 8px; font-size: 11px; font-weight: 600; border-radius: 999px;
-}
-#app-settings-dialog .capability-actions-bar button,
-#app-settings-dialog .credential-dialog-actions button,
-#app-settings-dialog .app-settings-action {
-  min-height: 34px; padding: 0 14px; font-size: 13px; font-weight: 600; border-radius: 10px;
-}
-#app-settings-dialog .credential-card-actions button.secondary,
-#app-settings-dialog .runtime-refresh,
-#app-settings-dialog [data-ai-ask-options] button {
-  min-height: 30px; padding: 0 11px; font-size: 12px; font-weight: 600; border-radius: 8px;
-}
-#app-settings-dialog .setting-disclosure input:not([type="checkbox"]):not([type="radio"]),
-#app-settings-dialog .setting-disclosure select,
-#app-settings-dialog .setting-disclosure textarea {
-  background: var(--paper);
-  border: 1px solid var(--line);
-}
-#app-settings-dialog input[type="number"] {
-  appearance: textfield;
-  -moz-appearance: textfield;
-}
-#app-settings-dialog input[type="number"]::-webkit-outer-spin-button,
-#app-settings-dialog input[type="number"]::-webkit-inner-spin-button {
-  -webkit-appearance: none;
+  display: block;
+  flex-basis: 100%;
+  order: 3;
   margin: 0;
 }
+#app-settings-dialog .credential-panel.is-active { overflow: visible; }
+#app-settings-dialog .credential-api-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 14px;
+}
+#app-settings-dialog .credential-tabs {
+  width: fit-content;
+  display: inline-flex;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg) 72%, var(--paper));
+}
+#app-settings-dialog .credential-tabs .developer-tab {
+  height: 30px;
+  min-height: 30px;
+  padding: 0 12px;
+  border-radius: 7px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: none;
+}
+#app-settings-dialog .credential-tabs .developer-tab.is-active {
+  background: var(--paper);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--line), 0 1px 2px color-mix(in srgb, var(--shadow-color) 6%, transparent);
+}
+#app-settings-dialog .app-settings-nav button { font-weight: 400; }
+#app-settings-dialog .app-settings-nav button.is-active { font-weight: 600; }
+#app-settings-dialog input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
+#app-settings-dialog input[type="number"]::-webkit-outer-spin-button,
+#app-settings-dialog input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
 @media (max-width: 620px) {
   #app-settings-dialog .credential-api-grid { grid-template-columns: minmax(0, 1fr); }
 }

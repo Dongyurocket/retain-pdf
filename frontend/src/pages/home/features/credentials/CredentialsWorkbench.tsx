@@ -88,7 +88,8 @@ export function CredentialsWorkbench({ onOpenTranslationTab }: { onOpenTranslati
             <div className="credential-card-grid credential-card-grid-compact credential-api-grid">
               <section className="credential-card">
                 <div className="credential-card-head">
-                  <h3>OCR</h3>
+                  <h3>文档识别（OCR）</h3>
+                  <p className="credential-dialog-note">识别 PDF 中的文字、公式与表格，默认使用 PaddleOCR。</p>
                 </div>
                 <OcrProviderPanels />
               </section>

@@ -155,9 +155,9 @@ test("optional rpr_fit asset installs from its card when core downloads are disa
   try {
     await until(() => document.body.textContent.includes("可选引擎"));
     assert.equal(document.body.textContent.includes("当前服务未启用在线下载"), false);
-    await click(button("安装 rpr_fit"));
-    await until(() => posts === 1 && document.querySelector('progress[aria-label="rpr_fit下载进度"]'));
-    assert.equal(document.querySelector('progress[aria-label="rpr_fit下载进度"]').value, 45);
+    await click(button("安装"));
+    await until(() => posts === 1 && document.querySelector('progress[aria-label="精准排版引擎下载进度"]'));
+    assert.equal(document.querySelector('progress[aria-label="精准排版引擎下载进度"]').value, 45);
   } finally { await panel.stop(); globalThis.fetch = before; }
 });
 
@@ -170,12 +170,12 @@ test("independent AI form saves all fields and notifies both question runtimes w
   try {
     const disclosure = document.querySelector("[data-ai-ask-options]");
     assert.match(disclosure.querySelector("summary").textContent, /复用翻译模型/);
-    assert.equal(document.querySelector('input[aria-label="AI 模型名称"]'), null, "关闭时不渲染独立凭据");
+    assert.equal(document.querySelector('input[aria-label="模型名称"]'), null, "关闭时不渲染独立凭据");
     await click(document.querySelector('[data-ai-ask-options] input[type="checkbox"]'));
     assert.match(disclosure.querySelector("summary").textContent, /已启用独立模型/);
     assert.ok(disclosure.querySelector(".setting-disclosure-badge.is-enabled"));
-    for (const [label, value] of [["AI 模型名称", "independent"], ["AI Base URL", "https://ai.example/v1"],
-      ["AI Full URL", "https://ai.example/full"], ["AI API Key", "independent-key"]]) {
+    for (const [label, value] of [["模型名称", "independent"], ["API 密钥", "independent-key"],
+      ["基础 API 地址", "https://ai.example/v1"], ["完整请求地址（可选）", "https://ai.example/full"]]) {
       await input(document.querySelector(`input[aria-label="${label}"]`), value);
     }
     await click(button("保存 AI 问答设置"));
@@ -203,8 +203,8 @@ test("main credential save flushes the AI ask draft and keeps both configuration
     await input(document.getElementById("browser-paddle-token"), "paddle-key");
     await input(document.getElementById("browser-api-key"), "translation-key");
     await click(document.querySelector('[data-ai-ask-options] input[type="checkbox"]'));
-    for (const [label, value] of [["AI 模型名称", "ask-main-save"], ["AI Base URL", "https://ask.example/v1"],
-      ["AI Full URL", "https://ask.example/full"], ["AI API Key", "ask-main-key"]]) {
+    for (const [label, value] of [["模型名称", "ask-main-save"], ["API 密钥", "ask-main-key"],
+      ["基础 API 地址", "https://ask.example/v1"], ["完整请求地址（可选）", "https://ask.example/full"]]) {
       await input(document.querySelector(`input[aria-label="${label}"]`), value);
     }
     await click(document.getElementById("browser-credentials-save-btn"));
@@ -237,7 +237,7 @@ test("main credential save validation does not flush the AI ask draft", async ()
       ocrProvider: "paddle", paddleToken: "", mineruToken: "", modelApiKey: "", ocrOptions: {},
     });
     await click(document.querySelector('[data-ai-ask-options] input[type="checkbox"]'));
-    await input(document.querySelector('input[aria-label="AI 模型名称"]'), "must-not-save");
+    await input(document.querySelector('input[aria-label="模型名称"]'), "must-not-save");
     await click(document.getElementById("browser-credentials-save-btn"));
     await until(() => document.getElementById("browser-credentials-status").textContent.includes("请填写"));
     const saved = loadBrowserStoredConfig().aiAskConfig;

@@ -26,8 +26,8 @@ export const OCR_PROVIDER_DEFINITIONS = [
     description: "在线 OCR（默认）。",
     tokenField: "paddle_token",
     runtimeConfigKey: "paddleToken",
-    tokenLabel: "Paddle Access Token",
-    tokenPlaceholder: "Paddle Access Token",
+    tokenLabel: "API 令牌",
+    tokenPlaceholder: "API 令牌",
     validationButtonLabel: "检测 Paddle",
     validationIdleMessage: "未检测",
     validationMissingMessage: "请先填写 Paddle Access Token。",
@@ -62,8 +62,8 @@ export const OCR_PROVIDER_DEFINITIONS = [
     description: "在线 OCR。",
     tokenField: "mineru_token",
     runtimeConfigKey: "mineruToken",
-    tokenLabel: "MinerU API Token",
-    tokenPlaceholder: "MinerU API Token",
+    tokenLabel: "API 令牌",
+    tokenPlaceholder: "API 令牌",
     validationButtonLabel: "检测 MinerU",
     validationIdleMessage: "未检测",
     validationMissingMessage: "请先填写 MinerU API Token。",
@@ -77,8 +77,8 @@ export const OCR_PROVIDER_DEFINITIONS = [
         label: "模型版本",
         type: "select",
         choices: [
-          { value: "vlm", label: "vlm（默认，推荐）" },
-          { value: "pipeline", label: "pipeline" },
+          { value: "vlm", label: "视觉大模型（VLM，默认）" },
+          { value: "pipeline", label: "传统流水线（Pipeline）" },
         ],
       },
       {
@@ -181,7 +181,7 @@ export const MINERU_ADVANCED_OPTIONS = [
   { key: "is_ocr", label: "强制 OCR", type: "checkbox", hint: "扫描件可开启；原生文本 PDF 通常无需强制。" },
   { key: "poll_interval", label: "轮询间隔（秒）", type: "number", min: 1, integer: true },
   { key: "poll_timeout", label: "轮询超时（秒）", type: "number", min: 1, integer: true },
-  { key: "extra_formats", label: "附加格式（逗号分隔，如 docx,html）", type: "text" },
+  { key: "extra_formats", label: "附加导出格式", type: "text", placeholder: "例如 docx, html" },
 ];
 
 export function defaultOcrOptions(provider): Record<string, OcrOptionValue> {

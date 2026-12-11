@@ -96,7 +96,7 @@ test("scan_ocr missing and downloadable shows install button and requests only s
   });
   try {
     await until(() => button("快速安装"));
-    assert.match(document.body.textContent, /扫描件公式编号增强.*未启用（可选，不影响常规翻译）/);
+    assert.match(document.body.textContent, /扫描件公式编号增强.*未启用（可选）/);
     assert.ok(runtimeReads >= 1, "未就绪时读取运行时资产状态");
     await click(button("快速安装"));
     await until(() => posts.length === 1 && document.querySelector('progress[aria-label="扫描件公式编号识别安装进度"]'));
@@ -178,7 +178,7 @@ test("scan_ocr without a downloadable source never offers install", async () => 
     await until(() => document.body.textContent.includes("当前服务未启用该可选资产的在线下载"));
     assert.equal(button("快速安装"), undefined);
     assert.equal(button("重试安装"), undefined);
-    assert.match(document.body.textContent, /未启用（可选，不影响常规翻译）/);
+    assert.match(document.body.textContent, /未启用（可选）/);
   } finally { await panel.stop(); }
 });
 
@@ -224,7 +224,7 @@ test("RuntimeOptionsPanel renders all four runtime asset cards with status, prog
     await until(() => document.querySelectorAll(".runtime-asset-item").length === 4);
     const cards = [...document.querySelectorAll(".runtime-asset-item")];
     assert.equal(cards.length, 4);
-    for (const title of ["思源宋体", "Typst", "rpr_fit 排版引擎", "扫描件公式编号识别（RapidOCR）"]) {
+    for (const title of ["思源宋体", "Typst", "精准排版引擎", "扫描件公式编号识别（RapidOCR）"]) {
       assert.match(document.body.textContent, new RegExp(title.replace(/[()（）]/g, "\\$&")));
     }
     assert.equal(document.querySelectorAll(".runtime-asset-optional").length, 2, "只给 rpr_fit 与 scan_ocr 标可选");
@@ -235,7 +235,8 @@ test("RuntimeOptionsPanel renders all four runtime asset cards with status, prog
     assert.ok(progress);
     assert.equal(progress.value, 40);
     assert.equal(progress.max, 100);
-    assert.ok(button("安装 rpr_fit"));
-    assert.ok(button("重试安装 scan_ocr"));
+    assert.ok(document.querySelector('button[aria-label="安装 精准排版引擎"]'));
+    assert.ok(document.querySelector('button[aria-label="重试安装 扫描件公式编号识别（RapidOCR）"]'));
+    assert.doesNotMatch(document.body.textContent, /rpr_fit|scan_ocr/);
   } finally { await stop(); globalThis.fetch = before; }
 });

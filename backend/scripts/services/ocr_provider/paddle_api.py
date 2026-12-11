@@ -176,8 +176,6 @@ def build_optional_payload(model: str, options: dict[str, Any] | None = None) ->
     payload["max_num_input_imgs"] = PADDLE_MAX_INPUT_IMAGES
     model_options = dict(options or {})
     is_vl18 = is_paddle_vl_18_model(normalized)
-    if is_vl18:
-        payload.update({"restructurePages": False, "mergeTables": False, "relevelTitles": False})
     for key, option in (("restructurePages", "restructure_pages"), ("mergeTables", "merge_tables"), ("relevelTitles", "relevel_titles"), ("useSealRecognition", "use_seal_recognition")):
         if option in model_options:
             payload[key] = model_options[option]

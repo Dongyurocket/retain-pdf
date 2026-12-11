@@ -82,7 +82,9 @@ def test_paddle_optional_payload_vl18_gates_and_overrides_v4_options() -> None:
     assert not any(key.startswith("layoutDeform") or key in {"useLayoutDeform", "layoutSplitFormula"} for key in legacy)
     assert legacy["useSealRecognition"] is False
     vl18 = paddle_api.build_optional_payload("paddleocr-vl-1.8")
-    assert vl18["restructurePages"] is False and vl18["mergeTables"] is False
+    assert all(vl18[key] is True for key in ("restructurePages", "mergeTables", "relevelTitles"))
+    disabled = paddle_api.build_optional_payload("PaddleOCR-VL-1.8", {key: False for key in ("restructure_pages", "merge_tables", "relevel_titles")})
+    assert all(disabled[key] is False for key in ("restructurePages", "mergeTables", "relevelTitles"))
     assert vl18["useLayoutDeform"] is False and "layoutSplitFormula" not in vl18
     overridden = paddle_api.build_optional_payload("PaddleOCR-VL-1.8", {"use_layout_deform": True, "layout_deform_min_roll": 2.5, "layout_split_formula": True})
     assert overridden["useLayoutDeform"] is True

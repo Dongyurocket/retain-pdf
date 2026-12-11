@@ -172,8 +172,8 @@ test("desktop runtime UI saves all six settings and invokes the real restart bri
     await React.act(async () => reactRoot.render(React.createElement(DesktopRuntimeOptions)));
     assert.match(host.textContent, /翻译与 Agent 缓存保留/);
     assert.match(host.textContent, /跟随系统代理访问外部服务/);
-    assert.match(host.textContent, /长段落翻译更稳定/);
-    assert.match(host.textContent, /仅用于本机 \/ 局域网 Ollama/);
+    assert.match(host.textContent, /翻译流式传输边生成边返回，长段落翻译更稳定，推荐开启/);
+    assert.match(host.textContent, /允许连接本地或局域网服务仅连接本机或局域网 Ollama、自建 OCR 服务时开启/);
     assert.doesNotMatch(host.textContent, /缓存 TTL|私网连接仅用于桌面单机/);
     assert.ok(host.querySelector(".runtime-actions"));
     const checks = host.querySelectorAll('input[type="checkbox"]');

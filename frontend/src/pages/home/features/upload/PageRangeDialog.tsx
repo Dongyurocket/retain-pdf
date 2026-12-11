@@ -35,7 +35,7 @@ import { useEffect, useState } from "react";
 import { useStoreSnapshot } from "../../../../shared/react/use-store.js";
 import { useHomeServices } from "../../home-services-context.js";
 import { useDialogReturnFocus } from "../../../../shared/react/use-dialog-return-focus.js";
-import { SelectField, ToggleField } from "../settings/OptionFields.jsx";
+import { SelectField, SettingDisclosure, ToggleField } from "../settings/OptionFields.jsx";
 import { useCapabilities } from "../settings/use-capabilities.js";
 
 export function PageRangeDialog() {
@@ -111,12 +111,12 @@ export function PageRangeDialog() {
                   onChange={(translationMode) => update({ translationMode: translationMode || undefined })} />
                 <SelectField label="本次排版引擎" value={overrides.renderConfig?.engine || ""} onChange={(engine) => update({ renderConfig: engine ? { engine } : {} })}>
                   <option value="">沿用全局设置</option><option value="typst">Typst</option>
-                  <option value="rpr_fit" disabled={!rprAvailable}>rpr_fit{rprAvailable ? "" : "（不可用）"}</option>
+                  <option value="rpr_fit" disabled={!rprAvailable}>精准排版引擎{rprAvailable ? "" : "（不可用）"}</option>
                 </SelectField>
-                <p className="credential-dialog-note">{rprReason}</p>
-                <details><summary>高级任务选项</summary>
+                {!rprAvailable || overrides.renderConfig?.engine === "rpr_fit" ? <p className="credential-dialog-note">{rprReason}</p> : null}
+                <SettingDisclosure title="高级任务选项">
                   <ToggleField label="仅翻译暂不渲染" value={overrides.workflow === "translate"} onChange={(translateOnly) => update({ workflow: translateOnly ? "translate" : undefined })} />
-                </details>
+                </SettingDisclosure>
                 <div className="actions">
                   <button
                     id="page-range-clear-btn"

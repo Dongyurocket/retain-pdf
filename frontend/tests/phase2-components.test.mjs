@@ -47,7 +47,7 @@ async function click(element) {
 }
 const byId = (id) => document.getElementById(id);
 
-test("OCR panel discovers local safely, links VL1.8 defaults/warning and persists numeric drafts", async () => {
+test("OCR panel discovers local safely, enables cloud cross-page defaults for VL1.8 and persists explicit overrides", async () => {
   const before = globalThis.fetch;
   globalThis.fetch = async (url) => Response.json({ code: 0, data: String(url).endsWith("/providers/ocr")
     ? [{ key: "local", display_name: "服务器 OCR", provider_kind: "local_command",
@@ -65,15 +65,20 @@ test("OCR panel discovers local safely, links VL1.8 defaults/warning and persist
     let values = readCredentialDialogValues({ elementsPort: services.credentials.view.elementsPort });
     assert.equal(values.ocrOptions.paddle.merge_tables, undefined, "未改的缺省不落盘");
     await select(byId("browser-paddle-option-paddleModel"), "PaddleOCR-VL-1.8");
-    assert.equal(byId("browser-paddle-option-merge_tables").checked, false);
+    assert.equal(byId("browser-paddle-option-merge_tables").checked, true, "VL-1.8 cloud API defaults to cross-page post-processing");
+    for (const key of ["restructure_pages", "merge_tables", "relevel_titles"]) {
+      assert.equal(byId(`browser-paddle-option-${key}`).checked, true, key);
+      assert.equal(byId(`browser-paddle-option-${key}`).dataset.optionPresent, "false", key);
+    }
+    assert.match(document.querySelector(".setting-option-group-divided .credential-dialog-note").textContent, /云端 API 开启后对速度影响很小/);
     assert.ok(byId("browser-paddle-option-layout_split_formula"));
     assert.equal(byId("browser-paddle-option-layout_deform_conf_thresh"), null, "关闭变形检测时不展示阈值");
     await click(byId("browser-paddle-option-use_layout_deform"));
     assert.ok(byId("browser-paddle-option-layout_deform_conf_thresh"));
-    await click(byId("browser-paddle-option-merge_tables"));
-    assert.match(document.querySelector('[role="alert"]').textContent, /≥2 页.*100×.*CPU.*跨页合表/);
-    await click([...document.querySelectorAll("button")].find((item) => item.textContent === "一键关闭跨页项"));
-    assert.equal(document.querySelector('[role="alert"]'), null, "一键关闭后警告消失");
+    for (const key of ["restructure_pages", "merge_tables", "relevel_titles"]) {
+      await click(byId(`browser-paddle-option-${key}`));
+    }
+    assert.equal(document.querySelector('[role="alert"]'), null, "云端 API 跨页处理不显示 CPU 耗时警告");
     for (const key of ["restructure_pages", "merge_tables", "relevel_titles"]) {
       assert.equal(byId(`browser-paddle-option-${key}`).checked, false, key);
       assert.equal(byId(`browser-paddle-option-${key}`).dataset.optionPresent, "true", key);
@@ -88,6 +93,7 @@ test("OCR panel discovers local safely, links VL1.8 defaults/warning and persist
     assert.equal(values.ocrOptions.paddle.merge_tables, false);
     assert.equal(values.ocrOptions.paddle.restructure_pages, false);
     assert.match(document.body.textContent, /扫描件公式编号增强.*已就绪/);
+    assert.doesNotMatch(document.querySelector('[data-ocr-provider-panel="paddle"]').textContent, /use_layout_deform|layout_split_formula|ocr_crop|rpr_fit|scan_ocr/);
     await select(byId("browser-paddle-option-paddleModel"), "PP-StructureV3");
     assert.equal(byId("browser-paddle-option-use_seal_recognition"), null, "固定参数模型不展示无效的 V4 控件");
     assert.match(document.body.textContent, /PP-StructureV3 使用固定识别参数/);

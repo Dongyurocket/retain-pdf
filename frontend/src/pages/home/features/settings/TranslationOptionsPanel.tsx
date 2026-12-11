@@ -70,12 +70,12 @@ export function TranslationOptionsPanel({ active = true, onOpenApiTab }: {
       </button> : null}
     </p>
     <SettingSection title="翻译策略与规则">
-      <div className="translation-policy-grid">
+      <div className="translation-policy-grid translation-policy-grid-three">
         <SelectField label="翻译记忆" value={value.memoryMode || "matched"} choices={[["matched", "仅匹配内容"], ["broad", "广泛参考"], ["off", "关闭"]]} onChange={(memoryMode) => update({ memoryMode })} />
         <SelectField label="专业规则模板" value={value.ruleProfileName || DEFAULT_RULE_PROFILE} choices={[["general_sci", "通用科技"], ["computational_chemistry", "计算化学"], ["software_manual", "软件手册"]]} onChange={(ruleProfileName) => update({ ruleProfileName })} />
         <SelectField label="译后修复" value={options.repair_profile} choices={[["fast", "标准快速"], ["quality", "深度修复"]]} onChange={(repair_profile) => option({ repair_profile })} />
-        <ToggleField label="保留原文章节/文档标题不译" value={value.translateTitles === false} onChange={(skip) => update({ translateTitles: !skip })} />
       </div>
+      <ToggleField label="保留原文章节/文档标题不译" description="开启后章节与文档标题保持原文，不进行翻译。" value={value.translateTitles === false} onChange={(skip) => update({ translateTitles: !skip })} />
       <label className="credential-option-field">
         <span>自定义翻译规则</span>
         <textarea aria-label="自定义翻译规则" placeholder="例如：专有名词保留英文；公式变量与单位按原文输出。" value={value.customRulesText || ""} onChange={(event) => update({ customRulesText: event.target.value })} />
@@ -83,9 +83,11 @@ export function TranslationOptionsPanel({ active = true, onOpenApiTab }: {
     </SettingSection>
     <SettingSection title="多轮 Agent 精翻" badge="实验性">
       <p className="credential-dialog-note">编辑、审校按章节/页串行执行，Token 与耗时约为普通翻译的 2–4 倍，适合长书精译，支持断点续跑。</p>
+      <div className={options.engine === "agent" ? "translation-policy-grid" : undefined}>
       <SelectField label="翻译引擎" value={options.engine} choices={[["classic", "经典翻译"], ["agent", "多轮 Agent"]]} onChange={(engine) => option({ engine })} />
+      {options.engine === "agent" ? <SelectField label="Agent 组织方式" value={options.agent_structure} choices={[["section", "按章节"], ["page", "按页面"]]} onChange={(agent_structure) => option({ agent_structure })} /> : null}
+      </div>
       {options.engine === "agent" ? <>
-        <SelectField label="Agent 组织方式" value={options.agent_structure} choices={[["section", "按章节"], ["page", "按页面"]]} onChange={(agent_structure) => option({ agent_structure })} />
         <ToggleField
           label="先通读后翻译"
           description="先通读整章再逐段翻译，理解更完整，耗时略增。"

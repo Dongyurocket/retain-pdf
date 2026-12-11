@@ -3,6 +3,7 @@ import { Dialog as DialogPrimitive } from "radix-ui";
 import { APP_EVENTS, API_PREFIX, buildRenderPayload, fetchJobPayload, normalizeRenderConfig } from "../../composition/external.js";
 import { useHomeServices } from "../../home-services-context.js";
 import { RenderOptionFields } from "../settings/RenderOptionsPanel.jsx";
+import { SettingAlert } from "../settings/OptionFields.jsx";
 import { useCapabilities } from "../settings/use-capabilities.js";
 
 export function dispatchStageRetry(stage: string, options: Record<string, unknown> = {}) {
@@ -75,14 +76,14 @@ export function StageRetryTools({ stage, jobId = "", enabled = true }: {
     }}>
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="desktop-dialog-overlay" />
-        <DialogPrimitive.Content className="desktop-dialog" aria-describedby="render-retry-description">
+        <DialogPrimitive.Content className="desktop-dialog render-retry-dialog" aria-describedby="render-retry-description">
           <div className="desktop-shell">
             <div className="desktop-head">
-              <DialogPrimitive.Title>调整排版参数并原地重渲染</DialogPrimitive.Title>
+              <DialogPrimitive.Title asChild><h2>调整排版参数并原地重渲染</h2></DialogPrimitive.Title>
               <DialogPrimitive.Close className="dialog-close-btn" aria-label="关闭">×</DialogPrimitive.Close>
             </div>
             <div className="desktop-body">
-              <p id="render-retry-description">复用已有译文，保留上一版 PDF 备份。只覆盖本次修改的排版参数。</p>
+              <p id="render-retry-description" className="credential-dialog-note">复用已有译文，保留上一版 PDF 备份。只覆盖本次修改的排版参数。</p>
               {loading ? <p role="status">正在读取原任务参数…</p> : null}
               <form onSubmit={submit} className="capability-options-form">
                 {!loading && loaded ? <RenderOptionFields value={value} compact active={open} onChange={(next) => {
@@ -90,7 +91,7 @@ export function StageRetryTools({ stage, jobId = "", enabled = true }: {
                   setValue((previous) => ({ ...previous, ...next }));
                   setPatch((previous) => ({ ...previous, ...next }));
                 }} /> : null}
-                <p role="alert">{error}</p>
+                {error ? <SettingAlert tone="error">{error}</SettingAlert> : null}
                 <button type="submit" className="app-button render-retry-submit" disabled={loading || !loaded}>原地重渲染</button>
               </form>
             </div>
