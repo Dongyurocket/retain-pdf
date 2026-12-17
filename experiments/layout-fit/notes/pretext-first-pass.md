@@ -1,3 +1,5 @@
+> Status: Archived (历史实验与基准记录) | Canonical: `backend/scripts/services/rendering/README.md`
+
 # pretext 第一层评估
 
 评估对象：

@@ -1,3 +1,5 @@
+> Status: Archived (早期 Paddle JSON 映射笔记) | Canonical: `doc/core/paddle_ocr_api/README.md`
+
 # inputImage 说明
 
 ## 结构与对齐关系

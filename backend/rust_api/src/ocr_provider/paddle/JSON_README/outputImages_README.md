@@ -1,3 +1,5 @@
+> Status: Archived (早期 Paddle JSON 映射笔记) | Canonical: `doc/core/paddle_ocr_api/README.md`
+
 # layoutParsingResults[*].outputImages 使用说明
 
 `json_full.json` 中的 `layoutParsingResults` 是每页 OCR 输出的最外层结构。拿到这个数组之后，adapter/调试脚本会依次对每一页的 `prunedResult` 做结构化、`markdown` 做策略判断，最终还会把一些视觉辅助图像挂在 `outputImages` 上。当前 paddle provider 的样例里，每个页面的 `outputImages` 只有一项：

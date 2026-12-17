@@ -1,3 +1,5 @@
+> Status: Canonical | Scope: PaddleOCR 原始结果到 document.v1 的归一化映射契约 | Code Truth: `backend/scripts/services/document_schema/provider_adapters/paddle/`
+
 # Paddle OCR 对接文档
 
 这里是 RetainPDF 自己的 OCR adapter 说明，不是 Paddle 官方文档本体。

@@ -1,3 +1,5 @@
+> Status: Archived (旧目录兼容跳转页) | Canonical: `backend/rust_api/README.md`
+
 # Rust API Docs
 
 这里保留 `backend/rust_api` 目录内的文档兼容入口。

@@ -1,3 +1,5 @@
+> Status: Archived (后端历史工程备忘，不再作前端首读) | Canonical: `doc/core/api/index.md`
+
 # Rust API Spec
 
 `rust_api` is the new external service layer for the PDF translation pipeline.

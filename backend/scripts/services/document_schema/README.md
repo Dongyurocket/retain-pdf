@@ -1,3 +1,5 @@
+> Status: Canonical | Scope: normalized document.v1.json 块级契约与校验规范 | Code Truth: `backend/scripts/services/document_schema/`
+
 # Document Schema 说明
 
 `scripts/services/document_schema/` 定义统一中间文档结构。

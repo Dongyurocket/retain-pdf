@@ -1,3 +1,5 @@
+> Status: Canonical | Scope: 前端按页拆分 CSS 架构与耦合规则 | Code Truth: `frontend/scripts/build-css.mjs`
+
 # 前端 CSS 架构（按页拆分）
 
 三页**不再共用一份**全站 `styles.css`。构建产出三份独立包：
@@ -37,7 +39,7 @@ src/styles/
    - 详情：`pages.css` + `pages/detail/*`  
    - 阅读默认：`reader/layout|chrome|content|react-pdf|fab*|float-ai*|hud…`  
    - 阅读 legacy：`layout-legacy|chrome-legacy|side-drawer|favorites|selection|ai|annotations…`  
-2. **跨页只放 `core/` + tokens/base/dialog-shell**（以及确有必要时的 components）  
+2. **跨页只放 `core/` + tokens/base/dialog-shell**（以及确有必要时的 components；`reader/markdown.css` 允许在默认阅读浮层与 legacy 抽屉之间共享）
 3. **禁止**再把全站 import 塞回 `src/input.css`  
 4. 新增样式：先判断属于哪一页 → 写进该域文件 → 确认已由对应 `entries/*.css` import  
 5. 门禁：`tests/css-page-namespace.test.mjs`（reader/detail 选择器前缀）

@@ -1,3 +1,5 @@
+> Status: Archived (历史实验与基准记录) | Canonical: `backend/scripts/services/translation/README.md`
+
 
 
 # 1. 推荐总体架构

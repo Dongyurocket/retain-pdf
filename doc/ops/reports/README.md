@@ -1,3 +1,5 @@
+> Status: Archived (运维台账与历史过程记录) | Canonical: `doc/README.md`
+
 # 生成报告
 
 这里放自动生成的检查结果、smoke 报告和临时导出的结果，不放手写说明文档。

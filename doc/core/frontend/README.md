@@ -1,3 +1,5 @@
+> Status: Canonical | Scope: 前端 v5 设置中心、能力探针、原地重渲染、收藏与桌面配置契约 | Code Truth: `frontend/src/`
+
 # 前端文档
 
 这里存放前端联调、主题与图标设计、迁移方案、状态检查和优化记录。
@@ -46,33 +48,23 @@
 
 详细字段见 [API 总入口](../api/index.md)、[翻译参数](../../api/04-翻译/01-翻译参数.md)、[渲染参数](../../api/05-渲染/01-渲染参数.md) 和 [Reader AI API](../api/reader-ai-chat.md)。实施证据见 [完成归档与四阶段验收](../../plans/2026-12-09-frontend-capability-completion-plan.md)。
 
-## 联调与检查
+## 联调、主题与代码入口
 
-- [前端状态 Smoke](./status_smoke.md)
-- [前端优化记录](./optimization_notes.md)
-- [前端状态 Smoke 最新报告](../../ops/reports/frontend-status-smoke-latest.json)
-- [图书馆 API 联调清单](./frontend-library-api.md)
+- **图书馆数据层 API 联调** → [frontend-library-api.md](./frontend-library-api.md)（Reference · Canonical）
+- **阅读器与首页无刷新导航（Soft Reader）** → [soft-reader-no-refresh.md](./reader-home-navigation/soft-reader-no-refresh.md)（Explanation / Reference）
+- **主题皮肤与装饰包** → [THEME_SYSTEM.md](./theme-system/THEME_SYSTEM.md)、[ADDING_A_THEME.md](./theme-system/ADDING_A_THEME.md)、[DECOR_PACKS.md](./theme-system/DECOR_PACKS.md)、皮肤规格（[江南](./theme-system/skins/jiangnan.md) / [墨家](./theme-system/skins/mojia.md)）、[实验装饰资产](./theme-system/experimental-ornaments/README.md)
+- **图标设计与交付** → [ICON_BRIEF.md](./icon-design/ICON_BRIEF.md)、[notes.md](./icon-design/notes.md)、[deliverables/README.md](./icon-design/deliverables/README.md)、[预览页](./icon-design/deliverables/preview/index.html)、[build_preview.py](./icon-design/build_preview.py)
+- **相关后端与桌面端文档** → [AI Runtime 文档](../ai-runtime/README.md)、[desktop/README.md](../../../desktop/README.md)、[frontend/README.md](../../../frontend/README.md)
 
-## 主题与图标
+## 历史迁移与过程归档（均已标 `Status: Archived`）
 
-- [主题系统设计](./theme-system/THEME_SYSTEM.md)
-- [新增主题指南](./theme-system/ADDING_A_THEME.md)
-- [装饰包契约](./theme-system/DECOR_PACKS.md)
-- 皮肤设计：[江南](./theme-system/skins/jiangnan.md)、[墨家](./theme-system/skins/mojia.md)
-- [实验装饰资产](./theme-system/experimental-ornaments/README.md)
-- [图标设计说明](./icon-design/ICON_BRIEF.md)
-- [图标设计记录](./icon-design/notes.md)
-- [图标交付目录](./icon-design/deliverables/README.md)与[预览](./icon-design/deliverables/preview/index.html)
-- [图标预览生成脚本](./icon-design/build_preview.py)
-
-## 迁移与阅读器导航
+以下文档仅保留作历史迁移与早期优化参考，不作现行规范：
 
 - [React 最近任务迁移蓝图](./react-migration-recent-jobs-blueprint.md)
 - [React 对话框迁移蓝图](./react-migration-dialogs-blueprint.md)
 - [React 旧实现审计](./react-migration-legacy-audit.md)
-- [阅读器与首页无刷新导航](./reader-home-navigation/soft-reader-no-refresh.md)
-
-相关后端设计见 [AI Runtime 文档](../ai-runtime/README.md)。
+- [前端优化记录](./optimization_notes.md)
+- [前端状态 Smoke 笔记](./status_smoke.md)（最新报告见 [frontend-status-smoke-latest.json](../../ops/reports/frontend-status-smoke-latest.json)）
 
 主要代码入口：
 

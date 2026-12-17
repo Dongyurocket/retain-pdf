@@ -1,3 +1,5 @@
+> Status: Archived (历史迭代计划/验收记录) | Canonical: `doc/core/frontend/README.md`
+
 # RetainPDF PDF 预览打开后无法关闭（Bug 诊断与修复计划）
 
 > **文档性质**：Bug 根因分析与修复实施计划（仅生成计划文档，当前未修改任何业务源码与构建产物，待确认后实施）。  

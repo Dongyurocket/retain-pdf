@@ -1,3 +1,5 @@
+> Status: Canonical | Scope: 对外 HTTP API 总览、鉴权、错误码与最新路由入口 | Code Truth: `backend/rust_api/src/app/router.rs`
+
 # RetainPDF 后端 API 总入口
 
 这份文档是前端接入、第三方调用和后端联调的总览入口。完整参数与专题说明见 [API Wiki](../../api/README.md)，工程契约见 [Rust API Spec](../../../backend/rust_api/API_SPEC.md)。

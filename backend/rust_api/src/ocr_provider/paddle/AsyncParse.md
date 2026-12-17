@@ -1,3 +1,5 @@
+> Status: Archived (外部厂商服务化 API 原始摘录) | Canonical: `backend/rust_api/src/ocr_provider/paddle/API_SUMMARY.md`
+
 # PaddleOCR-VL-1.5 服务化部署调用示例及 API 介绍：
 
 > 

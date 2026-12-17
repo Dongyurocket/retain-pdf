@@ -1,3 +1,5 @@
+> Status: Archived (历史迭代计划/验收记录) | Canonical: `doc/core/frontend/README.md`
+
 # Phase 2 实现与验收记录
 
 验收日期：2026-12-10。范围对应能力补全计划第 4.2、4.4 节与第 6 节 Phase 2。

@@ -1,3 +1,5 @@
+> Status: Archived (历史迭代计划/验收记录) | Canonical: `doc/core/frontend/README.md`
+
 # RetainPDF 后端能力前端补全与配置链路治理计划方案
 
 > **实施状态归档（2026-12-10）**：Phase 0–3 已于 `v5.0.0` 全部实施并合入 `main`，完成基线为 `55afe210d`。本文以下保留 2026-12-09 的审计发现、原始基线和实施建议，属于历史计划，不表示当前仍缺少这些能力；当前契约见 [API 总入口](../core/api/index.md)，产品入口见 [前端文档](../core/frontend/README.md)。

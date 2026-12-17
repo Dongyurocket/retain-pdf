@@ -1,3 +1,5 @@
+> Status: Accepted
+
 # 0003 用架构检查守住 Python 模块边界
 
 ## 背景

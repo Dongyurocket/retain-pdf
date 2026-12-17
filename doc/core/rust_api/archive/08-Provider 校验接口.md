@@ -1,3 +1,5 @@
+> Status: Archived (已被 doc/core/rust_api 主线 4 篇与 doc/core/api/index.md 替代) | Canonical: `doc/core/rust_api/README.md`
+
 # Provider 校验接口
 
 ## 1. MinerU Token 校验

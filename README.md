@@ -142,9 +142,9 @@ RetainPDF 从设计之初就致力于解决各类 PDF 的保留排版翻译问�
 
 ### 桌面端下载（推荐日常使用）
 
-前往 [GitHub Releases](https://github.com/Dongyurocket/retain-pdf/releases/latest) 下载已发布的安装包；当前源码版本为 **v5.0.0**：
+前往 [GitHub Releases](https://github.com/Dongyurocket/retain-pdf/releases/latest) 下载最新安装包（当前源码版本以 [desktop/package.json](desktop/package.json) 与 [CHANGELOG.md](CHANGELOG.md) 为准，当前为 `5.0.9`）：
 
-- **Windows**：`RetainPDF-Windows-5.0.0-Setup.exe`（v5.0.0 产物命名，NSIS 安装包，Windows 10/11 x64；可下载版本以 Releases 为准）
+- **Windows**：`RetainPDF-Windows-<version>-Setup.exe`（NSIS 安装包，Windows 10/11 x64；具体文件名以 Releases 为准）
 
 本项目只发布 Windows 桌面端，不提供 macOS / Linux 安装包。
 
@@ -240,15 +240,14 @@ docker compose up -d --build
 
 ### 文档入口
 
-- [贡献指南](CONTRIBUTING.md)
-- [文档目录](doc/README.md)
-- [主线文档](doc/core/README.md)
-- [API 总入口](doc/core/api/index.md) 与 [API Wiki](doc/api/README.md)
-- [前端设置与能力](doc/core/frontend/README.md)
-- [v5.0.0 能力补全归档与验收](doc/plans/2026-12-09-frontend-capability-completion-plan.md)
-- [参考资料](doc/reference/README.md)
-- [运维与过程记录](doc/ops/README.md)
-- [Pipeline 阶段契约](backend/scripts/runtime/pipeline/README.md)
+- **查全仓文档总图与跨层术语表**：[doc/README.md](doc/README.md)、[GLOSSARY.md](GLOSSARY.md)
+- **参与开发、本地启动与桌面端打包**：[CONTRIBUTING.md](CONTRIBUTING.md)、[本地启动与配置](doc/core/api/local-dev.md)、[desktop/README.md](desktop/README.md)
+- **接入或调试对外 HTTP API**：[API 总入口](doc/core/api/index.md)（总览与最新路由）、[API Wiki](doc/api/README.md)（分场景参数详表）
+- **修改 Rust API 架构与模块边界**：[backend/rust_api/README.md](backend/rust_api/README.md)
+- **修改 Python OCR / 翻译 / 渲染流水线**：[backend/scripts/README.md](backend/scripts/README.md)、[Pipeline 阶段契约](backend/scripts/runtime/pipeline/README.md)
+- **修改前端设置中心与界面能力**：[前端专题索引](doc/core/frontend/README.md)、[frontend/README.md](frontend/README.md)
+- **查阅架构决策（ADR）与外部资料**：[doc/adr/README.md](doc/adr/README.md)、[doc/reference/README.md](doc/reference/README.md)
+- **查阅历史计划与过程归档**：[doc/ops/README.md](doc/ops/README.md)、`doc/plans/`（含历史验收记录，不作现行规范）
 
 ### 代码与模块说明
 

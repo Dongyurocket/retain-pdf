@@ -1,3 +1,5 @@
+> Status: Archived (历史迭代计划/验收记录) | Canonical: `doc/core/api/local-dev.md`
+
 # RetainPDF `scan_ocr` 下载解压误报 `unsafe tar path`（根因分析与修复计划）
 
 > **文档性质**：Bug 根因分析与可执行修复计划（当前未修改任何业务源码，可直接派发给 Codex 实施）。  

@@ -1,3 +1,5 @@
+> Status: Accepted
+
 # 0001 使用 document.v1 作为 OCR 到下游的中间表示
 
 ## 背景

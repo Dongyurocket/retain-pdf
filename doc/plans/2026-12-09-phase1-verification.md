@@ -1,3 +1,5 @@
+> Status: Archived (历史迭代计划/验收记录) | Canonical: `doc/core/frontend/README.md`
+
 # Phase 1 实现与验收记录
 
 Phase 1 已完成；下表列出的验收命令均退出成功。Python 全量测试另有 3 项因样本、可选依赖或 Windows 平台条件跳过。

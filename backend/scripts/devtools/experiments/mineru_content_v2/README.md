@@ -1,3 +1,5 @@
+> Status: Archived (历史适配实验记录) | Canonical: `backend/scripts/services/document_schema/README.md`
+
 # MinerU `content_list_v2` 适配实验
 
 这条实验路线把 MinerU 的 `content_list_v2.json` 转成一份更规整的中间 JSON，

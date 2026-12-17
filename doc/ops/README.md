@@ -1,3 +1,5 @@
+> Status: Archived (运维台账与历史过程记录) | Canonical: `doc/README.md`
+
 # 运维与过程记录
 
 这里放工程判断、执行计划、历史台账和自动生成报告。

@@ -1,3 +1,5 @@
+> Status: Canonical | Scope: Rust API 对外 render 参数默认值、校验与 Stage Spec 映射 | Code Truth: `backend/rust_api/src/models/`
+
 # Render Options Contract
 
 这份文档规定 Rust API 对外接收的 `render` 参数。原则是：

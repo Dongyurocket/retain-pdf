@@ -1,3 +1,5 @@
+> Status: Archived (已完成的历史迁移施工蓝图) | Canonical: `doc/core/frontend/README.md`
+
 # Phase 3 对话框群施工蓝图(StatusDetail / Credentials / Glossaries / ReaderDialog / AppUpdate / developer / artifact-downloads)
 
 > 配合总计划 ~/.claude/plans/wondrous-baking-donut.md、doc/core/frontend/react-migration-recent-jobs-blueprint.md、

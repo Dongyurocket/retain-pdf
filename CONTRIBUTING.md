@@ -12,26 +12,21 @@
 - AI 辅助开发：推荐使用 Codex 或 Claude Code，按项目边界拆任务、生成测试、做代码审查和文档更新。
 - Docker、CI、文档和维护者发布流程。
 
-## 子文档
+## 按任务选择指南
 
-- [前端与桌面端贡献指南](doc/core/contributing/frontend.md)
-- [Rust API 贡献指南](doc/core/contributing/backend.md)
-- [数据库与持久化贡献指南](doc/core/contributing/database.md)
-- [Python 流水线贡献指南](doc/core/contributing/python-pipeline.md)
-- [测试贡献指南](doc/core/contributing/testing.md)
-- [AI 辅助开发指南](doc/core/contributing/ai-development.md)
-- [Issue、PR、代码风格与发布说明](doc/core/contributing/process-and-style.md)
+| 任务场景 | 必读文档 |
+| :--- | :--- |
+| 改前端页面、设置中心或桌面端 bundle 同步 | [前端与桌面端贡献指南](doc/core/contributing/frontend.md)、[前端专题索引](doc/core/frontend/README.md) |
+| 改 Rust API 路由、任务状态、下载或权限边界 | [Rust API 贡献指南](doc/core/contributing/backend.md)、[backend/rust_api/README.md](backend/rust_api/README.md) |
+| 改 SQLite schema、持久化或旧数据恢复 | [数据库与持久化贡献指南](doc/core/contributing/database.md)、[存储结构](doc/core/api/storage.md) |
+| 改 Python OCR / 翻译 / 渲染流水线或依赖 | [Python 流水线贡献指南](doc/core/contributing/python-pipeline.md)、[backend/scripts/README.md](backend/scripts/README.md) |
+| 写回归测试、fixture 或跑全量验证 | [测试贡献指南](doc/core/contributing/testing.md)、[backend/python-tests/README.md](backend/python-tests/README.md) |
+| 用 AI 辅助拆分任务与代码审查 | [AI 辅助开发指南](doc/core/contributing/ai-development.md) |
+| 提 Issue / PR、代码风格与发布流程 | [Issue、PR、代码风格与发布说明](doc/core/contributing/process-and-style.md) |
+| 查对外 HTTP 接口、本地环境变量与动态端口 | [API 总入口](doc/core/api/index.md)、[API Wiki](doc/api/README.md)、[本地启动与配置](doc/core/api/local-dev.md) |
+| 查全仓文档分类与架构决策（ADR） | [文档目录](doc/README.md)、[主线文档](doc/core/README.md)、[ADR 说明](doc/adr/README.md) |
 
-建议同时阅读：
-
-- [README](README.md)
-- [本地启动与配置](doc/core/api/local-dev.md)
-- [运行时存储结构](doc/core/api/storage.md)
-- [主线文档](doc/core/README.md)
-- [API 总入口](doc/core/api/index.md) 与 [API Wiki](doc/api/README.md)
-- [前端能力与设置中心](doc/core/frontend/README.md)
-
-仓库文档统一放在 `doc/`；前端专题、主题、图标和 AI Runtime 文档已并入对应 `doc/core/` 子目录。新增链接使用仓库相对路径。
+所有文档统一放在 `doc/` 或对应子模块根目录下，新增内部链接一律使用仓库相对路径。
 
 ## 本地最小启动
 
@@ -69,6 +64,6 @@ Docker 交付也默认使用同一组端口。如果本机已经启动 Docker We
 - 不提交本地密钥、token、真实用户文件、`data/db/jobs.db`、`data/jobs/*`、`tmp/*` 或大体积实验输出。
 - 改动 API、事件、数据库 schema、产物结构、模块边界或部署方式时，同步更新文档。
 - 新增设置必须贯通 Web / Desktop 持久化和提交链路；能力探针、翻译 / 渲染参数、原地重试与服务端收藏的现行契约见上述专题入口。
-- 文档改动检查相对链接与 `git diff --check`；架构检查从仓库根运行 `python backend/rust_api/scripts/check_architecture.py` 和 `python backend/scripts/devtools/check_pipeline_architecture.py`。
+- 文档改动检查相对链接与 `git diff --check`，并从仓库根运行 `python backend/scripts/devtools/check_docs_health.py`；架构检查运行 `python backend/rust_api/scripts/check_architecture.py` 和 `python backend/scripts/devtools/check_pipeline_architecture.py`。
 
 维护者发布、Docker 交付和线上运维流程不放在普通贡献者主线里，相关记录见 [运维与过程记录](doc/ops/README.md) 和 Docker 文档。

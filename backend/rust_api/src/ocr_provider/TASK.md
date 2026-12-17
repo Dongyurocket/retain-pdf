@@ -1,3 +1,5 @@
+> Status: Archived (已完成的历史重构任务单) | Canonical: `backend/rust_api/OCR_PROVIDER_CONTRACT.md`
+
 # MinerU Provider Rust 重构任务
 
 目标：

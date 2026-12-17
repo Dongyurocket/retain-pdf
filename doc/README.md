@@ -1,22 +1,26 @@
-# RetainPDF 文档目录
+# RetainPDF 文档总导航
 
-用户安装、下载和 Docker 部署入口见仓库根目录 [README](../README.md)。  
-文档统一收录在本目录，按主线开发、参考资料和运维记录分类。原前端与 AI 专题已分别并入 `core/frontend/` 和 `core/ai-runtime/`。
+用户下载安装与 Docker 本地构建入口见仓库根目录 [README.md](../README.md)；日常开发与提交门禁见 [CONTRIBUTING.md](../CONTRIBUTING.md)。
 
-## 入口
+## 现行权威文档（按任务触发路由）
 
-- [API Wiki](./api/README.md)
-- [主线文档](./core/README.md)
-- [参考资料](./reference/README.md)
-- [运维与过程记录](./ops/README.md)
+| 触发场景 | 唯一权威入口 | 文体 (Diátaxis) | 状态 |
+| :--- | :--- | :--- | :--- |
+| 接入对外 HTTP API、查鉴权/错误码/最新路由 | [API 总入口](./core/api/index.md) | Reference | Canonical |
+| 查某类接口的详细请求字段、事件流与重试参数 | [API Wiki](./api/README.md) | Reference | Canonical |
+| 查主线开发专题（Rust/Python/OCR/前端/AI/贡献） | [主线文档索引](./core/README.md) | 导航索引 | Canonical |
+| 本地启动、动态端口、环境变量与排错 | [本地启动与配置](./core/api/local-dev.md) | How-to | Canonical |
+| 改前端设置中心、能力探针、原地重渲染与桌面配置 | [前端专题索引](./core/frontend/README.md) | Reference / 索引 | Canonical |
+| 改 AI 问答代理、会话压缩与 AI Runtime | [AI Runtime 设计索引](./core/ai-runtime/README.md) | Explanation / 索引 | Canonical |
+| 理解跨层统一领域概念（如 `stage` vs `display_stage`） | [领域词汇表](../GLOSSARY.md) | Reference (Glossary) | Canonical |
+| 桌面端同步、打包、动态端口与主进程测试 | [Windows 桌面端手册](../desktop/README.md) | How-to | Canonical |
+| 理解不可逆架构决策与权衡理由 | [架构决策记录（ADR）](./adr/README.md) | Explanation (ADR) | Canonical |
+| 查外部服务原始资料与专题算法参考 | [外部与专题参考资料](./reference/README.md) | Reference（外部） | 辅助参考 |
 
-## 开发专题
+## 历史归档与过程记录（不参与现行规范检索）
 
-- [前端专题索引](./core/frontend/README.md)：v5.0.0 七个设置面板、能力联动、原地重渲染、收藏、桌面运行设置，以及主题与图标资料。
-- [API 总入口](./core/api/index.md)：能力探针、运行资产、任务参数、阶段重试与 AI 问答。
-- [v5.0.0 能力补全归档](./plans/2026-12-09-frontend-capability-completion-plan.md)：历史计划与 Phase 0–3 验收报告。
-- [AI Runtime 设计索引](./core/ai-runtime/README.md)：运行时架构、会话与记忆、Skills。
+以下目录仅用于历史追溯、问题复盘与旧版本验收留档，所有历史文档首行标有 `Status: Archived`：
 
-## 读法
-
-先按目录找大类，再进具体文档。不要再从顶层直接暴露一长串平铺入口。
+- `doc/plans/`：历史迭代方案与 Phase 验收记录（如 v5.0.0 能力补全与故障修复计划）。
+- [运维与过程记录](./ops/README.md)：历史工程规划台账与自动生成的检查报告。
+- `doc/problem/`：历史专项性能/架构调研记录。

@@ -1,3 +1,5 @@
+> Status: Canonical | Scope: Rust API 模块分层与依赖边界速查 | Code Truth: `backend/rust_api/scripts/check_architecture.py`
+
 # Rust API Boundaries
 
 This backend keeps route wiring, job orchestration, query scope checks, and view

@@ -1,3 +1,5 @@
+> Status: Archived (旧链接兼容跳转页) | Canonical: `doc/core/api/index.md`
+
 # 后端 API 主文档
 
 本文档已收敛到统一入口：

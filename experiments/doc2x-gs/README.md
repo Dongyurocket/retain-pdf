@@ -1,3 +1,5 @@
+> Status: Archived (历史实验与基准记录) | Canonical: `backend/scripts/services/rendering/source_cleanup/README.md`
+
 # doc2x-gs PDF 内容流删正文实验
 
 这个目录用于复现“删除原文正文，但保留行间公式”的 PDF content stream 实验。

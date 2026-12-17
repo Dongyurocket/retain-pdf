@@ -1,3 +1,5 @@
+> Status: Canonical | Scope: MinerU 外部官方 API 参考资料（非本仓主流程协议） | Code Truth: `backend/scripts/services/mineru/`
+
 # MinerU API 资料
 
 这里放 MinerU 外部接口资料和项目内使用说明。

@@ -1,3 +1,5 @@
+> Status: Archived (历史前端状态 Smoke 检查笔记) | Canonical: `doc/core/contributing/testing.md`
+
 # 前端状态 Smoke 检查
 
 这套检查的目标不是“把前端页面截图出来”，而是自动验证：

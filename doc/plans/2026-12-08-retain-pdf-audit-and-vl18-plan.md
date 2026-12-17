@@ -1,3 +1,5 @@
+> Status: Archived (历史迭代计划/验收记录) | Canonical: `doc/core/paddle_ocr_api/README.md`
+
 # RetainPDF 上游借鉴、规则清洗审计与 PaddleOCR-VL-1.8 适配计划方案
 
 > **文档性质**：只读深度审计与可执行实施计划（未修改仓库源码、未新建分支、未合并上游、未更改 `.git/config`）。  

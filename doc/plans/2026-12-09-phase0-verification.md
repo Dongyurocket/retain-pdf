@@ -1,3 +1,5 @@
+> Status: Archived (历史迭代计划/验收记录) | Canonical: `doc/core/frontend/README.md`
+
 # Phase 0 修复与验收记录
 
 日期：2026-12-09。范围：`2026-12-09-frontend-capability-completion-plan.md` 第 3 节与第 6 节 Phase 0 的 13 项修复；未新增 Phase 1–3 设置面板。未执行 commit 或 push。

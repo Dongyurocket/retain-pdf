@@ -1,3 +1,5 @@
+> Status: Accepted
+
 # 0004 渲染层按 workflow/analysis/source/layout/output 分层
 
 ## 背景
@@ -42,32 +44,7 @@
 - output 层可以做桥接，但需要避免把 OCR/翻译判断带进来。
 - 视觉遮盖和文本层清理分开处理。Typst/Word 的文本容器背景只负责视觉层，PDF 原文本层仍由 `source/cleanup` / redaction 策略负责。
 
-## 验证
-
-当前基础验证：
-
-```bash
-python3 -m pytest backend/scripts/devtools/tests/rendering -q
-python3 -m pytest backend/scripts/devtools/tests/text_layout -q
-python3 -m compileall -q backend/scripts
-python3 backend/scripts/devtools/check_pipeline_architecture.py
-```
-
-真实 PDF render-only 回归：
-
-```bash
-python3 backend/scripts/devtools/run_golden_flow.py \
-  --job-root data/jobs/golden-fullflow-book-20260511170519 \
-  --render-only \
-  --bbox-item p001-b013
-
-python3 backend/scripts/devtools/run_golden_flow.py \
-  --job-root data/jobs/golden-pseudo-20260512-full \
-  --render-only \
-  --bbox-item p001-b013
-```
-
-这两个样本分别覆盖可编辑论文 PDF 和伪可编辑 PDF。
+（回归测试与架构门禁命令统一见 [测试贡献指南](../core/contributing/testing.md)。）
 
 ## 替代方案
 

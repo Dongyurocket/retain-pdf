@@ -1,3 +1,5 @@
+> Status: Archived (历史迭代计划/验收记录) | Canonical: `doc/core/api/local-dev.md`
+
 # RetainPDF 扫描件公式编号识别（`ocr_crop` / `scan_ocr`）按需下载安装计划方案
 
 > **文档性质**：功能设计与分阶段实施计划（仅生成计划文档，当前未修改该功能相关源码，待确认后派单实施）。  

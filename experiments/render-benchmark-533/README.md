@@ -1,3 +1,5 @@
+> Status: Archived (历史实验与基准记录) | Canonical: `backend/scripts/services/rendering/README.md`
+
 # RetainPDF 533 页渲染基准
 
 这个目录把真实 job `20260514183142-dec42e` 抽象成一个可复现的大文档渲染 benchmark。

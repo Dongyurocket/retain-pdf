@@ -1,3 +1,5 @@
+> Status: Archived (历史 React 迁移审计记录) | Canonical: `doc/core/frontend/README.md`
+
 # React 迁移:遗留树可达性审计(Phase 0 产出)
 
 审计对象:`src/js/job/`(14 文件)、`src/js/job-status/`(54)、`src/js/status-detail/`(5)。

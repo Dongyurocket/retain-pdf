@@ -1,12 +1,14 @@
+> Status: Archived (历史请求示例，已收敛到 API 总入口与 Wiki) | Canonical: `doc/core/api/index.md`
+
 # 前端请求示例
 
 这份文档面向前端接入，给出最常用的调用顺序、请求头、请求体和示例代码。
 
 配合主文档使用：
 
-- [RetainPDF 后端 API 总入口](/home/wxyhgk/tmp/Code/doc/core/api/index.md)
-- [Rust API README](/home/wxyhgk/tmp/Code/backend/rust_api/README.md)
-- [CURRENT_API_MAP](/home/wxyhgk/tmp/Code/backend/rust_api/CURRENT_API_MAP.md)
+- [RetainPDF 后端 API 总入口](../../doc/core/api/index.md)
+- [Rust API README](./README.md)
+- [CURRENT_API_MAP](./CURRENT_API_MAP.md)
 
 文档约定：
 

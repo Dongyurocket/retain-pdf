@@ -1,90 +1,39 @@
-# Rust API Docs
+# Rust API 文档路由
 
-这份索引只回答一个问题：
+本索引回答一个问题：**改动或接入 `rust_api` 时，按任务场景先读哪一篇唯一权威文档。**
 
-**现在看 `rust_api` 文档，先看哪篇。**
+## 按任务触发路由
 
-## 建议阅读顺序
+| 触发场景 | 唯一权威文档 | 文体 (Diátaxis) |
+| :--- | :--- | :--- |
+| 接对外 HTTP API、图书馆/任务/能力探针/下载接口 | [RetainPDF 后端 API 总入口](../../doc/core/api/index.md)（详表见 [API Wiki](../../doc/api/README.md)） | Reference |
+| 快速查路由、Service、Facade、DB 依赖红线 | [BOUNDARIES.md](./BOUNDARIES.md) | Reference |
+| 理解完整分层架构与跨模块协作边界 | [RUST_API_ARCHITECTURE.md](./RUST_API_ARCHITECTURE.md) | Reference / Explanation |
+| 定位代码落点目录 | [RUST_API_DIRECTORY_MAP.md](./RUST_API_DIRECTORY_MAP.md) | Reference |
+| 追踪请求从 Rust 到 Python Worker 的正式主链 | [CURRENT_API_MAP.md](./CURRENT_API_MAP.md) | Reference |
+| 改 Rust ↔ Python 的 Stage Spec 执行协议 | [STAGE_EXECUTION_CONTRACT.md](./STAGE_EXECUTION_CONTRACT.md) | Reference |
+| 改对外 `render` 参数默认值、校验与 Spec 映射 | [RENDER_OPTIONS_CONTRACT.md](./RENDER_OPTIONS_CONTRACT.md) | Reference |
+| 改 `job_runner` 运行态流程与子进程拆分 | [12-job_runner 边界.md](../../doc/core/rust_api/12-job_runner%20%E8%BE%B9%E7%95%8C.md) | Reference |
+| 改事件发射、Rust canonicalize 与失败协议 | [11-阶段事件与失败协议.md](../../doc/core/rust_api/11-%E9%98%B6%E6%AE%B5%E4%BA%8B%E4%BB%B6%E4%B8%8E%E5%A4%B1%E8%B4%A5%E5%8D%8F%E8%AE%AE.md) | Reference |
+| 守住 `provider raw -> normalized -> published -> download` 四层边界 | [10-Rust 侧 Artifact Boundary.md](../../doc/core/rust_api/10-Rust%20%E4%BE%A7%20Artifact%20Boundary.md) | Reference |
+| 改 OCR Provider 抽象、MinerU / Paddle 分发边界 | [OCR_PROVIDER_CONTRACT.md](./OCR_PROVIDER_CONTRACT.md) | Reference |
+| 改 PaddleOCR 异步 submit / poll / download 协议与 Markdown 发布边界 | [Paddle API Summary](./src/ocr_provider/paddle/API_SUMMARY.md)、[06_job_artifact_boundary.md](../../doc/core/paddle_ocr_api/06_job_artifact_boundary.md) | Reference |
 
-1. 对外 HTTP API、图书馆接口和前端接入：
-   [`../doc/core/api/index.md`](../../doc/core/api/index.md)
-2. 当前系统到底怎么跑：
-   [`CURRENT_API_MAP.md`](CURRENT_API_MAP.md)
-3. 先看目录，知道改哪里：
-   [`RUST_API_DIRECTORY_MAP.md`](RUST_API_DIRECTORY_MAP.md)
-4. 团队协作边界和分层规则：
-   [`RUST_API_ARCHITECTURE.md`](RUST_API_ARCHITECTURE.md)
-5. Rust 侧 artifact 四层边界：
-   [`10-Rust 侧 Artifact Boundary.md`](../../doc/core/rust_api/10-Rust%20%E4%BE%A7%20Artifact%20Boundary.md)
-6. Rust 和 Python stage spec 契约：
-   [`STAGE_EXECUTION_CONTRACT.md`](STAGE_EXECUTION_CONTRACT.md)
-7. 阶段事件与失败协议：
-   [`../doc/core/rust_api/11-阶段事件与失败协议.md`](../../doc/core/rust_api/11-%E9%98%B6%E6%AE%B5%E4%BA%8B%E4%BB%B6%E4%B8%8E%E5%A4%B1%E8%B4%A5%E5%8D%8F%E8%AE%AE.md)
-8. job_runner 运行态边界：
-   [`../doc/core/rust_api/12-job_runner 边界.md`](../../doc/core/rust_api/12-job_runner%20%E8%BE%B9%E7%95%8C.md)
-9. OCR provider 边界：
-   [`OCR_PROVIDER_CONTRACT.md`](OCR_PROVIDER_CONTRACT.md)
-10. Paddle OCR 异步 API 摘要：
-   [`src/ocr_provider/paddle/API_SUMMARY.md`](src/ocr_provider/paddle/API_SUMMARY.md)
-11. Paddle Markdown / artifact 边界：
-   [`../doc/core/paddle_ocr_api/06_job_artifact_boundary.md`](../../doc/core/paddle_ocr_api/06_job_artifact_boundary.md)
+> 历史备忘说明：[API_SPEC.md](./API_SPEC.md) 保留作历史与工程实现参考，不再作为前端接入首读文档。
 
-## 每篇文档解决什么问题
+## 架构门禁（后端改动默认必跑）
 
-- [`CURRENT_API_MAP.md`](CURRENT_API_MAP.md)
-  只看当前正式运行主链，重点回答“请求进来后，Rust 和 Python 到底怎么串起来”。
-- [`RUST_API_DIRECTORY_MAP.md`](RUST_API_DIRECTORY_MAP.md)
-  只看当前目录职责，重点回答“应该先进哪个目录改代码”。
-- [`RUST_API_ARCHITECTURE.md`](RUST_API_ARCHITECTURE.md)
-  只看当前团队协作边界，重点回答“改哪里才对，哪些层不能乱穿透”。
-- [`10-Rust 侧 Artifact Boundary.md`](../../doc/core/rust_api/10-Rust%20%E4%BE%A7%20Artifact%20Boundary.md)
-  只看 Rust 侧 artifact boundary，重点回答“provider raw / normalized / published artifact / download API 四层各负责什么”。
-- [`../doc/core/api/index.md`](../../doc/core/api/index.md)
-  只看外部 HTTP 行为，重点回答“接口怎么调、返回什么、哪些字段是正式契约”。
-- [`API_SPEC.md`](API_SPEC.md)
-  保留为历史和实现参考，不再作为前端首读文档。
-- [`STAGE_EXECUTION_CONTRACT.md`](STAGE_EXECUTION_CONTRACT.md)
-  只看 stage worker 的 spec 协议，重点回答“Rust 如何给 Python 传执行输入”。
-- [`../doc/core/rust_api/11-阶段事件与失败协议.md`](../../doc/core/rust_api/11-%E9%98%B6%E6%AE%B5%E4%BA%8B%E4%BB%B6%E4%B8%8E%E5%A4%B1%E8%B4%A5%E5%8D%8F%E8%AE%AE.md)
-  只看状态/事件/失败正式协议，重点回答“Python 怎么发事件、Rust 怎么 canonicalize、前端该消费哪些字段”。
-- [`../doc/core/rust_api/12-job_runner 边界.md`](../../doc/core/rust_api/12-job_runner%20%E8%BE%B9%E7%95%8C.md)
-  只看运行态执行层边界，重点回答“改 job_runner 时逻辑应该放在哪个模块”。
-- [`OCR_PROVIDER_CONTRACT.md`](OCR_PROVIDER_CONTRACT.md)
-  只看 provider adapter 边界，重点回答“MinerU / Paddle 在哪一层分发和收口”。
-- [`src/ocr_provider/paddle/API_SUMMARY.md`](src/ocr_provider/paddle/API_SUMMARY.md)
-  只看 Paddle OCR 异步接口协议，重点回答“submit / poll / result download 到底怎么走”。
-- [`../doc/core/paddle_ocr_api/06_job_artifact_boundary.md`](../../doc/core/paddle_ocr_api/06_job_artifact_boundary.md)
-  只看 Markdown 发布边界，重点回答“provider raw 为什么不能直接当 job markdown artifact”。
+Windows 下请在 PowerShell 或 VS Developer PowerShell 运行 `cargo`（避免 Git Bash 的 `link.exe` 抢占链接器）：
 
-## 当前推荐认知路径
+```powershell
+python backend/rust_api/scripts/check_architecture.py
+cargo build --manifest-path backend/rust_api/Cargo.toml
+cargo test --manifest-path backend/rust_api/Cargo.toml --lib job_runner::process_runner::tests::execute_process_job_injects_provider_and_translation_envs
+cargo test --manifest-path backend/rust_api/Cargo.toml --lib routes::jobs::query::tests::job_detail_and_events_routes_redact_secrets
+```
 
-- 想快速理解系统：
-  `README -> RUST_API_DIRECTORY_MAP -> CURRENT_API_MAP -> RUST_API_ARCHITECTURE`
-- 想改后端代码：
-  `RUST_API_DIRECTORY_MAP -> RUST_API_ARCHITECTURE -> 10-Rust 侧 Artifact Boundary -> CURRENT_API_MAP -> 对应源码`
-- 想接前端或第三方：
-  `doc/core/api/index.md -> CURRENT_API_MAP`
-
-## 架构门禁
-
-后端改动默认至少跑这几项：
-
-- `python3 backend/rust_api/scripts/check_architecture.py`
-- `cargo build --manifest-path backend/rust_api/Cargo.toml`
-- `cargo test --manifest-path backend/rust_api/Cargo.toml --lib job_runner::process_runner::tests::execute_process_job_injects_provider_and_translation_envs`
-- `cargo test --manifest-path backend/rust_api/Cargo.toml --lib routes::jobs::query::tests::job_detail_and_events_routes_redact_secrets`
-
-第一条负责卡住最容易回退的架构问题：
-
-- `AppState` 回流到 `services/job_runner/ocr_provider`
-- `routes` 直接依赖 `job_runner`
-- `routes/jobs/*` 重新手写局部 `route_deps(...)`
-- `routes` 直接 `state.db` / `state.config`，或绕过 facade import 内部 service
-- library / glossary / upload route 不经 `*_api` 入口
-- `ProcessRuntimeDeps::new(...)` 在 `app` 边界层之外被随手组装
-- `JobPersistDeps` 从 leaf helper 边界重新外溢
-- `runtime_deps` 结构体被重新散落回多个 runner 文件
-- `state.rs` 重新把 stale running job recovery 混回 bootstrap
-- `lifecycle.rs` 重新退化回一个大函数，丢掉已收口的 helper 边界
-- artifact/download 边界层重新开始理解 provider raw 内部字段
-- published markdown artifact 重新从 `provider_raw_dir/full.md|images` 反推
+`check_architecture.py` 机械守住以下高频回退边界：
+- `AppState` 回流到 `services/job_runner/ocr_provider`；`routes` 直接依赖 `job_runner`、`state.db`、`state.config` 或绕过 `*_api` / facade 入口；
+- `routes/jobs/*` 手写局部 `route_deps(...)`、`ProcessRuntimeDeps::new(...)` 在 `app` 层之外组装、`JobPersistDeps` 外溢；
+- `state.rs` 混入 stale running job recovery、`lifecycle.rs` 退化回大函数；
+- artifact/download 边界层解析 provider raw 字段，或 published markdown 从 `provider_raw_dir/full.md|images` 反推。

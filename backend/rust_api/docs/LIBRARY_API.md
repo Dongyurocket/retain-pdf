@@ -1,3 +1,5 @@
+> Status: Archived (旧链接兼容跳转页) | Canonical: `doc/core/api/index.md`
+
 # 图书馆 API 契约
 
 图书馆 **对外 HTTP** 已合并到统一 API 入口：

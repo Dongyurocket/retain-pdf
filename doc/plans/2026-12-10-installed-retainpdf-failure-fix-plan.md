@@ -1,3 +1,5 @@
+> Status: Archived (历史迭代计划/验收记录) | Canonical: `doc/core/api/local-dev.md`
+
 # 安装版 RetainPDF v5.0.2 任务频繁失败：根因分析与修复计划
 
 > **文档性质**：故障诊断与修复实施计划。当前仅生成本文档，未修改 `backend/`、`frontend/`、`desktop/` 业务源码，也未改动用户数据。

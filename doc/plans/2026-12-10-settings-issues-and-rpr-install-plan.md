@@ -1,3 +1,5 @@
+> Status: Archived (历史迭代计划/验收记录) | Canonical: `doc/core/frontend/README.md`
+
 # RetainPDF 设置界面四项问题诊断与 `rpr_fit` 快速安装计划方案（定稿）
 
 > **文档性质**：已定案并经代码复核修订的根因分析与分阶段实施计划（仅文档更新，当前未修改任何业务源码与构建产物）。  

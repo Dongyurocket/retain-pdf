@@ -1,3 +1,5 @@
+> Status: Archived (早期 Paddle JSON 映射笔记) | Canonical: `doc/core/paddle_ocr_api/README.md`
+
 # Markdown 层说明
 
 ## 1. 层定义

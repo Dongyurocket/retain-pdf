@@ -1,3 +1,5 @@
+> Status: Canonical | Scope: MinerU OCR 集成与解包实现契约 | Code Truth: `backend/scripts/services/mineru/`
+
 # MinerU 集成说明
 
 这一层只负责 MinerU 接入，不负责翻译策略，也不负责 PDF 渲染。

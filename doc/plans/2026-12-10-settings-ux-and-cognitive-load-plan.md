@@ -1,3 +1,5 @@
+> Status: Archived (历史迭代计划/验收记录) | Canonical: `doc/core/frontend/README.md`
+
 # RetainPDF 全设置中心美观度与低心智负担优化计划方案（定稿）
 
 > **文档性质**：已定案的全量 UI/UX 审计与分阶段实施计划（仅更新计划文档，当前未修改任何业务源码与构建产物）。  

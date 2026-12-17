@@ -1,3 +1,5 @@
+> Status: Archived (已完成的历史迁移施工蓝图) | Canonical: `doc/core/frontend/README.md`
+
 # recent-jobs + job-runtime 子域 React 迁移施工蓝图(Phase 3 核心)
 
 > Phase 3 实施 agent 的直接输入。源码级勘察产出,配合总计划

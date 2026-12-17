@@ -1,3 +1,5 @@
+> Status: Archived (外部厂商 API 原始资料副本) | Canonical: `backend/rust_api/src/ocr_provider/paddle/API_SUMMARY.md`
+
 异步API使用文档
 更新时间：2026-02-04
 异步 API 使用说明

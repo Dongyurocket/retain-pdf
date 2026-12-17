@@ -1,3 +1,5 @@
+> Status: Archived (历史迭代计划/验收记录) | Canonical: `doc/core/frontend/README.md`
+
 # RetainPDF 设置界面 UI 修复优化与默认配置优选方案
 
 > **文档性质**：只读审计与 UI/默认配置优化设计方案（当前阶段未修改任何源码与构建产物）。  

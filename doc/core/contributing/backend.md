@@ -18,7 +18,7 @@ models 不反向依赖 routes 或 services
 - `models/*` 只放 DTO、输入输出模型、持久化模型，不放业务编排或文件系统读取。
 - 不要为了省事把 `AppState` 传进只需要 `Db`、`AppConfig`、`Path` 或 semaphore 的 helper。
 
-更细规则见 [Rust API 协同开发约定](../rust_api/09-协同开发约定.md)。
+更细规则见 [Rust API 协作与边界](../rust_api/04-%E5%8D%8F%E4%BD%9C%E4%B8%8E%E8%BE%B9%E7%95%8C.md)。
 
 ## API 改动
 

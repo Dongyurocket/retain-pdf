@@ -1,3 +1,5 @@
+> Status: Canonical | Scope: Python 流水线分层、主链路与 Stage Spec 执行入口 | Code Truth: `backend/scripts/entrypoints/`
+
 # Scripts 总览
 
 `scripts/` 是整套“PDF -> OCR -> 翻译 -> 保留排版渲染”的脚本工程目录。
@@ -208,9 +210,9 @@
 - `entrypoints/run_document_flow.py` -> 当前 normalized-document full flow 的本地通用入口名
 - `entrypoints/run_provider_ocr.py` -> 当前 OCR-only provider flow 的本地通用入口名
 - `services/document_schema/normalize_pipeline.py` -> `normalize.stage.v1`
-- `services/translation/translate_only_pipeline.py` -> `translate.stage.v1`
+- `runtime/pipeline/translation_stage.py` -> `translate.stage.v1`
 - `services/rendering/workflow/render_only.py` -> `render.stage.v1`
-- `services/translation/from_ocr_pipeline.py` -> `book.stage.v1`
+- `runtime/pipeline/book_pipeline.py` -> `book.stage.v1`
 - `entrypoints/run_book.py` -> `book.stage.v1`
 
 也就是说，当前“最上层整个流程”的真实执行口径是：
@@ -221,23 +223,9 @@
 
 ## Python 依赖真相源
 
-当前 Python 依赖已经收敛到仓库根目录的 [`pyproject.toml`](/home/wxyhgk/tmp/Code/pyproject.toml)。
+Python 依赖唯一真源为仓库根目录的 [pyproject.toml](../../pyproject.toml)。增删依赖与同步 Docker / 桌面端 requirements 文件的完整规范见 [Python 依赖单一事实来源](../../doc/core/python/dependency_source_of_truth.md)（严禁手改 `docker/requirements-*.txt` 与 `desktop/requirements-desktop-*.txt`）。
 
-不要直接手改这些 requirements 文件：
-
-- [`docker/requirements-app.txt`](/home/wxyhgk/tmp/Code/docker/requirements-app.txt)
-- [`docker/requirements-test.txt`](/home/wxyhgk/tmp/Code/docker/requirements-test.txt)
-- [`desktop/requirements-desktop-posix.txt`](/home/wxyhgk/tmp/Code/desktop/requirements-desktop-posix.txt)
-- [`desktop/requirements-desktop-windows.txt`](/home/wxyhgk/tmp/Code/desktop/requirements-desktop-windows.txt)
-- [`desktop/requirements-desktop-macos.txt`](/home/wxyhgk/tmp/Code/desktop/requirements-desktop-macos.txt)
-
-修改依赖后统一执行：
-
-```bash
-python backend/scripts/devtools/sync_python_requirements.py --repo-root .
-```
-
-只检查是否漂移：
+快速校验依赖是否漂移：
 
 ```bash
 python backend/scripts/devtools/sync_python_requirements.py --repo-root . --check
@@ -248,20 +236,15 @@ python backend/scripts/devtools/sync_python_requirements.py --repo-root . --chec
 - 旧任务目录如果还是 `originPDF/jsonPDF/transPDF/typstPDF`，当前后端会直接拒绝详情/下载接口，请重新跑任务生成标准 schema
 - 旧的逐页 translation JSON 直扫模式已经退出主线；render-only 必须提供 `translation-manifest.json`
 
-## 子目录文档
+## 子目录文档（按任务触发路由）
 
-- [PIPELINE_DIRECTORY_MAP.md](./PIPELINE_DIRECTORY_MAP.md)
-- [foundation/config/README.md](./foundation/config/README.md)
-- [foundation/shared/README.md](./foundation/shared/README.md)
-- [runtime/pipeline/README.md](./runtime/pipeline/README.md)
-- [services/README.md](./services/README.md)
-- [services/ocr_provider/README.md](./services/ocr_provider/README.md)
-- [services/translation/README.md](./services/translation/README.md)
-- [services/translation/orchestration/README.md](./services/translation/orchestration/README.md)
-- [services/translation/continuation/README.md](./services/translation/continuation/README.md)
-- [services/translation/policy/README.md](./services/translation/policy/README.md)
-- [services/rendering/README.md](./services/rendering/README.md)
-- [services/mineru/README.md](./services/mineru/README.md)
+- **快速定位源码目录职责** → [PIPELINE_DIRECTORY_MAP.md](./PIPELINE_DIRECTORY_MAP.md)
+- **改全局配置、字体路径或共享工具** → [foundation/config/README.md](./foundation/config/README.md)、[foundation/shared/README.md](./foundation/shared/README.md)
+- **改 `book/translate/render` 阶段编排** → [runtime/pipeline/README.md](./runtime/pipeline/README.md)
+- **查服务层模块总览** → [services/README.md](./services/README.md)
+- **接新 OCR Provider 或改 MinerU / 归一化 Schema** → [services/ocr_provider/README.md](./services/ocr_provider/README.md)、[services/document_schema/README.md](./services/document_schema/README.md)、[services/mineru/README.md](./services/mineru/README.md)
+- **改翻译工作流、LLM 编排、跨页续接或策略** → [services/translation/README.md](./services/translation/README.md)、[services/translation/core/orchestration/README.md](./services/translation/core/orchestration/README.md)、[services/translation/services/continuation/README.md](./services/translation/services/continuation/README.md)、[services/translation/services/policy/README.md](./services/translation/services/policy/README.md)
+- **改渲染排版、源 PDF 清理或行内公式渲染** → [services/rendering/README.md](./services/rendering/README.md)、[services/rendering/source/cleanup/README.md](./services/rendering/source/cleanup/README.md)、[services/rendering/source_cleanup/README.md](./services/rendering/source_cleanup/README.md)
 
 ## 设计边界
 

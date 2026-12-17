@@ -1,3 +1,5 @@
+> Status: Accepted (extended by [ADR-0005](./0005-dual-render-engines-typst-and-rpr-fit.md))
+
 # 0002 使用 Typst 作为翻译文字叠加渲染引擎
 
 ## 背景

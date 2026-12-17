@@ -1,3 +1,5 @@
+> Status: Archived (旧链接兼容跳转页) | Canonical: `doc/core/api/index.md`
+
 # 接口说明
 
 接口清单已合并到统一入口：

@@ -1,3 +1,5 @@
+> Status: Archived (历史前端优化记录（含已迁走旧 JS 路径）) | Canonical: `doc/core/frontend/README.md`
+
 # 前端优化说明
 
 这份说明只聚焦当前 `frontend/` 的真实技术债，目的是让前端同学快速判断：
@@ -12,10 +14,10 @@
 
 量化情况：
 
-- 核心交互入口：[main.js](../../frontend/src/js/main.js) 约 `1291` 行
-- UI 渲染层：[ui.js](../../frontend/src/js/ui.js) 约 `624` 行
-- 任务数据整形层：[job.js](../../frontend/src/js/job.js) 约 `424` 行
-- 样式主文件：[components.css](../../frontend/src/styles/components.css) 约 `1747` 行
+- 核心交互入口：`frontend/src/js/main.js` 约 `1291` 行
+- UI 渲染层：`frontend/src/js/ui.js` 约 `624` 行
+- 任务数据整形层：`frontend/src/js/job.js` 约 `424` 行
+- 样式主文件：[components.css](../../../frontend/src/styles/components.css) 约 `1747` 行
 - 前端源码总量约 `224K`
 - `frontend/node_modules` 已落仓，约 `16M`
 
@@ -27,7 +29,7 @@
 
 文件：
 
-- [main.js](../../frontend/src/js/main.js)
+- `frontend/src/js/main.js`
 
 问题：
 
@@ -58,9 +60,9 @@
 
 文件：
 
-- [state.js](../../frontend/src/js/state.js)
-- [main.js](../../frontend/src/js/main.js)
-- [ui.js](../../frontend/src/js/ui.js)
+- `frontend/src/js/state.js`
+- `frontend/src/js/main.js`
+- `frontend/src/js/ui.js`
 
 问题：
 
@@ -88,9 +90,9 @@
 
 文件：
 
-- [ui.js](../../frontend/src/js/ui.js)
-- [templates.js](../../frontend/src/js/templates.js)
-- [main.js](../../frontend/src/js/main.js)
+- `frontend/src/js/ui.js`
+- `frontend/src/js/templates.js`
+- `frontend/src/js/main.js`
 
 问题：
 
@@ -120,7 +122,7 @@
 
 文件：
 
-- [main.js](../../frontend/src/js/main.js)
+- `frontend/src/js/main.js`
 
 问题：
 
@@ -142,7 +144,7 @@
 
 文件：
 
-- [job.js](../../frontend/src/js/job.js)
+- `frontend/src/js/job.js`
 
 问题：
 
@@ -165,7 +167,7 @@
 
 文件：
 
-- [main.js](../../frontend/src/js/main.js)
+- `frontend/src/js/main.js`
 
 问题：
 
@@ -191,9 +193,9 @@
 
 文件：
 
-- [config.js](../../frontend/src/js/config.js)
-- [desktop.js](../../frontend/src/js/desktop.js)
-- [main.js](../../frontend/src/js/main.js)
+- `frontend/src/js/config.js`
+- `frontend/src/js/desktop.js`
+- `frontend/src/js/main.js`
 
 问题：
 
@@ -205,8 +207,8 @@
 
 当前进展：
 
-- 已新增 [desktop-host.js](../../frontend/src/js/desktop-host.js)，由它统一识别 `retainPdfDesktop`，并只保留 `__TAURI_INTERNALS__` 兼容 shim。
-- [config.js](../../frontend/src/js/config.js) 不再直接探测旧桥名，桌面调用统一从 host 抽象进入。
+- 已新增 `frontend/src/js/desktop-host.js`，由它统一识别 `retainPdfDesktop`，并只保留 `__TAURI_INTERNALS__` 兼容 shim。
+- `frontend/src/js/config.js` 不再直接探测旧桥名，桌面调用统一从 host 抽象进入。
 
 后续建议：
 
@@ -217,7 +219,7 @@
 
 文件：
 
-- [components.css](../../frontend/src/styles/components.css)
+- [components.css](../../../frontend/src/styles/components.css)
 
 问题：
 
@@ -256,7 +258,7 @@
 
 文件：
 
-- [package.json](../../frontend/package.json)
+- [package.json](../../../frontend/package.json)
 
 问题：
 
@@ -273,7 +275,7 @@
 - 最小补齐：
   - ESLint
   - Prettier
-  - 1~2 个最基本的纯函数测试，先覆盖 [job.js](../../frontend/src/js/job.js) 的 normalize/summarize 系列
+  - 1~2 个最基本的纯函数测试，先覆盖 `frontend/src/js/job.js` 的 normalize/summarize 系列
 
 ## 建议的优化顺序
 
@@ -288,7 +290,7 @@
 
 - 增加轻量 store，收口 `state`
 - 拆配置来源，隔离 browser/desktop 宿主差异
-- 缩小 [job.js](../../frontend/src/js/job.js) 的“兼容层”职责
+- 缩小 `frontend/src/js/job.js` 的“兼容层”职责
 
 ### 第三阶段：工程化补齐
 
@@ -302,7 +304,7 @@
 
 最该先做的不是换框架，而是：
 
-1. 把 [main.js](../../frontend/src/js/main.js) 拆掉
+1. 把 `frontend/src/js/main.js` 拆掉
 2. 把裸 `state` 收口
 3. 把高频区域从 `innerHTML` 改成稳定 DOM 渲染
 4. 把前端里的伪鉴权和宿主差异清掉
