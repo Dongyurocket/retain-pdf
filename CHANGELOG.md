@@ -7,6 +7,28 @@
 
 ## [Unreleased]
 
+## [v5.0.10] - 2026-12-18
+
+### 修复与工程加固
+
+- **修复流水线阶段契约、任务取消竞态与重启恢复死角**：
+  - **恢复 Worker 退出产物完整性校验**：`backend/rust_api/src/job_runner/process_contract.rs` 的 `WorkerContract::from_command` 改为跳过 `-u` 等 Python 标志并识别 Console 入口（含 `.exe`），修复生产 `translate`/`render` 及 Console 模式命令落入 `Unknown` 导致产物契约被静默跳过的问题。
+  - **加固任务取消传播与防复活守卫**：`ocr_flow` 调用 `execute_process_job` 透传 `parent_job_id`，`translation_flow` 在 OCR 完成后复核父取消，`process_runner/startup.rs` 与 `wait_for_runtime_assets` 返回后先查取消再落 `Running`；同时在 `job_runner/cancel_registry.rs` 统一 `is_job_canceled` 与 `mark_job_canceled`，收敛 7 处分散手写分支。
+  - **修复取消响应失真与阶段投影错误**：`services/jobs/facade/command/control.rs` 的 `cancel_submission` 返回落库真实状态（避免竞态已完成的任务被伪造为 `canceled`）；`services/jobs/stage_view.rs` 修正已取消任务不再把 `ocr`/`translation`/`render` 全部投影为 `failed`。
+  - **回收重启后遗留 `queued` 孤立任务**：`backend/rust_api/src/app/state_recovery.rs` 在启动恢复时同步回收滞留的 `queued` 任务，避免服务重启后永久卡死并阻塞后续重试与桌面空闲热重启。
+  - **修复快队列翻译收尾竞态误报早退**：`backend/scripts/services/translation/workflow/batch_runner.py` 在 `result_queue.get(timeout=0.5)` 超时且全部 worker 完成时先 `get_nowait()` 排空末批结果再判早退，消除 100% 完成的翻译在末批边界误报 `RuntimeError` 的风险。
+- **模块深化与架构治理**：
+  - **前端可选运行资产安装模块深化**：新增 `OptionalAssetInstallControl.tsx` 统一 `rpr_fit` 与 `scan_ocr` 的按需安装状态机与进度 UI，移除 `SettingsHubDialog.tsx` 3 个未引用死图标，保持全部 26 项视觉基线零差异。
+  - **领域术语表与 ADR 校准**：校准 `GLOSSARY.md`（补齐 `Runtime Assets` 可选资产、`Capabilities`、`credential_ref`、`policy.translate`、`Translation Manifest`、`fast-queue`/`slow-queue`），新增 `doc/adr/0008-credential-redaction-and-allowlisted-credential-ref.md`。
+
+### 验证
+
+- Rust：`cargo check --tests`（0 警告）、边界单测（tar PAX/GNU 元数据安全、长文档超时缩放、`process_contract`、`cancel` 竞态、`stage_view`、启动恢复与预取消守卫）全绿；`python backend/rust_api/scripts/check_architecture.py` 通过。
+- Python：`test_translation_batch_runner_workers.py`（`21 passed`）与翻译全套（`750 passed, 1 skipped`）通过；`check_pipeline_architecture.py`、`sync_python_requirements.py --check` 与 `check_docs_health.py`（272 篇文档零死链）全部通过。
+- 前端与桌面端：`RETAIN_PDF_VERSION=5.0.10` 下 `frontend` `typecheck`、`test`（`870 passed, 0 failed`）、`visual:check`（`26/26` 差异 `0.000%`），以及 `desktop` `npm test` 与 `verify-frontend-sync`（`APP_VERSION = "5.0.10"`、`desktop-first-run-smoke`、`desktop frontend bundle check`）全部通过。
+
+[v5.0.10]: https://github.com/Dongyurocket/retain-pdf/releases/tag/v5.0.10
+
 ## [v5.0.9] - 2026-12-12
 
 ### 修复与优化
