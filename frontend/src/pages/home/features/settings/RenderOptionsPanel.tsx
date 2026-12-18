@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useHomeServices } from "../../home-services-context.js";
 import { normalizeRenderConfig, RENDER_DEFAULTS } from "../../composition/external.js";
 import { NumberField, SelectField, SettingAlert, SettingDisclosure, SettingSection, ToggleField } from "./OptionFields.jsx";
+import { OptionalAssetInstallControl } from "./OptionalAssetInstallControl.jsx";
 import { useCapabilities } from "./use-capabilities.js";
-import { useRuntimeAssets } from "./use-runtime-assets.js";
 
 type CapabilityState = ReturnType<typeof useCapabilities>;
 
@@ -85,24 +85,7 @@ export function RenderOptionsPanel({ active = true }) {
   const [pending, setPending] = useState(false);
   const capability = useCapabilities(active);
   const { rprAvailable, rprReason, rprCode, nodeOk, rprAsset, refresh } = capability;
-  const runtime = useRuntimeAssets(active);
-  const [installStatus, setInstallStatus] = useState("");
-  const installationRequested = useRef(false);
-  const latestRprAsset = runtime.data?.assets.find((asset) => asset.id === "rpr_fit") ?? rprAsset;
   const nodeNeedsUpgrade = nodeOk === false || ["node_too_old", "node_not_found", "node_not_runnable"].includes(rprCode ?? "");
-  const canInstallRpr = !rprAvailable && !nodeNeedsUpgrade && latestRprAsset?.downloadable === true
-    && ["missing", "failed"].includes(latestRprAsset.state);
-  const rprDownloading = latestRprAsset?.state === "downloading";
-  const anyDownloading = runtime.hasDownloading;
-  const progress = latestRprAsset && latestRprAsset.bytes_total > 0
-    ? Math.min(100, Math.round(latestRprAsset.bytes_done / latestRprAsset.bytes_total * 100)) : null;
-  useEffect(() => {
-    if (installationRequested.current && ["ready", "bundled"].includes(latestRprAsset?.state ?? "")) {
-      installationRequested.current = false;
-      setInstallStatus("精准排版引擎已就绪，可切换使用");
-      refresh();
-    }
-  }, [latestRprAsset?.state, refresh]);
   useEffect(() => { if (active) { setValue(read()); setStatus(""); } }, [active]);
   const nonDefault = Object.entries(RENDER_DEFAULTS).filter(([key, defaultValue]) => value[key] !== defaultValue).length;
   async function save(event) {
@@ -117,22 +100,15 @@ export function RenderOptionsPanel({ active = true }) {
   }
   return <form onSubmit={save} className="capability-options-form" data-render-options-panel>
     <RenderOptionFields value={value} onChange={(patch) => setValue((previous) => ({ ...previous, ...patch }))} active={active} capability={capability} />
-    {nodeNeedsUpgrade ? <SettingAlert>安装精准排版引擎需要 Node 22.8 及以上版本，请升级运行环境后再试。</SettingAlert> : null}
-    {canInstallRpr ? <div className="rpr-install-row">
-      <span className="credential-dialog-note">{latestRprAsset?.state === "failed" ? "上次安装失败，可重试。" : "精准排版引擎尚未安装，可按需下载。"}</span>
-      <button type="button" className="app-button secondary" disabled={runtime.busy || anyDownloading}
-        onClick={() => { installationRequested.current = true; setInstallStatus(""); void runtime.install(["rpr_fit"]); }}>
-        {latestRprAsset?.state === "failed" ? "重试安装精准排版引擎" : "快速安装精准排版引擎"}
-      </button>
-    </div> : null}
-    {rprDownloading ? <div className="rpr-install-progress" role="status">
-      <span>正在安装精准排版引擎{progress === null ? ` · ${latestRprAsset?.bytes_done ?? 0} 字节` : ` · ${progress}%`}</span>
-      <progress aria-label="精准排版引擎安装进度" value={latestRprAsset?.bytes_total ? latestRprAsset.bytes_done : undefined} max={latestRprAsset?.bytes_total || undefined} />
-    </div> : null}
-    {runtime.error ? <SettingAlert tone="error">{runtime.error}</SettingAlert> : null}
-    {installStatus ? <SettingAlert tone="success">{installStatus}</SettingAlert> : null}
-    {runtime.data?.assets.some((asset) => asset.state === "downloading" && asset.id !== "rpr_fit")
-      ? <p className="credential-dialog-note">其他运行时资产正在下载，完成后可安装精准排版引擎。</p> : null}
+    <OptionalAssetInstallControl
+      assetId="rpr_fit"
+      active={active}
+      installed={rprAvailable}
+      blocked={nodeNeedsUpgrade}
+      blockedNotice={nodeNeedsUpgrade ? <SettingAlert>安装精准排版引擎需要 Node 22.8 及以上版本，请升级运行环境后再试。</SettingAlert> : null}
+      fallbackAsset={rprAsset}
+      onReady={refresh}
+    />
     <div className="capability-actions-bar">
       <span className="setting-section-badge" data-render-nondefault>{nonDefault ? `自定义 ${nonDefault} 项` : "默认参数"}</span>
       <button type="button" className="app-button secondary" onClick={() => { setValue({ ...RENDER_DEFAULTS }); setStatus("已恢复默认值，保存后生效。"); }}>恢复默认</button>
