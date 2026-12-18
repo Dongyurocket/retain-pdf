@@ -50,6 +50,14 @@ _Avoid_: CLI Flags、Worker Config
 经 OCR Provider 适配器归一化后的跨引擎统一版面中间表示，是翻译与渲染主链唯一合法的 OCR 输入。
 _Avoid_: Layout JSON、OCR Output
 
+**`policy.translate`（块级翻译策略）**：
+`document.v1` 中由归一化层判定的块级翻译准入布尔契约，是下游翻译链决定某版面块是否进入翻译的唯一权威入口，取代基于原始块类型或标签的反推。
+_Avoid_: Block Type Heuristic、Translatable Flag
+
+**Translation Manifest（翻译清单）**：
+翻译阶段产出的正式索引契约，声明各页译文产物及其元数据，是渲染阶段消费译文的唯一合法入口（取代直接扫描散落页文件）。
+_Avoid_: Page JSON Scan、Translation Output Dir
+
 **Provider Raw Artifact（Provider 原始产物）**：
 外部 OCR 服务（如 PaddleOCR、MinerU）返回的未经归一化文件，仅限适配器层、排错与回溯消费。
 _Avoid_: Normalized Output
@@ -57,6 +65,10 @@ _Avoid_: Normalized Output
 **Artifact 四层边界**：
 从上游到客户端的四级产物隔离层次：Provider Raw → Normalized → Published Artifact → Download API，各层禁止跨级读取下层私有结构。
 _Avoid_: Output Files
+
+**`fast-queue` / `slow-queue`（快慢翻译队列）**：
+翻译阶段按耗时特征划分的并发调度轨道：`fast-queue` 承载常规合批与短单条批次并支持内部空闲窃取以维持吞吐；`slow-queue` 隔离长耗时批次以防阻塞主进度。
+_Avoid_: Priority Queue、Retry Queue
 
 ## 源清理与排版渲染
 
@@ -87,12 +99,16 @@ _Avoid_: Retry、Re-render
 _Avoid_: Rerun
 
 **Capabilities（运行能力探针）**：
-服务端按当前环境实时返回的只读能力与限额声明（如 `rpr_fit` 是否可用、Provider 生效大小/页数上限），不触发下载或安装。
-_Avoid_: Runtime Assets
+服务端按当前环境实时返回的只读环境声明，汇总引擎与识别扩展可用性（如 `rpr_fit`、`scan_ocr`）、脱敏凭证就绪状态与 Provider 生效限额，不触发下载、安装或泄露密钥。
+_Avoid_: Runtime Assets、Health Check
 
 **Runtime Assets（运行资产）**：
-渲染所需的外部静态依赖（字体与 Typst 二进制），其就绪状态可查询，仅在显式开启清单下载策略时补齐。
-_Avoid_: Capabilities
+流水线运行所需的外部可验证离线依赖，分为核心资产（字体与 Typst 二进制）与按需安装的可选资产（`rpr_fit` 精准排版引擎、`scan_ocr` 扫描件公式编号识别），其就绪状态可只读查询，仅在显式授权策略下下载补齐。
+_Avoid_: Capabilities、Bundled Resource
+
+**`credential_ref`（凭证引用）**：
+跨控制面、持久化记录与 Stage Spec 传递的白名单凭证间接标识符，用于在运行边界按受控环境解析真实密钥，使数据库与阶段文件不落盘明文密钥并拒绝桌面密文误传。
+_Avoid_: API Key、Plaintext Token、Encrypted Ciphertext
 
 **Glossary（领域词汇表 vs 翻译术语表）**：
 在仓库治理语境下指根目录 `GLOSSARY.md`（软件架构与跨层统一概念）；在产品功能语境下指翻译术语表（用户自定义或 `resources/glossaries/` 内置的英汉固定译法与保留词，接口路径 `/api/v1/glossaries`）。

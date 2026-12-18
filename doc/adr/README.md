@@ -15,6 +15,7 @@ ADR 只记录同时满足三个条件的架构决定：**难逆转**、**缺上�
 | [0005](./0005-dual-render-engines-typst-and-rpr-fit.md) | 双渲染引擎共存（`typst` 默认 + `rpr_fit` 能力探测按需启用） | Accepted |
 | [0006](./0006-windows-only-desktop-and-dynamic-port-binding.md) | 桌面端仅发布 Windows 并采用动态 bind 探测端口 | Accepted |
 | [0007](./0007-stage-spec-subprocess-boundary-between-rust-and-python.md) | Rust API 与 Python 流水线通过只读 Stage Spec 文件解耦子进程 | Accepted |
+| [0008](./0008-credential-redaction-and-allowlisted-credential-ref.md) | 凭证零明文落盘与白名单 `credential_ref` 跨端契约 | Accepted |
 
 ## 编写格式
 
