@@ -191,6 +191,40 @@ mod tests {
         );
     }
 
+    #[test]
+    fn build_state_reconciles_stale_queued_jobs_on_startup() {
+        let fs = TestStateFs::new("stale-queued");
+        let db = fs.db();
+        db.init().expect("init db");
+        let mut queued = JobSnapshot::new(
+            "job-stale-queued".to_string(),
+            CreateJobInput::default(),
+            vec!["python".to_string()],
+        );
+        queued.status = JobStatusKind::Queued;
+        queued.stage = Some("queued".to_string());
+        queued.stage_detail = Some("任务排队中，等待可用执行槽位".to_string());
+        queued.sync_runtime_state();
+        db.save_job(&queued).expect("save queued job");
+
+        let state = build_state(fs.config()).expect("build state");
+        let job = state.db.get_job("job-stale-queued").expect("get job");
+
+        assert_eq!(
+            job.status,
+            JobStatusKind::Failed,
+            "stale queued job after restart must be recovered to Failed instead of staying orphaned"
+        );
+        assert_eq!(job.stage.as_deref(), Some("failed"));
+        assert_eq!(
+            state
+                .db
+                .count_jobs_with_status(&JobStatusKind::Queued)
+                .expect("count queued"),
+            0
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn build_state_reconciles_running_jobs_with_dead_pid() {

@@ -215,7 +215,13 @@ fn stage_state(
     if is_terminal_status(&job.status) {
         return match job.status {
             JobStatusKind::Succeeded => JobStageStateView::Completed,
-            JobStatusKind::Canceled | JobStatusKind::Failed => {
+            JobStatusKind::Canceled => match failed_public_stage(job) {
+                Some(stopped_stage) if stage_precedes(stage_name, stopped_stage) => {
+                    JobStageStateView::Completed
+                }
+                _ => JobStageStateView::Pending,
+            },
+            JobStatusKind::Failed => {
                 let failed_stage = failed_public_stage(job).unwrap_or(stage_name);
                 if failed_stage == stage_name {
                     JobStageStateView::Failed
@@ -372,5 +378,35 @@ mod tests {
             .expect("fallback stage snapshot");
         let payload = serde_json::to_value(no_wait).expect("serialize legacy snapshot");
         assert!(payload.get("upstream_wait").is_none());
+    }
+
+    #[test]
+    fn canceled_job_stages_are_not_marked_failed() {
+        let mut job = JobSnapshot::new(
+            "job-canceled-stages".to_string(),
+            CreateJobInput::default(),
+            vec!["noop".to_string()],
+        );
+        job.status = JobStatusKind::Canceled;
+        job.stage = Some("canceled".to_string());
+        job.stage_detail = Some("任务已取消".to_string());
+        job.replace_failure_info(None);
+
+        let view = build_job_stage_view(&job, None);
+        assert_ne!(
+            view.stages.ocr.state,
+            crate::models::api::JobStageStateView::Failed,
+            "canceled job must not render OCR stage as Failed"
+        );
+        assert_ne!(
+            view.stages.translation.state,
+            crate::models::api::JobStageStateView::Failed,
+            "canceled job must not render translation stage as Failed"
+        );
+        assert_ne!(
+            view.stages.render.state,
+            crate::models::api::JobStageStateView::Failed,
+            "canceled job must not render render stage as Failed"
+        );
     }
 }

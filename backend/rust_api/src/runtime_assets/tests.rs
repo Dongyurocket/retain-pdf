@@ -714,6 +714,133 @@ fn pax_and_gnu_long_paths_still_reject_unsafe_effective_paths() {
 }
 
 #[test]
+fn pax_and_gnu_metadata_headers_reject_links_global_overrides_and_windows_paths() {
+    let temp = TempRoot::new("metadata-security");
+
+    // PAX linkpath is rejected.
+    let mut tar = Vec::new();
+    append_tar_entry(
+        &mut tar,
+        b"PaxHeaders/link",
+        b'x',
+        &pax_payload(&[("linkpath", "../outside")]),
+    );
+    append_tar_entry(&mut tar, b"safe.txt", b'0', b"bad");
+    let bytes = finish_tarball(tar);
+    let err = super::download::unpack_and_verify(
+        &write_tarball(temp.path(), "pax-linkpath.tgz", &bytes),
+        &temp.path().join("pax-linkpath-stage"),
+        &archive_tree_spec(&bytes, &["safe.txt"]),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("tar link paths are not allowed"), "{err}");
+
+    // PAX global header (`b'g'`) rejects path/size overrides.
+    for (key, value) in [("path", "site-packages/a.py"), ("size", "4")] {
+        let mut tar = Vec::new();
+        append_tar_entry(
+            &mut tar,
+            b"PaxHeaders/global",
+            b'g',
+            &pax_payload(&[(key, value)]),
+        );
+        append_tar_entry(&mut tar, b"safe.txt", b'0', b"good");
+        let bytes = finish_tarball(tar);
+        let err = super::download::unpack_and_verify(
+            &write_tarball(temp.path(), &format!("pax-global-{key}.tgz"), &bytes),
+            &temp.path().join(format!("pax-global-{key}-stage")),
+            &archive_tree_spec(&bytes, &["safe.txt"]),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("global tar path and size overrides are not supported"),
+            "{key}: {err}"
+        );
+    }
+
+    // Benign PAX global header (`b'g'` with mtime only) is permitted.
+    let mut tar = Vec::new();
+    append_tar_entry(
+        &mut tar,
+        b"PaxHeaders/global",
+        b'g',
+        &pax_payload(&[("mtime", "1700000000")]),
+    );
+    append_tar_entry(&mut tar, b"safe.txt", b'0', b"good");
+    let bytes = finish_tarball(tar);
+    let staging = temp.path().join("pax-global-benign-stage");
+    super::download::unpack_and_verify(
+        &write_tarball(temp.path(), "pax-global-benign.tgz", &bytes),
+        &staging,
+        &archive_tree_spec(&bytes, &["safe.txt"]),
+    )
+    .expect("benign global PAX header should be accepted");
+    assert_eq!(std::fs::read(staging.join("safe.txt")).unwrap(), b"good");
+
+    // GNU hard-link metadata (`b'K'`) is rejected.
+    let mut tar = Vec::new();
+    append_tar_entry(&mut tar, b"GNUHeaders/link", b'K', b"target.txt\0");
+    append_tar_entry(&mut tar, b"safe.txt", b'0', b"bad");
+    let bytes = finish_tarball(tar);
+    let err = super::download::unpack_and_verify(
+        &write_tarball(temp.path(), "gnu-k.tgz", &bytes),
+        &temp.path().join("gnu-k-stage"),
+        &archive_tree_spec(&bytes, &["safe.txt"]),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("tar hard-link metadata is not allowed"),
+        "{err}"
+    );
+
+    // GNU `b'L'` and PAX `b'x'` reject Windows drive letters, backslashes, and trailing spaces.
+    for (idx, bad_path) in [
+        "C:site-packages/a.py",
+        "site-packages\\evil.py",
+        "site-packages/trailing ",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut long_name = bad_path.as_bytes().to_vec();
+        long_name.push(0);
+        let mut tar = Vec::new();
+        append_tar_entry(&mut tar, b"GNUHeaders/entry", b'L', &long_name);
+        append_tar_entry(&mut tar, b"safe.txt", b'0', b"bad");
+        let bytes = finish_tarball(tar);
+        let err = super::download::unpack_and_verify(
+            &write_tarball(temp.path(), &format!("gnu-win-{idx}.tgz"), &bytes),
+            &temp.path().join(format!("gnu-win-{idx}-stage")),
+            &archive_tree_spec(&bytes, &["safe.txt"]),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("unsafe tar path"), "GNU {bad_path}: {err}");
+
+        let mut tar = Vec::new();
+        append_tar_entry(
+            &mut tar,
+            b"PaxHeaders/entry",
+            b'x',
+            &pax_payload(&[("path", bad_path)]),
+        );
+        append_tar_entry(&mut tar, b"safe.txt", b'0', b"bad");
+        let bytes = finish_tarball(tar);
+        let err = super::download::unpack_and_verify(
+            &write_tarball(temp.path(), &format!("pax-win-{idx}.tgz"), &bytes),
+            &temp.path().join(format!("pax-win-{idx}-stage")),
+            &archive_tree_spec(&bytes, &["safe.txt"]),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("unsafe tar path"), "PAX {bad_path}: {err}");
+    }
+}
+
+#[test]
 fn exact_size_and_sha256_mismatches_are_rejected() {
     let temp = TempRoot::new("mismatch");
     let content = b"valid bytes";

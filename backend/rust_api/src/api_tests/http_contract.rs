@@ -184,3 +184,48 @@ async fn job_creation_rejects_disallowed_credential_references() {
             .contains("credential_ref"));
     }
 }
+
+#[tokio::test]
+async fn cancel_endpoint_returns_actual_succeeded_status_on_terminal_race() {
+    let state = test_state("cancel-terminal-race");
+    let job_id = "job-cancel-terminal-race";
+    let mut input = crate::models::request::CreateJobInput::default();
+    input.workflow = crate::models::domain::WorkflowKind::Book;
+    input.runtime.job_id = job_id.to_string();
+    let mut job = crate::models::domain::JobSnapshot::new(
+        job_id.to_string(),
+        input,
+        vec!["noop".to_string()],
+    );
+    job.status = crate::models::domain::JobStatusKind::Running;
+    state.db.save_job(&job).expect("seed running job");
+
+    // Hold canceled_jobs write lock so POST /cancel suspends after its initial
+    // status check, allowing the runner to finish as Succeeded in the race window.
+    let guard = state.canceled_jobs.write().await;
+    let app = build_app(state.clone());
+    let cancel_fut = app.oneshot(
+        Request::builder()
+            .method("POST")
+            .uri(format!("/api/v1/jobs/{job_id}/cancel"))
+            .header("X-API-Key", "test-key")
+            .body(Body::empty())
+            .unwrap(),
+    );
+    let racer_fut = async {
+        let mut finished = state.db.get_job(job_id).expect("load job");
+        finished.status = crate::models::domain::JobStatusKind::Succeeded;
+        finished.stage = Some("finished".to_string());
+        finished.finished_at = Some(crate::models::domain::now_iso());
+        state.db.save_job(&finished).expect("persist succeeded job");
+        drop(guard);
+    };
+    let (response, _) = tokio::join!(cancel_fut, racer_fut);
+    let response = response.expect("cancel response");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = read_json(response).await;
+    assert_eq!(
+        body["data"]["status"], "succeeded",
+        "cancel endpoint must report real persisted Succeeded status instead of forging Canceled: {body}"
+    );
+}

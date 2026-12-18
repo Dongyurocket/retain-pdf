@@ -28,7 +28,7 @@ use self::execution::{collect_process_execution, ProcessExecution};
 use self::failure_ai_diagnosis::maybe_attach_ai_failure_diagnosis;
 #[cfg(test)]
 use self::io_support::should_continue_after_cancel;
-use self::startup::spawn_started_process;
+use self::startup::{spawn_started_process, SpawnOutcome};
 #[cfg(test)]
 use self::timeout_support::apply_timeout_failure;
 #[cfg(test)]
@@ -40,14 +40,18 @@ pub(crate) async fn execute_process_job(
     extra_cancel_job_ids: &[String],
 ) -> Result<JobRuntimeState> {
     let worker_runtime = deps.worker_process_runtime();
-    let (job, mut child) = spawn_started_process(
+    let (job, mut child) = match spawn_started_process(
         &deps.persist,
         &deps.canceled_jobs,
         &worker_runtime,
         job,
         extra_cancel_job_ids,
     )
-    .await?;
+    .await?
+    {
+        SpawnOutcome::Started(job, child) => (job, child),
+        SpawnOutcome::Canceled(canceled_job) => return Ok(canceled_job),
+    };
     let execution = collect_process_execution(
         &deps.persist,
         &deps.canceled_jobs,
@@ -577,5 +581,70 @@ print(json.dumps({{
         assert!(result.stdout.contains("\"translation\": \"[REDACTED]\""));
         assert!(result.stdout.contains("\"paddle\": \"[REDACTED]\""));
         assert!(result.stdout.contains("\"mineru\": \"\""));
+    }
+
+    #[tokio::test]
+    async fn execute_process_job_skips_spawn_and_preserves_canceled_status_when_precanceled() {
+        let state = test_state("precanceled-no-spawn");
+        let sentinel = state.config.project_root.join("spawned.sentinel");
+        let mut job = JobSnapshot::new(
+            "job-precanceled-child".to_string(),
+            CreateJobInput::default(),
+            vec![
+                "python".to_string(),
+                "-c".to_string(),
+                format!(
+                    "open({:?}, 'w', encoding='utf-8').write('spawned')",
+                    sentinel.to_string_lossy()
+                ),
+            ],
+        )
+        .into_runtime();
+        job.request_payload.runtime.job_id = job.job_id.clone();
+        job.status = JobStatusKind::Canceled;
+        job.stage = Some("canceled".to_string());
+        persist_runtime_job_with_resources(
+            state.db.as_ref(),
+            &state.config.data_root,
+            &state.config.output_root,
+            &job,
+        )
+        .expect("persist canceled job");
+        state
+            .canceled_jobs
+            .write()
+            .await
+            .insert("parent-job-canceled".to_string());
+
+        let finished = execute_process_job(
+            ProcessRuntimeDeps::new(
+                state.config.clone(),
+                state.db.clone(),
+                state.canceled_jobs.clone(),
+                state.job_slots.clone(),
+            ),
+            job,
+            &["parent-job-canceled".to_string()],
+        )
+        .await
+        .expect("execute precanceled process job");
+
+        assert_eq!(finished.status, JobStatusKind::Canceled);
+        assert_eq!(finished.stage.as_deref(), Some("canceled"));
+        assert_eq!(finished.pid, None);
+        assert!(
+            !sentinel.exists(),
+            "worker process must never be spawned when job or parent is already canceled"
+        );
+        let persisted = state
+            .db
+            .get_job("job-precanceled-child")
+            .expect("load persisted job");
+        assert_eq!(
+            persisted.status,
+            JobStatusKind::Canceled,
+            "DB status must not be clobbered back to Running"
+        );
+        let _ = fs::remove_dir_all(&state.config.project_root);
     }
 }

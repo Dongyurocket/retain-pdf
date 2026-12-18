@@ -169,6 +169,17 @@ async fn run_job_with_ocr(
     sync_parent_with_ocr_child(&mut parent_job, &ocr_finished);
     record_ocr_child_finished(&deps, &parent_job, &ocr_finished);
 
+    if super::cancel_registry::is_job_canceled(
+        deps.db.as_ref(),
+        deps.canceled_jobs.as_ref(),
+        &parent_job.job_id,
+        &[],
+    )
+    .await
+    {
+        parent_job.status = JobStatusKind::Canceled;
+    }
+
     if finalize_parent_after_ocr(&mut parent_job, &ocr_finished, now_iso())? {
         return Ok(parent_job);
     }

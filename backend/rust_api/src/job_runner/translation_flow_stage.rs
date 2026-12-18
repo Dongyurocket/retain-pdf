@@ -120,6 +120,17 @@ pub(super) async fn run_render_stage_after_translation(
         crate::runtime_assets::RENDER_WAIT,
     )
     .await;
+    if crate::job_runner::cancel_registry::is_job_canceled(
+        deps.db.as_ref(),
+        deps.canceled_jobs.as_ref(),
+        &job.job_id,
+        &[],
+    )
+    .await
+    {
+        crate::job_runner::cancel_registry::mark_job_canceled(&mut job, None, false, None);
+        return Ok(job);
+    }
     job.command = build_worker_stage_command(
         &deps.worker_command_runtime(),
         &job.request_payload,

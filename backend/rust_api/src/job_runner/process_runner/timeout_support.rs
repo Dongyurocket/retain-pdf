@@ -203,9 +203,47 @@ mod tests {
     #[test]
     fn default_timeout_for_other_workflows_is_unchanged() {
         for workflow in [WorkflowKind::Ocr, WorkflowKind::Render] {
+            for pages in [41, 89, 500] {
+                assert_eq!(
+                    effective_worker_timeout_secs(1800, Some(120), &workflow, Some(pages)),
+                    1800,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_request_timeout_fallback_and_page_scaling_exact_boundaries() {
+        // Legacy request timeout fallback applies strictly on [60, 300].
+        assert_eq!(
+            effective_worker_timeout_secs(59, Some(59), &WorkflowKind::Book, Some(89)),
+            59,
+        );
+        assert_eq!(
+            effective_worker_timeout_secs(60, Some(60), &WorkflowKind::Book, Some(89)),
+            4005,
+        );
+        assert_eq!(
+            effective_worker_timeout_secs(300, Some(300), &WorkflowKind::Book, Some(89)),
+            4005,
+        );
+        assert_eq!(
+            effective_worker_timeout_secs(301, Some(301), &WorkflowKind::Book, Some(89)),
+            301,
+        );
+
+        // Page scaling boundaries: 40 -> 1800, 41 -> 1845, 319 -> 14355, 320 -> 14400, 321 -> 14400.
+        for (pages, expected) in [
+            (40, 1800),
+            (41, 1845),
+            (319, 14_355),
+            (320, 14_400),
+            (321, 14_400),
+        ] {
             assert_eq!(
-                effective_worker_timeout_secs(1800, Some(120), &workflow, Some(89)),
-                1800,
+                effective_worker_timeout_secs(1800, Some(120), &WorkflowKind::Book, Some(pages)),
+                expected,
+                "pages={pages}"
             );
         }
     }

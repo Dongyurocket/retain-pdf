@@ -1,6 +1,5 @@
 use crate::error::AppError;
 use crate::models::api::JobSubmissionView;
-use crate::models::domain::JobStatusKind;
 
 use super::super::super::control::cancel_job as cancel_job_service;
 use super::super::super::query::load_job_or_404;
@@ -22,11 +21,7 @@ impl<'a> JobsFacade<'a> {
         };
         ensure_cancelable(&job)?;
         let job = cancel_job_service(&self.command.control, job_id, ocr_only).await?;
-        let status = if ocr_only {
-            job.status.clone()
-        } else {
-            JobStatusKind::Canceled
-        };
+        let status = job.status.clone();
         Ok(self.build_submission_view(base_url, &job, status, job.workflow.clone()))
     }
 }

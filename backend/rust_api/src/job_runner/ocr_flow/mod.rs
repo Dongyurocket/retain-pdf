@@ -4,8 +4,8 @@ use crate::worker_command::{build_ocr_command, build_worker_stage_command, Worke
 use anyhow::Result;
 
 use super::{
-    clear_canceled_runtime_artifacts, clear_job_failure, execute_process_job, job_artifacts_mut,
-    sync_runtime_state, ProcessRuntimeDeps,
+    clear_job_failure, execute_process_job, job_artifacts_mut, sync_runtime_state,
+    ProcessRuntimeDeps,
 };
 
 #[cfg(test)]
@@ -35,7 +35,7 @@ mod support;
 mod transport;
 mod workspace;
 
-use super::cancel_registry::is_cancel_requested_with_registry;
+use super::cancel_registry::{is_job_canceled, mark_job_canceled};
 use polling::should_stop_polling;
 use provider_transport::execute_provider_transport;
 pub use support::sync_parent_with_ocr_child;
@@ -62,21 +62,17 @@ pub async fn execute_ocr_job(
         Err(err) => {
             // OCR children run inline, outside the top-level lifecycle error handler.
             let mut job = deps.db.get_job(&job_id)?.into_runtime();
-            let parent_canceled = if let Some(parent_id) = parent_job_id.as_deref() {
-                is_cancel_requested_with_registry(deps.canceled_jobs.as_ref(), parent_id).await
-                    || deps.db.get_job(parent_id)?.status == JobStatusKind::Canceled
-            } else {
-                false
-            };
-            if parent_canceled
-                || job.status == JobStatusKind::Canceled
-                || is_cancel_requested_with_registry(deps.canceled_jobs.as_ref(), &job_id).await
+            let extra_cancel: Vec<String> = parent_job_id.iter().cloned().collect();
+            if job.status == JobStatusKind::Canceled
+                || is_job_canceled(
+                    deps.db.as_ref(),
+                    deps.canceled_jobs.as_ref(),
+                    &job_id,
+                    &extra_cancel,
+                )
+                .await
             {
-                job.status = JobStatusKind::Canceled;
-                job.stage = Some("canceled".to_string());
-                job.stage_detail = Some("OCR task canceled".to_string());
-                clear_canceled_runtime_artifacts(&mut job);
-                clear_job_failure(&mut job);
+                mark_job_canceled(&mut job, Some("OCR task canceled"), true, None);
             } else {
                 super::append_error_chain_log(&mut job, &err);
                 let detail = super::format_error_chain(&err);
@@ -84,12 +80,12 @@ pub async fn execute_ocr_job(
                 job.stage = Some("failed".to_string());
                 job.stage_detail = Some(detail.clone());
                 job.error = Some(detail);
+                job.pid = None;
+                job.updated_at = now_iso();
+                job.finished_at = Some(now_iso());
                 super::refresh_job_failure(&mut job);
+                sync_runtime_state(&mut job);
             }
-            job.pid = None;
-            job.updated_at = now_iso();
-            job.finished_at = Some(now_iso());
-            sync_runtime_state(&mut job);
             save_ocr_job(&deps, &job, parent_job_id.as_deref()).await?;
             Ok(job)
         }
@@ -103,15 +99,12 @@ async fn execute_ocr_job_inner(
     parent_job_id: Option<String>,
 ) -> Result<JobRuntimeState> {
     if should_stop_polling(&deps, &job.job_id, parent_job_id.as_deref()).await {
-        job.status = JobStatusKind::Canceled;
-        job.stage = Some("canceled".to_string());
-        job.stage_detail = Some("OCR task canceled before provider request".to_string());
-        job.pid = None;
-        job.updated_at = now_iso();
-        job.finished_at = Some(now_iso());
-        clear_canceled_runtime_artifacts(&mut job);
-        clear_job_failure(&mut job);
-        sync_runtime_state(&mut job);
+        mark_job_canceled(
+            &mut job,
+            Some("OCR task canceled before provider request"),
+            true,
+            None,
+        );
         save_ocr_job(&deps, &job, parent_job_id.as_deref()).await?;
         return Ok(job);
     }
@@ -148,7 +141,8 @@ async fn execute_ocr_job_inner(
     save_ocr_job(&deps, &job, parent_job_id.as_deref()).await?;
 
     if is_command_provider {
-        return execute_process_job(deps, job, &[]).await;
+        let extra_cancel_ids: Vec<String> = parent_job_id.into_iter().collect();
+        return execute_process_job(deps, job, &extra_cancel_ids).await;
     }
 
     let source_pdf_path = match execute_provider_transport(
@@ -168,14 +162,7 @@ async fn execute_ocr_job_inner(
     };
 
     if should_stop_polling(&deps, &job.job_id, parent_job_id.as_deref()).await {
-        job.status = JobStatusKind::Canceled;
-        job.stage = Some("canceled".to_string());
-        job.stage_detail = Some("OCR 任务已取消".to_string());
-        job.updated_at = now_iso();
-        job.finished_at = Some(now_iso());
-        clear_canceled_runtime_artifacts(&mut job);
-        clear_job_failure(&mut job);
-        sync_runtime_state(&mut job);
+        mark_job_canceled(&mut job, Some("OCR 任务已取消"), true, None);
         save_ocr_job(&deps, &job, parent_job_id.as_deref()).await?;
         return Ok(job);
     }
@@ -207,7 +194,8 @@ async fn execute_ocr_job_inner(
     sync_runtime_state(&mut job);
     save_ocr_job(&deps, &job, parent_job_id.as_deref()).await?;
 
-    execute_process_job(deps, job, &[]).await
+    let extra_cancel_ids: Vec<String> = parent_job_id.into_iter().collect();
+    execute_process_job(deps, job, &extra_cancel_ids).await
 }
 
 #[cfg(test)]

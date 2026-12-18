@@ -3,25 +3,16 @@ use std::time::Instant;
 use anyhow::{anyhow, Result};
 use tokio::time::{sleep, Duration};
 
-use super::super::cancel_registry::is_cancel_requested_any;
+use super::super::cancel_registry::is_job_canceled;
 use crate::job_runner::ProcessRuntimeDeps;
-use crate::models::domain::JobStatusKind;
 
 pub(super) async fn should_stop_polling(
     deps: &ProcessRuntimeDeps,
     job_id: &str,
     parent_job_id: Option<&str>,
 ) -> bool {
-    let extra = parent_job_id
-        .map(str::to_string)
-        .into_iter()
-        .collect::<Vec<_>>();
-    if is_cancel_requested_any(deps.canceled_jobs.as_ref(), job_id, &extra).await {
-        return true;
-    }
-    parent_job_id
-        .and_then(|id| deps.db.get_job(id).ok())
-        .is_some_and(|job| job.status == JobStatusKind::Canceled)
+    let extra: Vec<String> = parent_job_id.map(str::to_string).into_iter().collect();
+    is_job_canceled(deps.db.as_ref(), deps.canceled_jobs.as_ref(), job_id, &extra).await
 }
 
 pub(super) async fn wait_next_poll_or_timeout<M>(

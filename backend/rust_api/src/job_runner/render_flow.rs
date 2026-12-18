@@ -18,6 +18,18 @@ pub(super) async fn run_render_job_from_artifacts(
         crate::runtime_assets::RENDER_WAIT,
     )
     .await;
+    if super::cancel_registry::is_job_canceled(
+        deps.db.as_ref(),
+        deps.canceled_jobs.as_ref(),
+        &job.job_id,
+        &[],
+    )
+    .await
+    {
+        let mut job = job;
+        super::cancel_registry::mark_job_canceled(&mut job, None, false, None);
+        return Ok(job);
+    }
     let (mut job, render_inputs) = prepare_render_job_from_artifacts(&deps, job)?;
     let job_paths = crate::storage_paths::build_job_paths(&deps.persist.output_root, &job.job_id)?;
 

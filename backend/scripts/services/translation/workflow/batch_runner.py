@@ -310,18 +310,22 @@ def run_translation_batches_parallel(
     try:
         while completed < total_batches:
             try:
-                _queue_name, _batch_index, batch, translated, exc = result_queue.get(timeout=0.5)
+                first_result = result_queue.get(timeout=0.5)
             except Empty:
                 if worker_futures and all(future.done() for future in worker_futures):
-                    failed_workers = [future for future in worker_futures if future.exception() is not None]
-                    if failed_workers:
-                        raise failed_workers[0].exception()
-                    raise RuntimeError(
-                        f"translation worker queues stopped early: completed={completed} total={total_batches}"
-                    )
-                continue
+                    try:
+                        first_result = result_queue.get_nowait()
+                    except Empty:
+                        failed_workers = [future for future in worker_futures if future.exception() is not None]
+                        if failed_workers:
+                            raise failed_workers[0].exception()
+                        raise RuntimeError(
+                            f"translation worker queues stopped early: completed={completed} total={total_batches}"
+                        )
+                else:
+                    continue
             drained = _drain_available_results(
-                (_queue_name, _batch_index, batch, translated, exc),
+                first_result,
                 result_queue,
             )
             apply_started = time.perf_counter()

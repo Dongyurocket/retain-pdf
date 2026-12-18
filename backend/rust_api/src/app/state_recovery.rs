@@ -20,6 +20,8 @@ use crate::models::domain::{now_iso, JobFailureInfo, JobStatusKind};
 /// pid's own group rather than anything else on the system, and this only
 /// runs once at startup against jobs the DB itself says were left running.
 enum StaleReason {
+    /// Job was left waiting in `Queued` when the server stopped.
+    Queued,
     /// No pid was ever recorded for this job.
     NoPid,
     /// The recorded pid is no longer alive.
@@ -32,11 +34,21 @@ enum StaleReason {
 
 pub(super) fn reconcile_stale_running_jobs(config: &AppConfig, db: &Db) -> Result<usize> {
     let running_jobs = db.list_job_process_records_with_status(&JobStatusKind::Running)?;
-    let (reconciled, failed) = reconcile_each(running_jobs, |job_record| {
-        let reason = match job_record.pid {
-            Some(pid) if worker_process_exists(pid) => StaleReason::Orphaned(pid),
-            Some(pid) => StaleReason::Dead(pid),
-            None => StaleReason::NoPid,
+    let queued_jobs = db.list_job_process_records_with_status(&JobStatusKind::Queued)?;
+    let stale_jobs: Vec<_> = running_jobs
+        .into_iter()
+        .map(|record| (record, false))
+        .chain(queued_jobs.into_iter().map(|record| (record, true)))
+        .collect();
+    let (reconciled, failed) = reconcile_each(stale_jobs, |(job_record, was_queued)| {
+        let reason = if *was_queued {
+            StaleReason::Queued
+        } else {
+            match job_record.pid {
+                Some(pid) if worker_process_exists(pid) => StaleReason::Orphaned(pid),
+                Some(pid) => StaleReason::Dead(pid),
+                None => StaleReason::NoPid,
+            }
         };
 
         if let StaleReason::Orphaned(pid) = reason {
@@ -56,23 +68,36 @@ pub(super) fn reconcile_stale_running_jobs(config: &AppConfig, db: &Db) -> Resul
             }
         }
 
-        let (detail, failure_category, failure_code) = match reason {
+        let (detail, failure_category, failure_code, stage_detail, summary) = match reason {
+            StaleReason::Queued => (
+                "后端启动时发现遗留 queued 任务，原排队执行器已不在运行".to_string(),
+                "worker_process_missing",
+                "worker_process_missing",
+                "startup stale queued job recovered",
+                "后端启动时回收了遗留 queued 任务",
+            ),
             StaleReason::Orphaned(pid) => (
                 format!(
                     "后端启动时发现遗留 running 任务，worker 进程 {pid} 仍在运行（孤儿进程），已终止该进程"
                 ),
                 "worker_orphaned_after_restart",
                 "worker_orphaned_after_restart",
+                "startup stale running job recovered",
+                "后端启动时回收了遗留 running 任务",
             ),
             StaleReason::Dead(pid) => (
                 format!("后端启动时发现遗留 running 任务，但 worker 进程 {pid} 已不存在"),
                 "worker_process_missing",
                 "worker_process_missing",
+                "startup stale running job recovered",
+                "后端启动时回收了遗留 running 任务",
             ),
             StaleReason::NoPid => (
                 "后端启动时发现遗留 running 任务，但未记录 worker pid".to_string(),
                 "worker_process_missing",
                 "worker_process_missing",
+                "startup stale running job recovered",
+                "后端启动时回收了遗留 running 任务",
             ),
         };
         let timestamp = now_iso();
@@ -81,7 +106,7 @@ pub(super) fn reconcile_stale_running_jobs(config: &AppConfig, db: &Db) -> Resul
                 job.append_log(&format!("ERROR: {detail}"));
                 job.status = JobStatusKind::Failed;
                 job.stage = Some("failed".to_string());
-                job.stage_detail = Some("startup stale running job recovered".to_string());
+                job.stage_detail = Some(stage_detail.to_string());
                 job.error = Some(detail.clone());
                 job.updated_at = timestamp.clone();
                 job.finished_at = Some(timestamp.clone());
@@ -96,7 +121,7 @@ pub(super) fn reconcile_stale_running_jobs(config: &AppConfig, db: &Db) -> Resul
                     failure_category: Some("internal".to_string()),
                     provider_stage: None,
                     provider_code: None,
-                    summary: "后端启动时回收了遗留 running 任务".to_string(),
+                    summary: summary.to_string(),
                     root_cause: Some(detail.clone()),
                     retryable: true,
                     upstream_host: None,

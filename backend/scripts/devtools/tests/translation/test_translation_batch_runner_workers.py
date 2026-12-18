@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import sys
+from concurrent.futures import wait as wait_futures
 from pathlib import Path
+from queue import Empty, Queue
 import threading
 import time
 
@@ -356,3 +358,290 @@ def test_parallel_batch_runner_steals_fast_backlog_without_exceeding_caps(
     assert all(item["final_status"] == "translated" for item in payload)
     assert flush_state.progress[-1][0] == total_batches
     assert flush_state.final_flushed
+
+
+def test_parallel_batch_runner_drains_result_enqueued_on_timeout_boundary(monkeypatch) -> None:
+    batches = [[{"item_id": "b0", "page_idx": 0, "source_text": "hello"}]]
+    payload = [{"item_id": "b0", "page_idx": 0, "source_text": "hello", "translated_text": ""}]
+    allow_worker_finish = threading.Event()
+    captured_futures = []
+    original_start_workers = batch_runner._start_translation_queue_workers
+
+    def _capturing_start_workers(**kwargs):
+        executor, futures = original_start_workers(**kwargs)
+        captured_futures.extend(futures)
+        return executor, futures
+
+    class _TimeoutBoundaryQueue(Queue):
+        def __init__(self) -> None:
+            super().__init__()
+            self._simulated_timeout = False
+
+        def get(self, block: bool = True, timeout: float | None = None):
+            if timeout is not None and not self._simulated_timeout:
+                self._simulated_timeout = True
+                allow_worker_finish.set()
+                _done, not_done = wait_futures(captured_futures, timeout=2.0)
+                assert not not_done
+                assert not self.empty()
+                raise Empty
+            return super().get(block=block, timeout=timeout)
+
+    def _translate(batch, **_kwargs):
+        assert allow_worker_finish.wait(timeout=2.0)
+        item_id = batch[0]["item_id"]
+        return {item_id: {"decision": "translate", "translated_text": f"译{item_id}", "final_status": "translated"}}
+
+    monkeypatch.setattr(batch_runner, "Queue", _TimeoutBoundaryQueue)
+    monkeypatch.setattr(batch_runner, "_start_translation_queue_workers", _capturing_start_workers)
+    monkeypatch.setattr(batch_runner, "translate_batch", _translate)
+
+    flush_state = _FlushState()
+    applier = TranslationResultApplier(
+        flat_payload=payload,
+        item_to_page={"b0": 0},
+        duplicate_items_by_rep_id={},
+        flush_state=flush_state,
+        memory_store=None,
+    )
+
+    batch_runner.run_translation_batches_parallel(
+        batched_fast_batches=batches,
+        single_fast_batches=[],
+        single_slow_batches=[],
+        queue_workers={"batched_fast": 1, "single_fast": 0, "single_slow": 0},
+        api_key="sk-test",
+        model="deepseek-chat",
+        base_url="https://example.test",
+        domain_guidance="",
+        mode="plain",
+        translation_context=None,
+        memory_store=None,
+        result_applier=applier,
+        flush_state=flush_state,
+    )
+
+    assert payload[0]["translated_text"] == "译b0"
+    assert payload[0]["final_status"] == "translated"
+    assert flush_state.progress[-1] == (1, {0}, "translation_batches")
+    assert flush_state.final_flushed is True
+
+
+def test_parallel_batch_runner_single_fast_workers_steal_all_batched_fast_when_batched_workers_zero(
+    monkeypatch,
+) -> None:
+    batched_fast_batches = [
+        [
+            {"item_id": f"bf-{batch_idx}-{offset}", "page_idx": batch_idx, "source_text": f"B{batch_idx}-{offset}"}
+            for offset in range(2)
+        ]
+        for batch_idx in range(4)
+    ]
+    single_fast_batches = [
+        [{"item_id": f"sf-{index}", "page_idx": index + 10, "source_text": f"S{index}"}]
+        for index in range(3)
+    ]
+    payload = [
+        dict(item, translated_text="")
+        for batch in (*batched_fast_batches, *single_fast_batches)
+        for item in batch
+    ]
+    expected_ids = [item["item_id"] for item in payload]
+    lock = threading.Lock()
+    seen_ids: list[str] = []
+    active = 0
+    peak_active = 0
+
+    def _translate(batch, **_kwargs):
+        nonlocal active, peak_active
+        with lock:
+            active += 1
+            peak_active = max(peak_active, active)
+            seen_ids.extend(item["item_id"] for item in batch)
+        try:
+            return {
+                item["item_id"]: {
+                    "decision": "translate",
+                    "translated_text": f"译{item['item_id']}",
+                    "final_status": "translated",
+                }
+                for item in batch
+            }
+        finally:
+            with lock:
+                active -= 1
+
+    monkeypatch.setattr(batch_runner, "translate_batch", _translate)
+    flush_state = _FlushState()
+    applier = TranslationResultApplier(
+        flat_payload=payload,
+        item_to_page={item["item_id"]: item["page_idx"] for item in payload},
+        duplicate_items_by_rep_id={},
+        flush_state=flush_state,
+        memory_store=None,
+    )
+
+    batch_runner.run_translation_batches_parallel(
+        batched_fast_batches=batched_fast_batches,
+        single_fast_batches=single_fast_batches,
+        single_slow_batches=[],
+        queue_workers={"batched_fast": 0, "single_fast": 2, "single_slow": 0},
+        api_key="sk-test",
+        model="deepseek-chat",
+        base_url="https://example.test",
+        domain_guidance="",
+        mode="plain",
+        translation_context=None,
+        memory_store=None,
+        result_applier=applier,
+        flush_state=flush_state,
+    )
+
+    assert peak_active <= 2
+    assert len(seen_ids) == len(expected_ids)
+    assert set(seen_ids) == set(expected_ids)
+    assert all(item["final_status"] == "translated" for item in payload)
+    assert all(item["translated_text"] == f"译{item['item_id']}" for item in payload)
+    assert flush_state.progress[-1][0] == len(batched_fast_batches) + len(single_fast_batches)
+    assert flush_state.final_flushed is True
+
+
+def test_parallel_batch_runner_both_fast_queues_non_empty_empty_slow_no_drops_or_duplicates(
+    monkeypatch,
+) -> None:
+    batched_fast_batches = [
+        [
+            {"item_id": f"bf-{batch_idx}-{offset}", "page_idx": batch_idx, "source_text": f"B{batch_idx}-{offset}"}
+            for offset in range(3)
+        ]
+        for batch_idx in range(5)
+    ]
+    single_fast_batches = [
+        [{"item_id": f"sf-{index}", "page_idx": index + 20, "source_text": f"S{index}"}]
+        for index in range(7)
+    ]
+    expected_ids = [
+        *(f"bf-{batch_idx}-{offset}" for batch_idx in range(5) for offset in range(3)),
+        *(f"sf-{index}" for index in range(7)),
+    ]
+    payload = [
+        dict(item, translated_text="")
+        for batch in (*batched_fast_batches, *single_fast_batches)
+        for item in batch
+    ]
+    lock = threading.Lock()
+    seen_ids: list[str] = []
+
+    def _translate(batch, **_kwargs):
+        with lock:
+            seen_ids.extend(item["item_id"] for item in batch)
+        return {
+            item["item_id"]: {
+                "decision": "translate",
+                "translated_text": f"译{item['item_id']}",
+                "final_status": "translated",
+            }
+            for item in batch
+        }
+
+    monkeypatch.setattr(batch_runner, "translate_batch", _translate)
+    flush_state = _FlushState()
+    applier = TranslationResultApplier(
+        flat_payload=payload,
+        item_to_page={item["item_id"]: item["page_idx"] for item in payload},
+        duplicate_items_by_rep_id={},
+        flush_state=flush_state,
+        memory_store=None,
+    )
+
+    batch_runner.run_translation_batches_parallel(
+        batched_fast_batches=batched_fast_batches,
+        single_fast_batches=single_fast_batches,
+        single_slow_batches=[],
+        queue_workers={"batched_fast": 2, "single_fast": 2, "single_slow": 1},
+        api_key="sk-test",
+        model="deepseek-chat",
+        base_url="https://example.test",
+        domain_guidance="",
+        mode="plain",
+        translation_context=None,
+        memory_store=None,
+        result_applier=applier,
+        flush_state=flush_state,
+    )
+
+    assert len(seen_ids) == len(expected_ids)
+    assert set(seen_ids) == set(expected_ids)
+    assert len(set(seen_ids)) == len(seen_ids)
+    assert all(item["final_status"] == "translated" for item in payload)
+    assert all(item["translated_text"] == f"译{item['item_id']}" for item in payload)
+    assert flush_state.progress[-1][0] == len(batched_fast_batches) + len(single_fast_batches)
+    assert flush_state.final_flushed is True
+
+
+@pytest.mark.parametrize(
+    ("batched_fast_batches", "single_fast_batches", "queue_workers"),
+    [
+        (
+            [[{"item_id": "bf-0", "page_idx": 0, "source_text": "B0"}]],
+            [],
+            {"batched_fast": 0, "single_fast": 0, "single_slow": 1},
+        ),
+        (
+            [],
+            [[{"item_id": "sf-0", "page_idx": 0, "source_text": "S0"}]],
+            {"batched_fast": 0, "single_fast": 0, "single_slow": 1},
+        ),
+        (
+            [[{"item_id": "bf-0", "page_idx": 0, "source_text": "B0"}]],
+            [[{"item_id": "sf-0", "page_idx": 1, "source_text": "S0"}]],
+            {"batched_fast": 0, "single_fast": 0, "single_slow": 0},
+        ),
+    ],
+)
+def test_parallel_batch_runner_rejects_fast_tasks_with_zero_fast_workers(
+    monkeypatch,
+    batched_fast_batches: list[list[dict]],
+    single_fast_batches: list[list[dict]],
+    queue_workers: dict[str, int],
+) -> None:
+    payload = [
+        dict(item, translated_text="")
+        for batch in (*batched_fast_batches, *single_fast_batches)
+        for item in batch
+    ]
+    called = False
+
+    def _translate(*_args, **_kwargs):
+        nonlocal called
+        called = True
+        return {}
+
+    monkeypatch.setattr(batch_runner, "translate_batch", _translate)
+    flush_state = _FlushState()
+    applier = TranslationResultApplier(
+        flat_payload=payload,
+        item_to_page={item["item_id"]: item["page_idx"] for item in payload},
+        duplicate_items_by_rep_id={},
+        flush_state=flush_state,
+        memory_store=None,
+    )
+
+    with pytest.raises(ValueError, match="fast translation tasks require at least one fast worker"):
+        batch_runner.run_translation_batches_parallel(
+            batched_fast_batches=batched_fast_batches,
+            single_fast_batches=single_fast_batches,
+            single_slow_batches=[],
+            queue_workers=queue_workers,
+            api_key="sk-test",
+            model="deepseek-chat",
+            base_url="https://example.test",
+            domain_guidance="",
+            mode="plain",
+            translation_context=None,
+            memory_store=None,
+            result_applier=applier,
+            flush_state=flush_state,
+        )
+
+    assert called is False
