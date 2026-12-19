@@ -209,7 +209,19 @@ def _attach_layout_numbers(page: dict, summary: dict) -> None:
     blocks = [block for block in page.get("blocks", []) or [] if isinstance(block, dict)]
     formulas = [block for block in blocks if is_formula_block(block) and _bbox(block)]
     numbers = [block for block in blocks if is_formula_number_block(block) and not is_formula_block(block)]
-    summary["number_block_count"] += len(numbers)
+    # Give provider-labelled numbers priority. Plain text must be an isolated,
+    # parenthesized label alongside exactly one unnumbered display formula.
+    inferred = [
+        block for block in blocks
+        if block.get("sub_type") in {"text", "body"}
+        and _content(block).get("kind", block.get("type")) == "text"
+        and not is_formula_number_block(block)
+        and parse_number_text(_text(block), strict=True)
+        and _bbox(block)
+    ]
+    inferred_ids = {id(block) for block in inferred}
+    numbers.extend(inferred)
+    summary["number_block_count"] += len(numbers) - len(inferred)
     if not formulas or not numbers:
         return
     page_width, _page_height = _page_size(page, blocks)
@@ -228,6 +240,16 @@ def _attach_layout_numbers(page: dict, summary: dict) -> None:
             if found is None:
                 continue
             side, cost = found
+            if id(number) in inferred_ids:
+                center = (number_box[1] + number_box[3]) / 2
+                if not formula_box[1] <= center <= formula_box[3]:
+                    continue
+                if side != "right" or number_box[0] < formula_box[2] - 1:
+                    continue
+                if number_box[0] - formula_box[2] > page_width * .18:
+                    continue
+                if latex_tag_number(_text(formula)) or _content(formula).get("formula_number"):
+                    continue
             x_from, x_to = (
                 (formula_box[2], number_box[0])
                 if side == "right"
@@ -243,6 +265,8 @@ def _attach_layout_numbers(page: dict, summary: dict) -> None:
             ):
                 continue
             candidates.append((cost, formula, side))
+        if id(number) in inferred_ids and len(candidates) != 1:
+            continue
         if not candidates:
             _count_unpaired(summary, "no_candidate")
             continue
@@ -257,14 +281,27 @@ def _attach_layout_numbers(page: dict, summary: dict) -> None:
     by_number: dict[int, list[tuple[dict, dict, tuple[str, str], float]]] = {}
     for proposal in proposals:
         formula, number, _parsed, _cost = proposal
+        if id(number) in inferred_ids and id(formula) in by_formula:
+            if any(id(other[1]) not in inferred_ids for other in by_formula[id(formula)]):
+                continue
         by_formula.setdefault(id(formula), []).append(proposal)
         by_number.setdefault(id(number), []).append(proposal)
 
     for proposal in proposals:
         formula, number, parsed, _cost = proposal
+        if id(number) not in by_number:
+            continue
         if len(by_formula[id(formula)]) != 1 or len(by_number[id(number)]) != 1:
             _count_unpaired(summary, "contested")
             continue
+        if id(number) in inferred_ids:
+            number.update(sub_type="formula_number", structure_role="formula_number", semantic_role="metadata")
+            number.setdefault("policy", {}).update(translate=False, translate_reason="paired_formula_number")
+            number.setdefault("metadata", {}).update(
+                semantic_role="metadata", structure_role="formula_number", policy_translate=False,
+            )
+            number["tags"] = sorted(set(number.get("tags") or []) | {"formula_number", "skip_translation"})
+            summary["number_block_count"] += 1
         tagged = latex_tag_number(_text(formula))
         _attach(
             formula,

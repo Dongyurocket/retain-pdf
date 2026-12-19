@@ -220,6 +220,8 @@ def same_page(a: dict, b: dict) -> bool:
 
 
 def eligible(item: dict) -> bool:
+    if item.get("policy_translate") is False:
+        return False
     if (
         str(item.get("translation_group_strategy", "") or "").strip() == "aggregate_geometry"
         or not item_is_bodylike(item)

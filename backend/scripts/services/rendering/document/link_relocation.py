@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
+import unicodedata
 
 import fitz
 import pikepdf
@@ -46,7 +47,17 @@ def _in_rect(chars: list[_Char], rect: fitz.Rect) -> list[_Char]:
 
 
 def _anchor_pattern(text: str, destination: str) -> str:
+    text = unicodedata.normalize("NFKC", text).strip()
     numbers = re.findall(r"\d+", text)
+    short_figure = re.fullmatch(r"f(\d+)", destination, re.I)
+    if short_figure:
+        figure = re.fullmatch(r"(?:fig(?:ure)?s?\.?\s*)?(\d+)[a-z]?", text, re.I)
+        if not figure or figure[1] != short_figure[1]:
+            return r"(?P<anchor>(?!))"
+        label = re.escape(figure[1])
+        if text[0].isdigit():
+            return r"图\s*(?P<anchor>" + label + r")(?!\d)"
+        return r"(?P<anchor>图)\s*" + label + r"(?!\d)"
     if re.match(r"Fig(?:ure)?\.?", text, re.I) and numbers:
         return r"(?P<anchor>图)\s*" + re.escape(numbers[0]) + r"(?!\d)"
     if re.match(r"Tables?", text, re.I) and numbers:
@@ -282,7 +293,8 @@ def relocate_translated_links(
                 if not anchor:
                     unchanged += 1
                     continue
-                if re.fullmatch(r"Fig(?:ure)?\.?|Tables?", anchor, re.I):
+                anchor = unicodedata.normalize("NFKC", anchor)
+                if re.fullmatch(r"Fig(?:ure)?s?\.?|Tables?", anchor, re.I):
                     nearby = [
                         (char, box)
                         for char, box in source_chars[page_index]

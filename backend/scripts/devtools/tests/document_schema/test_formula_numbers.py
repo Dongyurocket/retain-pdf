@@ -135,3 +135,17 @@ def test_pdf_text_layer_ignores_unrelated_prose_numbers(tmp_path: Path) -> None:
     assert "formula_number" not in normalized["pages"][0]["blocks"][0]["content"]
     validate_document_payload(normalized)
     assert normalized["derived"]["formula_numbers"]["numbered"]["ocr_crop"] == 0
+
+
+def test_only_uniquely_paired_plain_numbers_are_protected():
+    formula = _raw_block("formula", "display_formula", [150, 100, 350, 130], "x=y")
+    number = _raw_block("text", "body", [370, 104, 405, 126], "(A2)")
+    prose = _raw_block("text", "body", [50, 180, 90, 200], "(1)")
+    document = _document([formula, number, prose])
+    display, paired, free = document["pages"][0]["blocks"]
+    assert display["content"]["formula_number"]["label"] == "A2"
+    assert paired["policy"]["translate"] is False
+    assert free["sub_type"] == "body"
+    validate_document_payload(document)
+    contested = _document([formula, number, dict(number)])
+    assert all(b["sub_type"] == "body" for b in contested["pages"][0]["blocks"][1:])

@@ -12,6 +12,11 @@ def iter_page_specs(payload: dict) -> list[NormalizedPageSpec]:
     page_specs: list[NormalizedPageSpec] = []
     for page_index, page_payload in enumerate(layout_results):
         page_meta = pages_meta[page_index] if page_index < len(pages_meta) else {}
+        page_meta = dict(page_meta) if isinstance(page_meta, dict) else {}
+        if "_source_pages" in payload:
+            mapping = payload["_source_pages"] if isinstance(payload["_source_pages"], list) else []
+            source = mapping[page_index] if page_index < len(mapping) else None
+            page_meta["source_page_index"] = source - 1 if isinstance(source, int) and source > 0 else None
         page_specs.append(
             build_page_spec(
                 page_payload=page_payload or {},

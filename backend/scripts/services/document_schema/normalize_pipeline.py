@@ -14,6 +14,7 @@ from services.document_schema.version import DOCUMENT_SCHEMA_REPORT_FILE_NAME
 from services.document_schema.adapters import adapt_path_to_document_v1_with_report
 from services.document_schema.validator import build_validation_report
 from services.document_schema.reporting import build_normalization_summary
+from services.ocr_provider.paddle_normalize import mapped_paddle_payload
 from services.ocr_provider.paddle_normalize import post_rescale_rebuild_paddle_text_geometry
 from services.ocr_provider.paddle_normalize import rescale_document_geometry_to_pdf
 from services.pipeline_shared.io import save_json
@@ -66,6 +67,9 @@ def _refresh_report_for_final_document(report: dict, document: dict) -> dict:
     formula_numbers = (document.get("derived") or {}).get("formula_numbers")
     if isinstance(formula_numbers, dict):
         refreshed["formula_numbers"] = formula_numbers
+    gaps = (document.get("derived") or {}).get("empty_body_review")
+    if gaps:
+        refreshed["empty_body_review"] = gaps
     return refreshed
 
 
@@ -90,6 +94,7 @@ def main() -> None:
 
     normalized_document, normalization_report = adapt_path_to_document_v1_with_report(
         source_json_path=source_json_path,
+        payload=mapped_paddle_payload(source_pdf_path, source_json_path) if provider == "paddle" else None,
         document_id=job_dirs.root.name,
         provider=provider,
         provider_version=str(args.provider_version or ""),

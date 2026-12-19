@@ -13,6 +13,66 @@ export function dispatchStageRetry(stage: string, options: Record<string, unknow
   }));
 }
 
+export function FullRetry({ jobId, embedded = false, disabled = false, title = "" }: {
+  jobId: string; embedded?: boolean; disabled?: boolean; title?: string;
+}) {
+  const services = useHomeServices();
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const className = embedded ? "bd-job-status-retry-action" : "status-stage-retry-btn";
+
+  async function submit(current: boolean) {
+    setLoading(true);
+    setError("");
+    try {
+      const job = await fetchJobPayload(jobId, API_PREFIX) as Record<string, any>;
+      const source = job.request_payload;
+      if (!source?.ocr) throw new Error("无法读取原任务的页码范围");
+      const config = current
+        ? services.features.workflowFeature.buildTranslateJobConfig(source.ocr.page_ranges || "")
+        : source;
+      const { ocr, translation, render } = config;
+      if (!ocr || !translation || !render) throw new Error("任务参数不完整");
+      const summary = [current ? "按当前保存设置重跑" : "按原任务快照重跑",
+        "页码：" + (source.ocr.page_ranges || "全部"), "OCR：" + ocr.provider];
+      if (ocr.provider === "paddle") {
+        summary.push("模型：" + ocr.paddle_model);
+        const legacy = !current && source.ocr_defaults_version === 0;
+        if (legacy) summary.push("历史快照缺项按旧版默认值推断");
+        if (!current && ![0, 1].includes(source.ocr_defaults_version)) summary.push("版本未知，缺项按现行默认值推断");
+        if (ocr.paddle_model !== "PP-StructureV3") {
+          const fallback = legacy || ocr.paddle_model !== "PaddleOCR-VL-1.8";
+          for (const [key, label] of Object.entries({
+            restructure_pages: "跨页重组", relevel_titles: "标题层级重建", merge_tables: "跨页合表",
+          })) {
+            summary.push(label + "：" + ((ocr.options?.[key] ?? fallback) ? "开" : "关"));
+          }
+        }
+      }
+      summary.push("并发：" + (translation.workers || "自动"),
+        "术语表：" + (translation.glossary_id || (translation.glossary_inline_entry_count ? "内联" : "关闭")),
+        "排版：" + (render.engine || "默认"));
+      if (!globalThis.confirm(summary.join("\n"))) return;
+      await services.features.jobRuntimeFeature.retryStage("ocr", {
+        jobId, forceFullReprocess: true,
+        ...(current ? { overrides: { ocr, translation, render } } : {}),
+      });
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return <>
+    <button type="button" className={className} disabled={disabled || loading} title={title}
+      data-retry-stage="ocr" data-force-full-reprocess="true" onClick={() => submit(true)}>按当前设置重跑</button>
+    <button type="button" className={className} disabled={disabled || loading}
+      onClick={() => submit(false)}>按原快照重跑</button>
+    {error && <span role="alert">{error}</span>}
+  </>;
+}
+
 /** Additional stage actions, shared by the main status and library detail cards. */
 export function StageRetryTools({ stage, jobId = "", enabled = true }: {
   stage: string; jobId?: string; enabled?: boolean;

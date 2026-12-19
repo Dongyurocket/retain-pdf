@@ -365,3 +365,28 @@ def test_stream_decode_diagnostics_keep_only_last_error() -> None:
         "line_length": 20,
         "attempt": 2,
     }
+
+
+@pytest.mark.parametrize("limit, calls", [(1, 1), (2, 2), (5, 2)])
+def test_empty_done_is_compensated_at_most_once(limit, calls):
+    session = FakeSession([FakeStreamResponse([_done()]) for _ in range(3)])
+    with pytest.raises(client.EmptyCompletedStream):
+        _request_chat(session, max_attempts=limit)
+    assert session.calls == calls
+
+
+def test_empty_done_recovery_and_unterminated_eof():
+    diagnostics = TranslationRunDiagnostics(
+        provider_family="other", model="demo", base_url="https://gateway.example/v1",
+        configured_workers=1, configured_batch_size=1, configured_classify_batch_size=1,
+    )
+    session = FakeSession([FakeStreamResponse([_done()]), FakeStreamResponse([_content_event("ok"), _done()])])
+    assert _request_chat(session, max_attempts=2, diagnostics=diagnostics)[0] == "ok"
+    summary = diagnostics.build_summary()
+    assert summary["empty_streams"] == summary["empty_stream_retries"] == summary["empty_stream_recovered"] == 1
+    assert summary["empty_stream_failed"] == 0
+    for chunks in ([], [_event({"error": {"code": 401}}), _done()]):
+        session = FakeSession([FakeStreamResponse(chunks)])
+        with pytest.raises(ValueError):
+            _request_chat(session, max_attempts=3)
+        assert session.calls == 1

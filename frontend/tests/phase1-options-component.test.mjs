@@ -319,14 +319,25 @@ test("main status exposes thorough rerun and emits OCR plus forceFullReprocess",
     jobId: "rerun-source", status: "succeeded", stageKey: "done",
     stageRetryActions: { ocr: { stage: "ocr", canRetry: true } } });
   const stop = mount(StatusCardMain, services);
-  const events = [];
-  const listener = (event) => events.push(event.detail);
-  document.addEventListener(APP_EVENTS.retryStage, listener);
+  const calls = [];
+  const before = globalThis.confirm;
+  globalThis.confirm = () => true;
+  const probe = mockProbe(false, () => Response.json({ code: 0, data: { request_payload: {
+    ocr: { provider: "paddle", page_ranges: "5-7" }, translation: {}, render: {},
+  } } }));
+  services.features.jobRuntimeFeature.retryStage = (stage, options) => calls.push({ stage, ...options });
   try {
     await until(() => document.querySelector("[data-force-full-reprocess]"));
-    click(document.querySelector("[data-force-full-reprocess]"));
-    assert.deepEqual(events, [{ stage: "ocr", jobId: "rerun-source", forceFullReprocess: true }]);
-  } finally { stop(); services.dispose(); document.removeEventListener(APP_EVENTS.retryStage, listener); }
+    const button = document.querySelector("[data-force-full-reprocess]");
+    click(button);
+    await until(() => calls.length === 1 && !button.disabled);
+    assert.equal(calls[0].overrides.ocr.page_ranges, "5-7");
+    assert.equal(calls[0].forceFullReprocess, true);
+    assert.ok(calls[0].overrides.render && calls[0].overrides.translation);
+    click(button.nextElementSibling);
+    await until(() => calls.length === 2);
+    assert.deepEqual(calls[1], { stage: "ocr", jobId: "rerun-source", forceFullReprocess: true });
+  } finally { stop(); services.dispose(); probe.restore(); globalThis.confirm = before; }
 });
 
 
@@ -347,6 +358,9 @@ test("Paddle OCR disclosure identifies the selected model", async () => {
       await until(() => panel.querySelector(":scope > details > summary")?.textContent.includes(badge));
       const summary = panel.querySelector(":scope > details > summary");
       assert.match(summary.textContent, /高级参数/);
+      for (const key of ["merge_tables", "relevel_titles", "restructure_pages"]) {
+        assert.equal(panel.querySelector("#browser-paddle-option-" + key).checked, value !== "PaddleOCR-VL-1.8");
+      }
       assert.doesNotMatch(panel.textContent, /use_layout_deform|layout_split_formula|ocr_crop/);
     }
     model.value = "PP-StructureV3"; model.dispatchEvent(new Event("change", { bubbles: true }));

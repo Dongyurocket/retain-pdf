@@ -58,7 +58,14 @@ impl<'a> JobsFacade<'a> {
         request: RetryStageRequest,
     ) -> Result<RetryStageSubmissionView, AppError> {
         let _rerun_guard = lock_in_place_rerun()?;
-        if !request.mode.trim().is_empty() && request.mode.trim() != "from_stage" {
+        let current = request.mode == "current_settings";
+        if current {
+            if !request.create_new_job || !request.force_full_reprocess
+                || !matches!(request.stage, RetryStageKind::Ocr)
+            {
+                return Err(AppError::bad_request("current_settings requires a full OCR retry"));
+            }
+        } else if !request.mode.trim().is_empty() && request.mode.trim() != "from_stage" {
             return Err(AppError::bad_request(format!(
                 "unsupported retry mode: {}",
                 request.mode
@@ -119,7 +126,11 @@ impl<'a> JobsFacade<'a> {
         };
 
         let mut request_input = request_input;
-        apply_retry_overrides(&mut request_input, &request.overrides)?;
+        if current {
+            super::stage_retry_request::replace_current_settings(&mut request_input, &request.overrides)?;
+        } else {
+            apply_retry_overrides(&mut request_input, &request.overrides)?;
+        }
         if request.force_full_reprocess {
             request_input.ocr.no_cache = true;
             request_input

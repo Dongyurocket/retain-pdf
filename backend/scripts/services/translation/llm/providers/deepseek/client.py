@@ -398,11 +398,17 @@ def _iter_sse_data(response: requests.Response | Any) -> Iterator[bytes]:
     yield from _iter_sse_data_raw(response)
 
 
+class EmptyCompletedStream(ValueError):
+    """A complete SSE response ended without any output text."""
+
+
 def _read_streaming_chat_content(response: requests.Response | Any) -> tuple[str, dict | None]:
     chunks: list[str] = []
     usage: dict | None = None
     for payload in _iter_sse_data(response):
         if payload == b"[DONE]":
+            if not "".join(chunks).strip():
+                raise EmptyCompletedStream("Stream response did not contain any content.")
             break
         try:
             text = payload.decode("utf-8")
@@ -426,6 +432,8 @@ def _read_streaming_chat_content(response: requests.Response | Any) -> tuple[str
                 response=response,
                 payload=payload,
             )
+        if data.get("error"):
+            raise ValueError("Upstream returned an SSE error frame.")
         piece = _extract_stream_delta_text(data)
         if piece:
             chunks.append(piece)
@@ -514,6 +522,8 @@ def request_chat_content(
         body["response_format"] = active_response_format
 
     attempt_limit = max(1, int(max_attempts or HTTP_RETRY_ATTEMPTS))
+    empty_retry = False
+    initial_limit = attempt_limit
     dns_retry_limit = max(attempt_limit, DNS_RETRY_MIN_ATTEMPTS)
     attempt = 1
     while attempt <= attempt_limit:
@@ -559,6 +569,8 @@ def request_chat_content(
                 data: dict[str, Any] = response.json()
                 content = data["choices"][0]["message"]["content"]
                 usage = data.get("usage")
+            if diagnostics is not None and empty_retry:
+                diagnostics.record_empty_stream(empty=False, retry=False, recovered=True)
             if diagnostics is not None and isinstance(usage, dict):
                 diagnostics.record_token_usage(usage)
             if request_label:
@@ -619,6 +631,14 @@ def request_chat_content(
                     f"{request_label}: http failed attempt {attempt}/{attempt_limit} after {elapsed:.2f}s: {type(exc).__name__}: {exc}",
                     flush=True,
                 )
+            empty = isinstance(exc, EmptyCompletedStream)
+            compensate = empty and not empty_retry and attempt < min(initial_limit, attempt_limit)
+            if diagnostics is not None and (empty or empty_retry):
+                diagnostics.record_empty_stream(empty=empty, retry=compensate)
+            if empty_retry or (empty and not compensate):
+                raise
+            if compensate:
+                empty_retry = True
             if status_code in {401, 403, 402} or (
                 status_code == 429 and any(marker in response_text for marker in quota_markers)
             ) or business_failure_code:
@@ -651,7 +671,7 @@ def request_chat_content(
             # attempt; the next request must not reuse the poisoned session.
             if _should_drop_session_after_error(exc):
                 _drop_session(_request_session_key())
-            if attempt >= attempt_limit or not _is_retryable_http_error(exc):
+            if attempt >= attempt_limit or not (compensate or _is_retryable_http_error(exc)):
                 raise
             if dns_failure:
                 transport.clear_dns_cache_for_base_url(base_url)

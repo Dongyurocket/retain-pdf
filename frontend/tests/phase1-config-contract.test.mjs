@@ -139,3 +139,39 @@ test("original-parameter render retries also check the original rpr engine and d
     assert.equal(posts, 0);
   } finally { globalThis.fetch = originalFetch; }
 });
+
+test("full retry sends complete sections and reuses keys only for interrupted submissions", async () => {
+  const { createServer } = await import("node:http");
+  const previousFetch = globalThis.fetch;
+  const requests = [];
+  const server = createServer(async (request, response) => {
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    requests.push({ body: JSON.parse(body), key: request.headers["idempotency-key"] });
+    if (requests.length === 1) return response.destroy();
+    response.setHeader("content-type", "application/json");
+    response.end(JSON.stringify({ code: 0, data: { job_id: "derived" } }));
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const prefix = "/api/v1";
+    globalThis.fetch = (url, init) => previousFetch(
+      "http://127.0.0.1:" + server.address().port + new URL(url, "http://localhost").pathname, init,
+    );
+    const overrides = { ocr: { page_ranges: "5-7", options: { merge_tables: false } },
+      translation: { glossary_id: "", options: {} }, render: { engine: "typst" } };
+    const run = () => retryJobStage("original", prefix, "ocr", {
+      mode: "current_settings", force_full_reprocess: true, overrides,
+    });
+    await assert.rejects(run());
+    await run();
+    await run();
+    assert.deepEqual(requests[1].body.overrides, overrides);
+    assert.ok(requests[0].key);
+    assert.equal(requests[0].key, requests[1].key);
+    assert.notEqual(requests[1].key, requests[2].key);
+  } finally {
+    globalThis.fetch = previousFetch;
+    server.close();
+  }
+});

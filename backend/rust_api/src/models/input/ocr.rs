@@ -52,6 +52,20 @@ pub struct OcrInput {
     pub options: BTreeMap<String, Value>,
 }
 
+impl OcrInput {
+    pub(crate) fn resolve_cross_page_defaults(&mut self, legacy: bool) {
+        if !self.provider.eq_ignore_ascii_case("paddle") {
+            return;
+        }
+        self.options.remove("paddle_model");
+        if crate::ocr_provider::is_paddle_vl_18_model(&self.paddle_model) {
+            for key in ["restructure_pages", "merge_tables", "relevel_titles"] {
+                self.options.entry(key.to_owned()).or_insert(Value::Bool(legacy));
+            }
+        }
+    }
+}
+
 impl Default for OcrInput {
     fn default() -> Self {
         Self {

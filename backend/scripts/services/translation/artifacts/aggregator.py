@@ -485,6 +485,13 @@ class TranslationRunDiagnostics:
         with self._lock:
             return self._credential_rejections.get(self._credential_key(base_url, api_key))
 
+    def record_empty_stream(self, *, empty: bool, retry: bool, recovered: bool = False) -> None:
+        with self._lock:
+            self._stream_decode.empty_streams += int(empty)
+            self._stream_decode.empty_stream_retries += int(retry)
+            self._stream_decode.empty_stream_recovered += int(recovered)
+            self._stream_decode.empty_stream_failed += int(not retry and not recovered)
+
     def record_stream_decode_error(self, *, content_type: str, line_length: int, attempt: int) -> None:
         with self._lock:
             self._stream_decode.record(

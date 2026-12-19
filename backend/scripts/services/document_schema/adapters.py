@@ -8,6 +8,7 @@ from typing import Callable
 from services.document_schema.contract_v1 import enrich_document_contract_v1
 from services.document_schema.defaults import apply_document_defaults_with_report
 from services.document_schema.formula_numbers import attach_formula_numbers
+from services.document_schema.page_margins import protect_page_margins
 from services.document_schema.page_bounds import clamp_page_overflow
 from services.document_schema.providers import PROVIDER_GENERIC_FLAT_OCR
 from services.document_schema.providers import PROVIDER_MINERU
@@ -168,6 +169,7 @@ def adapt_payload_to_document_v1_with_report(
     upgraded, defaults_report = apply_document_defaults_with_report(document, in_place=True)
     upgraded = enrich_document_contract_v1(upgraded)
     page_overflow_clamped = clamp_page_overflow(upgraded)
+    protect_page_margins(upgraded)
     formula_numbers = attach_formula_numbers(upgraded)
     report = {
         "source_json_path": str(source_json_path),

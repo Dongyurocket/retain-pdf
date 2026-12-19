@@ -148,6 +148,15 @@ def test_stage_spec_loaders_preserve_zero_end_page(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
+    legacy = json.loads(provider_path.read_bytes())
+    legacy["ocr"]["options"] = {"paddle_model": "PaddleOCR-VL-1.8"}
+    provider_path.write_text(json.dumps(legacy), encoding="utf-8")
+    assert ProviderStageSpec.load(provider_path).ocr.paddle_model == "PaddleOCR-VL-1.8"
+    legacy["ocr"]["paddle_model"] = "PaddleOCR-VL-1.6"
+    provider_path.write_text(json.dumps(legacy), encoding="utf-8")
+    provider_spec = ProviderStageSpec.load(provider_path)
+    assert provider_spec.ocr.paddle_model == "PaddleOCR-VL-1.6"
+    assert "paddle_model" not in provider_spec.ocr.options
     assert TranslateStageSpec.load(translate_path).params.end_page == 0
     assert RenderStageSpec.load(render_path).params.end_page == 0
     assert RenderStageSpec.load(render_path).params.font_unify_mode == "off"

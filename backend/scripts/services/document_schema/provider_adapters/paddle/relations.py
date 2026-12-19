@@ -38,14 +38,14 @@ _LEADING_METADATA_RE = re.compile(
 )
 
 
-def classify_page_blocks(parsing_res_list: list[dict]) -> list[tuple[str, str, list[str], dict]]:
-    body_flow_start_order = _body_flow_start_order(parsing_res_list)
+def classify_page_blocks(parsing_res_list: list[dict], *, page_index: int | None = 0) -> list[tuple[str, str, list[str], dict]]:
+    body_flow_start_order = _body_flow_start_order(parsing_res_list) if page_index == 0 else -1
 
     def resolver(block: dict, previous_anchor: tuple[str, int] | None) -> tuple[str, str, list[str], dict]:
         return _resolve_block_kind(
             block,
             previous_anchor,
-            order=int(block.get("__rp_order__", -1) or -1),
+            order=int(block["__rp_order__"]) if block.get("__rp_order__") is not None else -1,
             body_flow_start_order=body_flow_start_order,
         )
 
@@ -136,7 +136,15 @@ def _body_flow_start_order(parsing_res_list: list[dict]) -> int:
             has_front_matter = True
             seen_abstract = seen_abstract or label == "abstract" or text == "abstract"
             continue
+        long_prose = _ascii_word_count(text) > 40 or len(re.findall(r"[一-鿿]", text)) >= 60
         if not has_front_matter:
+            if label in {"formula", "display_formula", "table", "figure", "image", "formula_number"}:
+                return -1
+            sentence = text.endswith((".", "!", "?", "。", "！", "？")) and (
+                _ascii_word_count(text) >= 3 or len(re.findall(r"[一-鿿]", text)) >= 6
+            )
+            if label == "text" and (long_prose or sentence) and not _looks_like_metadata_text(text):
+                return -1
             continue
         if label in {"", "header", "footer", "number"} or not text:
             continue
@@ -145,7 +153,7 @@ def _body_flow_start_order(parsing_res_list: list[dict]) -> int:
         if label == "paragraph_title" and text and text != "abstract" and not _looks_like_ancillary_tail_heading(text):
             return order
         if label == "text" and text:
-            if not seen_abstract and _ascii_word_count(text) <= 40:
+            if not seen_abstract and not long_prose:
                 continue
             return order
         # Once body content begins, later title-like labels cannot extend front matter.

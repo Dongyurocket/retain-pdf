@@ -1,0 +1,10 @@
+﻿source,target,note,level,match_mode,context
+spherical multipole expansion,球多极展开,球坐标下的声学展开,preferred,case_insensitive,
+multipole expansion,多极展开,优先使用完整词组,preferred,case_insensitive,
+observer position,观测点位置,指空间位置,preferred,case_insensitive,
+observer,观测点,指人的场合用观测者,preferred,case_insensitive,acoustic
+angle of incidence,入射角,翼型来流工况结合定义选用迎角,preferred,case_insensitive,wave
+rotor plane,旋翼平面,螺旋桨语境可用桨盘平面,preferred,case_insensitive,
+spherical Bessel function,球贝塞尔函数,保留阶数与自变量,preferred,case_insensitive,
+spherical harmonic degree,球谐次数,角度单位 degree 译为度,preferred,case_insensitive,
+spherical harmonic order,球谐阶数,展开截断阶另按定义处理,preferred,case_insensitive,

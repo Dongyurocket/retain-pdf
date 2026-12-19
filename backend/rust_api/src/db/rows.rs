@@ -170,8 +170,21 @@ fn deserialize_request_spec_column(
 }
 
 fn deserialize_request_spec(job_id: &str, raw: &str) -> Result<ResolvedJobSpec> {
-    let mut spec = serde_json::from_str::<ResolvedJobSpec>(raw)
+    let mut stored: serde_json::Value = serde_json::from_str(raw)
         .context("failed to deserialize job request/spec")?;
+    if let Some(ocr) = stored.get_mut("ocr").and_then(|value| value.as_object_mut()) {
+        if ocr.get("paddle_model").and_then(|v| v.as_str()).unwrap_or("").trim().is_empty() {
+            if let Some(model) = ocr.get("options").and_then(|o| o.get("paddle_model")).cloned() {
+                if model.is_string() {
+                    ocr.insert("paddle_model".to_owned(), model);
+                }
+            }
+        }
+    }
+    let mut spec = serde_json::from_value::<ResolvedJobSpec>(stored)
+        .context("failed to deserialize job request/spec")?;
+    // Local request_json rows written before the first policy version used the shared VL defaults.
+    spec.ocr.resolve_cross_page_defaults(spec.ocr_defaults_version == 0);
     rehydrate_persisted_credentials(&mut spec);
     super::job_writes::restore_session_ocr_secrets(job_id, &mut spec);
     Ok(spec)
@@ -274,6 +287,24 @@ fn rehydrate_ocr_credentials_with(
 mod tests {
     use super::{rehydrate_ocr_credentials_with, rehydrate_translation_api_key_with};
     use crate::models::{CreateJobInput, ResolvedJobSpec};
+
+    #[test]
+    fn historical_defaults_and_explicit_options_survive_reload() {
+        let mut input = CreateJobInput::default();
+        input.ocr.provider = "paddle".into();
+        input.ocr.paddle_model = "PaddleOCR-VL-1.8".into();
+        let mut row = serde_json::to_value(ResolvedJobSpec::from_input(input)).unwrap();
+        assert_eq!(row["ocr"]["options"]["merge_tables"], false);
+        row.as_object_mut().unwrap().remove("ocr_defaults_version");
+        row["ocr"].as_object_mut().unwrap().remove("paddle_model");
+        row["ocr"]["options"] = serde_json::json!({
+            "paddle_model": "PaddleOCR-VL-1.8", "merge_tables": false
+        });
+        let spec = super::deserialize_request_spec("legacy", &row.to_string()).unwrap();
+        assert_eq!(spec.ocr.options["merge_tables"], false);
+        assert_eq!(spec.ocr.options["restructure_pages"], true);
+        assert!(!spec.ocr.options.contains_key("paddle_model"));
+    }
 
     fn redacted_paddle_spec(credential_ref: &str) -> ResolvedJobSpec {
         let mut input = CreateJobInput::default();

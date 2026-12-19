@@ -422,5 +422,8 @@ fn provider_options_for_stage(
         }
         options.insert(key.clone(), value.clone());
     }
+    if provider.trim().eq_ignore_ascii_case("paddle") {
+        options.remove("paddle_model");
+    }
     serde_json::Value::Object(options)
 }

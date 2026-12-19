@@ -17,6 +17,7 @@ pub struct PublicResolvedJobSpec {
     pub workflow: WorkflowKind,
     pub job_id: String,
     pub source: ResolvedSourceSpec,
+    pub ocr_defaults_version: u32,
     pub ocr: PublicOcrInput,
     pub translation: PublicTranslationInput,
     pub render: RenderInput,
@@ -94,6 +95,7 @@ pub fn public_request_payload(spec: &ResolvedJobSpec) -> PublicResolvedJobSpec {
         workflow: spec.workflow.clone(),
         job_id: spec.job_id.clone(),
         source: spec.source.clone(),
+        ocr_defaults_version: spec.ocr_defaults_version,
         ocr: PublicOcrInput {
             provider: spec.ocr.provider.clone(),
             mineru_token: String::new(),
@@ -108,7 +110,11 @@ pub fn public_request_payload(spec: &ResolvedJobSpec) -> PublicResolvedJobSpec {
             disable_formula: spec.ocr.disable_formula,
             disable_table: spec.ocr.disable_table,
             language: spec.ocr.language.clone(),
-            page_ranges: spec.ocr.page_ranges.clone(),
+            page_ranges: if spec.original_page_ranges.is_empty() {
+                spec.ocr.page_ranges.clone()
+            } else {
+                spec.original_page_ranges.clone()
+            },
             data_id: spec.ocr.data_id.clone(),
             no_cache: spec.ocr.no_cache,
             cache_tolerance: spec.ocr.cache_tolerance,

@@ -130,3 +130,15 @@ def test_unmatched_link_keeps_its_original_rectangle_and_destination(tmp_path: P
         assert len(links) == 3
         assert links[0]["uri"] == "https://example.org/figure/1"
         assert fitz.Rect(links[0]["from"]) == original_rect
+
+
+def test_jfm_ligatures_and_named_destination_must_agree():
+    import re
+    from services.rendering.document.link_relocation import _anchor_pattern
+
+    for anchor in ("ﬁgure 1", "ﬁgures 1", "1"):
+        pattern = _anchor_pattern(anchor, "f1")
+        assert len(list(re.finditer(pattern, "图10 表1 图1 和图1"))) == 2
+        assert not re.search(_anchor_pattern(anchor, "f10"), "图1 图10")
+    for anchor in ("Table 1", "(1)", "[1]"):
+        assert not re.search(_anchor_pattern(anchor, "f1"), "图1 表1 (1) [1]")

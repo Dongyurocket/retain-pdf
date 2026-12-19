@@ -287,3 +287,36 @@ def test_quality_leak_errors_are_enforced_by_batch_validation() -> None:
 
     with pytest.raises(TranslationProtocolError):
         validate_batch_result([item], result)
+
+
+def test_split_member_review_checks_the_whole_unit_once():
+    from services.translation.services.agents.review_artifact import build_translation_review
+
+    items = [_body_item("a", "Short phrase.", math_mode="direct_typst"),
+             _body_item("b", "A longer sentence. " * 30, math_mode="direct_typst")]
+    for item, text in zip(items, ["短句。", "一段较长的译文。" * 30]):
+        item["protected_source_text"] = item["translation_unit_protected_source_text"]
+        item.update(translation_unit_member_ids=["a", "b"], translation_unit_id="ab",
+                    translation_unit_protected_source_text="Short phrase. " + "A longer sentence. " * 30,
+                    translated_text=text)
+    assert "truncated_translation" not in build_translation_review(translated_pages_map={0: items})["issue_summary"]
+    items[1]["translated_text"] = "残句。"
+    assert build_translation_review(translated_pages_map={0: items})["issue_summary"]["truncated_translation"] == 1
+
+
+def test_formula_length_cannot_mask_lost_prose():
+    item = _body_item("a", "A normal sentence. " * 30, math_mode="direct_typst")
+    report = review_translation_item(item, {"translated_text": "$" + "x+" * 180 + "y$"})
+    assert "truncated_translation" in {issue.kind for issue in report.issues}
+
+
+def test_caption_warning_preserves_number_object_and_condition():
+    from services.translation.services.agents.review_artifact import build_translation_review
+
+    item = dict(item_id="c", structure_role="figure_caption", source_text="Figure 10. Propeller B at 300 rpm",
+                translated_text="图1 螺旋桨 A")
+    report = build_translation_review(translated_pages_map={0: [item]})
+    issue = next(i for i in report["issues"] if i["kind"] == "caption_integrity")
+    assert issue["details"]["reasons"] == ["caption_number", "condition_or_unit", "object_label"]
+    item["translated_text"] = "图10 螺旋桨 B，300 rpm"
+    assert "caption_integrity" not in build_translation_review(translated_pages_map={0: [item]})["issue_summary"]

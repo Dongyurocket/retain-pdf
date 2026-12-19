@@ -32,6 +32,9 @@ pub(super) fn build_retry_request(
         .retain(|key, _| !server_owned.contains(key));
     match stage {
         RetryStageKind::Ocr => {
+            if !source_job.request_payload.original_page_ranges.is_empty() {
+                request.ocr.page_ranges.clone_from(&source_job.request_payload.original_page_ranges);
+            }
             request.source.upload_id = source_job.request_payload.source.upload_id.clone();
             request.source.source_url = source_job.request_payload.source.source_url.clone();
             require_request_source(&request)?;
@@ -67,6 +70,30 @@ pub(super) fn build_retry_request(
     Ok(request)
 }
 
+/// Deserialize as a new submission, so missing options, glossary metadata and
+/// credential references never carry over from a different provider or endpoint.
+pub(super) fn replace_current_settings(
+    input: &mut CreateJobInput,
+    overrides: &serde_json::Value,
+) -> Result<(), AppError> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct CurrentSettings {
+        ocr: crate::models::OcrInput,
+        translation: crate::models::TranslationInput,
+        render: crate::models::RenderInput,
+    }
+    let mut current: CurrentSettings = serde_json::from_value(overrides.clone())
+        .map_err(|_| AppError::bad_request("invalid current OCR, translation or render settings"))?;
+    current.ocr.page_ranges.clone_from(&input.ocr.page_ranges);
+    current.translation.start_page = input.translation.start_page;
+    current.translation.end_page = input.translation.end_page;
+    input.ocr = current.ocr;
+    input.translation = current.translation;
+    input.render = current.render;
+    Ok(())
+}
+
 fn require_request_source(request: &CreateJobInput) -> Result<(), AppError> {
     if !request.source.upload_id.trim().is_empty() || !request.source.source_url.trim().is_empty() {
         return Ok(());
@@ -92,21 +119,47 @@ mod tests {
     use crate::models::domain::{CreateJobInput, JobSnapshot, WorkflowKind};
 
     #[test]
+    fn current_settings_reset_stale_fields_but_keep_source_range() {
+        let mut input = CreateJobInput::default();
+        input.ocr.page_ranges = "5-7".into();
+        input.ocr.paddle_token = "old".into();
+        input.translation.glossary_inline_entry_count = 2;
+        input.translation.glossary_id = "old".into();
+        input.translation.url = "old".into();
+        input.translation.api_key = "old".into();
+        input.translation.temperature = Some(0.3);
+        super::replace_current_settings(&mut input, &serde_json::json!({
+            "ocr": {"provider": "mineru", "is_ocr": false},
+            "translation": {"base_url": "http://localhost"},
+            "render": {}
+        })).unwrap();
+        assert_eq!(input.ocr.page_ranges, "5-7");
+        assert!(input.ocr.paddle_token.is_empty() && !input.ocr.is_ocr);
+        assert!(input.translation.glossary_id.is_empty());
+        assert_eq!(input.translation.glossary_inline_entry_count, 0);
+        assert!(input.translation.api_key.is_empty() && input.translation.url.is_empty());
+        assert_eq!(input.translation.temperature, None);
+    }
+
+    #[test]
     fn forced_ocr_retry_disables_ocr_and_translation_cache_reuse() {
         let mut input = CreateJobInput::default();
         input.workflow = WorkflowKind::Book;
         input.source.source_url = "https://example.test/source.pdf".to_string();
-        let source = JobSnapshot::new(
+        input.ocr.page_ranges = "5,7-8".into();
+        let mut source = JobSnapshot::new(
             "job-force-rerun-source".to_string(),
             input,
             vec!["noop".to_string()],
         );
 
+        source.request_payload.ocr.page_ranges.clear();
         let request = build_retry_request(&source, &RetryStageKind::Ocr, true)
             .expect("forced OCR retry request");
 
         assert_eq!(request.workflow, WorkflowKind::Book);
         assert_eq!(request.source.source_url, "https://example.test/source.pdf");
+        assert_eq!(request.ocr.page_ranges, "5,7-8");
         assert!(request.ocr.no_cache);
         assert_eq!(
             request.translation.options.get("bypass_cache"),

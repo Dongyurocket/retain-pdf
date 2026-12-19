@@ -81,6 +81,10 @@ class StreamDecodeDiagnostics:
     """Aggregate counters for malformed SSE frames seen by the transport."""
 
     stream_decode_errors: int = 0
+    empty_streams: int = 0
+    empty_stream_retries: int = 0
+    empty_stream_recovered: int = 0
+    empty_stream_failed: int = 0
     last_stream_error: dict[str, object] | None = None
 
     def record(self, *, content_type: str, line_length: int, attempt: int) -> None:
@@ -102,6 +106,10 @@ class StreamDecodeDiagnostics:
     def to_dict(self) -> dict[str, object]:
         return {
             "stream_decode_errors": self.stream_decode_errors,
+            "empty_streams": self.empty_streams,
+            "empty_stream_retries": self.empty_stream_retries,
+            "empty_stream_recovered": self.empty_stream_recovered,
+            "empty_stream_failed": self.empty_stream_failed,
             "last_stream_error": dict(self.last_stream_error) if self.last_stream_error is not None else None,
         }
 

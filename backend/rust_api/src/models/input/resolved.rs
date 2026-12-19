@@ -17,6 +17,10 @@ pub struct ResolvedJobSpec {
     pub workflow: WorkflowKind,
     pub job_id: String,
     pub source: ResolvedSourceSpec,
+    #[serde(default)]
+    pub ocr_defaults_version: u32,
+    #[serde(default)]
+    pub original_page_ranges: String,
     pub ocr: OcrInput,
     pub translation: TranslationInput,
     pub render: RenderInput,
@@ -24,7 +28,8 @@ pub struct ResolvedJobSpec {
 }
 
 impl ResolvedJobSpec {
-    pub fn from_input(input: CreateJobInput) -> Self {
+    pub fn from_input(mut input: CreateJobInput) -> Self {
+        input.ocr.resolve_cross_page_defaults(false);
         let job_id = if input.runtime.job_id.trim().is_empty() {
             build_job_id()
         } else {
@@ -38,6 +43,8 @@ impl ResolvedJobSpec {
                 source_url: input.source.source_url.trim().to_string(),
                 artifact_job_id: input.source.artifact_job_id.trim().to_string(),
             },
+            ocr_defaults_version: 1,
+            original_page_ranges: input.ocr.page_ranges.clone(),
             ocr: input.ocr,
             translation: input.translation,
             render: input.render,

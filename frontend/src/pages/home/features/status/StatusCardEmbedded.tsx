@@ -13,7 +13,7 @@ import type {
   StatusCardStageRetryAction,
 } from "./status-card-store.js";
 import { APP_EVENTS } from "../../composition/external.js";
-import { StageRetryTools } from "./StageRetryTools.jsx";
+import { FullRetry, StageRetryTools } from "./StageRetryTools.jsx";
 import { ArtifactExportPanel } from "../../../../shared/react/ArtifactExportPanel.jsx";
 
 function resolvePercent(
@@ -318,16 +318,7 @@ export function StatusCardEmbedded({
                 )}
                 {retry ? <StageRetryTools stage={retry.dispatchStage} jobId={jobId} /> : null}
                 {forceRetry ? (
-                  <button
-                    type="button"
-                    className="bd-job-status-retry-action"
-                    data-retry-stage="ocr"
-                    data-force-full-reprocess="true"
-                    title={forceRetry.title}
-                    onClick={() => dispatchRetryStage(forceRetry.dispatchStage, jobId, true)}
-                  >
-                    {forceRetry.label}
-                  </button>
+                  <FullRetry jobId={jobId} embedded title={forceRetry.title} />
                 ) : null}
               </div>
               <div

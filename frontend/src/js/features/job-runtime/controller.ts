@@ -308,6 +308,8 @@ export function mountJobRuntimeFeature({
     }
   }
 
+  const pendingFullRetries = new Set<string>();
+
   async function retryStage(stage, options: { jobId?: string; forceFullReprocess?: boolean; createNewJob?: boolean; overrides?: Record<string, unknown> } = {}) {
     const normalizedStage = `${stage || ""}`.trim();
     // 优先事件带的 jobId → 当前轮询 → 上次 snapshot（详情卡上点重试时可能尚未 currentJobId）
@@ -320,6 +322,10 @@ export function mountJobRuntimeFeature({
     if (!jobId || !normalizedStage) {
       setText("error-box", "当前没有可重新执行的阶段");
       return;
+    }
+    if (options.forceFullReprocess) {
+      if (pendingFullRetries.has(jobId)) return;
+      pendingFullRetries.add(jobId);
     }
     try {
       setText("error-box", "-");
@@ -353,6 +359,7 @@ export function mountJobRuntimeFeature({
       const result = await retryJobStage(jobId, apiPrefix, normalizedStage, {
         ...bookMeta,
         force_full_reprocess: options.forceFullReprocess === true,
+        ...(options.forceFullReprocess && options.overrides ? { mode: "current_settings" } : {}),
         ...(typeof options.createNewJob === "boolean" ? { create_new_job: options.createNewJob } : {}),
         ...(options.overrides ? { overrides: options.overrides } : {}),
       });
@@ -411,6 +418,8 @@ export function mountJobRuntimeFeature({
         return;
       }
       setText("error-box", err.message || String(err));
+    } finally {
+      if (options.forceFullReprocess) pendingFullRetries.delete(jobId);
     }
   }
 

@@ -31,7 +31,8 @@ def build_page_context(
         "body_repair_pairs": [],
         "body_repair_block_count": 0,
     }
-    repaired_classified_kinds = classify_page_blocks(repaired_parsing_res_list)
+    source_index = page_meta.get("source_page_index", page_index)
+    repaired_classified_kinds = classify_page_blocks(repaired_parsing_res_list, page_index=source_index)
     column_signals = analyze_page_column_signals(
         parsing_res_list=repaired_parsing_res_list,
         page_width=page_width,
@@ -82,6 +83,7 @@ def build_page_spec(
         column_signals=page_context["column_signals"],
         block_ids=[block["block_id"] for block in blocks],
     )
+    metadata["source_page_index"] = page_meta.get("source_page_index", page_index)
     metadata["text_missing_but_bbox_present_count"] = sum(
         1
         for block in blocks

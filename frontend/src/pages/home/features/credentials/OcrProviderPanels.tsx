@@ -176,7 +176,7 @@ export function OcrProviderPanels() {
         const advanced = (fields) => fields.map((option) => renderOptionField(provider, {
           ...option,
           reactKey: `${option.key}:${vl18}`,
-          defaultChecked: provider.id === "paddle" && CROSS_PAGE_KEYS.includes(option.key),
+          defaultChecked: provider.id === "paddle" && !vl18 && CROSS_PAGE_KEYS.includes(option.key),
         }, current[option.key], optionInputRef, changed, true));
         const recognitionOptions = [
           ...(vl18 ? PADDLE_VL18_OPTIONS : []),
@@ -263,7 +263,7 @@ export function OcrProviderPanels() {
                       <span>跨页后处理</span>
                     </p>
                     {advanced(crossPageOptions)}
-                    <p className="credential-dialog-note">云端 API 开启后对速度影响很小；如遇跨页表格排版异常再按需关闭。</p>
+                    <p className="credential-dialog-note">{vl18 ? "VL-1.8 默认关闭跨页处理，可按需开启。" : "跨页处理默认开启，可按需关闭。"}</p>
                   </div>
                   <p className="credential-dialog-note scan-ocr-status"><span>扫描件公式编号增强</span><span className={`runtime-asset-state ${scanReady ? "is-ready" : scanReady === false ? "is-missing" : ""}`}>{scanReady === null ? "状态未确认" : scanReady ? "已就绪" : "未启用（可选）"}</span></p>
                   <OptionalAssetInstallControl

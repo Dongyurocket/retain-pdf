@@ -36,6 +36,10 @@ pub(super) fn prepare_local_upload_source(
         &job.request_payload.ocr.page_ranges,
     )?;
     if prepared_source.is_subset() {
+        std::fs::write(
+            prepared_source.path.with_extension("source-pages.json"),
+            serde_json::to_vec(&prepared_source.selected_pages)?,
+        )?;
         job.append_log(&format!(
             "prepared subset source pdf: {} pages {:?}/{}",
             prepared_source.path.display(),

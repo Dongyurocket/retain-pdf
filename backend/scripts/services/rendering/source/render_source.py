@@ -141,6 +141,16 @@ def build_render_source_pdf(
             )
             bbox_text_result = source_cleanup_result.bbox_text_strip
             print(f"render source pdf: bbox-text strip elapsed={time.perf_counter() - bbox_started:.2f}s", flush=True)
+            for reason in (
+                "skipped_complex", "skipped_no_text_overlap", "skipped_visual_background",
+                "skipped_form_xobject", "strip_no_effect",
+            ):
+                for index in sorted(getattr(bbox_text_result, reason + "_page_indices")):
+                    ids = [item.get("item_id", "") for item in translated_pages.get(index, [])]
+                    print(
+                        f"source cleanup: reason={reason} page_index={index} page={index + 1} "
+                        f"candidate_items={ids}", flush=True,
+                    )
             bbox_text_stripped_page_indices = bbox_text_result.changed_page_indices
             bbox_text_strip_skipped_page_indices = (
                 bbox_text_result.skipped_complex_page_indices

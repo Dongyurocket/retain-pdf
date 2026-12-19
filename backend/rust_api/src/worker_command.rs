@@ -573,10 +573,7 @@ mod tests {
             "https://paddle.example/api"
         );
         assert_eq!(payload["ocr"]["paddle_model"], "paddleocr-vl");
-        assert_eq!(
-            payload["ocr"]["options"]["paddle_model"],
-            "PaddleOCR-VL-1.6"
-        );
+        assert!(payload["ocr"]["options"].get("paddle_model").is_none());
         assert!(!spec_json.contains("paddle-secret"));
     }
 
@@ -692,10 +689,8 @@ mod tests {
             std::fs::read_to_string(spec_path).expect("provider stage spec should be written");
         let payload: serde_json::Value = serde_json::from_str(&spec_json).expect("valid json");
 
-        assert_eq!(
-            payload["ocr"]["options"]["paddle_model"],
-            "PaddleOCR-VL-1.5"
-        );
+        assert_eq!(payload["ocr"]["paddle_model"], request.ocr.paddle_model);
+        assert!(payload["ocr"]["options"].get("paddle_model").is_none());
         assert_eq!(payload["ocr"]["options"]["custom_option"], "custom-value");
         assert_eq!(payload["ocr"]["options"]["use_layout_deform"], true);
         assert_eq!(payload["ocr"]["options"]["layout_deform_conf_thresh"], 0.65);

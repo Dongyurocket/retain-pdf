@@ -20,6 +20,7 @@ from services.translation.llm.validation.foreign_script import find_unexpected_f
 from services.translation.llm.validation.math_safety import has_balanced_inline_math_delimiters
 from services.translation.llm.validation.placeholder_tokens import placeholder_sequence
 from services.translation.llm.validation.placeholder_tokens import placeholders
+from services.translation.llm.validation.placeholder_tokens import strip_placeholders
 from services.translation.llm.validation.protocol_shell import looks_like_protocol_shell_output
 from services.translation.llm.validation.self_correction import self_correction_leak
 from services.translation.core.terms import GlossaryEntry
@@ -225,6 +226,12 @@ def _review_translated_text(
         )
     truncation = _truncated_translation_issue(item_id, source_text, translated_text)
     if truncation is not None:
+        if item.get("review_split_member"):
+            truncation = TranslationQualityIssue(
+                item_id=item_id, kind="short_translation_member", severity="warning",
+                message="Review member length against the full unit after redistribution",
+                retryable=False, details=truncation.details,
+            )
         issues.append(truncation)
     context_bleed = _context_bleed_leaked_math(item, source_text, translated_text)
     if context_bleed:
@@ -276,14 +283,22 @@ def _math_spans(text: str) -> list[str]:
     return [match.group(0).strip() for match in INLINE_MATH_SPAN_RE.finditer(str(text or "")) if match.group(0).strip()]
 
 
+def _prose(text: str) -> str:
+    value = strip_placeholders(str(text or ""))
+    value = re.sub(r"(?s)\$\$.*?\$\$|\\\[.*?\\\]|\\\(.*?\\\)", " ", value)
+    value = INLINE_MATH_SPAN_RE.sub(" ", value)
+    value = re.sub(r"(?m)^\s*[(（][A-Z]?\d+(?:\.\d+)*[)）]\s*$", "", value)
+    return " ".join(value.split())
+
+
 def _truncated_translation_issue(
     item_id: str,
     source_text: str,
     translated_text: str,
 ) -> TranslationQualityIssue | None:
-    source = str(source_text or "").strip()
-    translated = str(translated_text or "").strip()
-    if len(source) < TRUNCATION_MIN_SOURCE_CHARS or not translated:
+    source = _prose(source_text)
+    translated = _prose(translated_text)
+    if len(source) < TRUNCATION_MIN_SOURCE_CHARS:
         return None
     ratio = len(translated) / len(source)
     if ratio >= TRUNCATION_MAX_RATIO:

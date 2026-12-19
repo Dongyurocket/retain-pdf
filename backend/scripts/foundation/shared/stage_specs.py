@@ -562,12 +562,15 @@ class ProviderStageSpec:
         if not file_url and file_path is None:
             raise RuntimeError("provider stage spec requires source.file_url or source.file_path")
         source = ProviderStageSource(file_url=file_url, file_path=file_path)
+        provider = str(ocr_payload.get("provider") or "mineru").strip().lower()
+        options = dict(ocr_payload["options"]) if isinstance(ocr_payload.get("options"), dict) else {}
+        legacy_model = options.pop("paddle_model", None) if provider == "paddle" else None
         ocr = ProviderStageOcrParams(
-            provider=str(ocr_payload.get("provider", "mineru") or "mineru").strip().lower(),
+            provider=provider,
             credential_ref=str(ocr_payload.get("credential_ref", "") or ""),
             model_version=str(ocr_payload.get("model_version", "vlm") or "vlm"),
             paddle_api_url=str(ocr_payload.get("paddle_api_url", "") or ""),
-            paddle_model=str(ocr_payload.get("paddle_model", paddle_default_model()) or paddle_default_model()),
+            paddle_model=str(ocr_payload.get("paddle_model") or legacy_model or paddle_default_model()),
             is_ocr=bool(ocr_payload.get("is_ocr", False)),
             disable_formula=bool(ocr_payload.get("disable_formula", False)),
             disable_table=bool(ocr_payload.get("disable_table", False)),
@@ -579,9 +582,7 @@ class ProviderStageSpec:
             extra_formats=str(ocr_payload.get("extra_formats", "") or ""),
             poll_interval=int(ocr_payload.get("poll_interval", 5) or 5),
             poll_timeout=int(ocr_payload.get("poll_timeout", 1800) or 1800),
-            options=dict(ocr_payload.get("options") or {})
-            if isinstance(ocr_payload.get("options"), dict)
-            else {},
+            options=options,
         )
         glossary_entries = translation_payload.get("glossary_entries") or []
         if not isinstance(glossary_entries, list):

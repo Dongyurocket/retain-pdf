@@ -47,7 +47,7 @@ async function click(element) {
 }
 const byId = (id) => document.getElementById(id);
 
-test("OCR panel discovers local safely, enables cloud cross-page defaults for VL1.8 and persists explicit overrides", async () => {
+test("OCR panel discovers local safely, disables cloud cross-page defaults for VL1.8 and persists explicit overrides", async () => {
   const before = globalThis.fetch;
   globalThis.fetch = async (url) => Response.json({ code: 0, data: String(url).endsWith("/providers/ocr")
     ? [{ key: "local", display_name: "服务器 OCR", provider_kind: "local_command",
@@ -65,12 +65,12 @@ test("OCR panel discovers local safely, enables cloud cross-page defaults for VL
     let values = readCredentialDialogValues({ elementsPort: services.credentials.view.elementsPort });
     assert.equal(values.ocrOptions.paddle.merge_tables, undefined, "未改的缺省不落盘");
     await select(byId("browser-paddle-option-paddleModel"), "PaddleOCR-VL-1.8");
-    assert.equal(byId("browser-paddle-option-merge_tables").checked, true, "VL-1.8 cloud API defaults to cross-page post-processing");
+    assert.equal(byId("browser-paddle-option-merge_tables").checked, false, "VL-1.8 defaults off");
     for (const key of ["restructure_pages", "merge_tables", "relevel_titles"]) {
-      assert.equal(byId(`browser-paddle-option-${key}`).checked, true, key);
+      assert.equal(byId(`browser-paddle-option-${key}`).checked, false, key);
       assert.equal(byId(`browser-paddle-option-${key}`).dataset.optionPresent, "false", key);
     }
-    assert.match(document.querySelector(".setting-option-group-divided .credential-dialog-note").textContent, /云端 API 开启后对速度影响很小/);
+    assert.match(document.querySelector(".setting-option-group-divided .credential-dialog-note").textContent, /VL-1.8 默认关闭跨页处理/);
     assert.ok(byId("browser-paddle-option-layout_split_formula"));
     assert.equal(byId("browser-paddle-option-layout_deform_conf_thresh"), null, "关闭变形检测时不展示阈值");
     await click(byId("browser-paddle-option-use_layout_deform"));
@@ -80,7 +80,7 @@ test("OCR panel discovers local safely, enables cloud cross-page defaults for VL
     }
     assert.equal(document.querySelector('[role="alert"]'), null, "云端 API 跨页处理不显示 CPU 耗时警告");
     for (const key of ["restructure_pages", "merge_tables", "relevel_titles"]) {
-      assert.equal(byId(`browser-paddle-option-${key}`).checked, false, key);
+      assert.equal(byId(`browser-paddle-option-${key}`).checked, true, key);
       assert.equal(byId(`browser-paddle-option-${key}`).dataset.optionPresent, "true", key);
     }
     const threshold = byId("browser-paddle-option-layout_deform_conf_thresh");
@@ -90,8 +90,8 @@ test("OCR panel discovers local safely, enables cloud cross-page defaults for VL
     });
     values = readCredentialDialogValues({ elementsPort: services.credentials.view.elementsPort });
     assert.equal(values.ocrOptions.paddle.layout_deform_conf_thresh, 0.65);
-    assert.equal(values.ocrOptions.paddle.merge_tables, false);
-    assert.equal(values.ocrOptions.paddle.restructure_pages, false);
+    assert.equal(values.ocrOptions.paddle.merge_tables, true);
+    assert.equal(values.ocrOptions.paddle.restructure_pages, true);
     assert.match(document.body.textContent, /扫描件公式编号增强.*已就绪/);
     assert.doesNotMatch(document.querySelector('[data-ocr-provider-panel="paddle"]').textContent, /use_layout_deform|layout_split_formula|ocr_crop|rpr_fit|scan_ocr/);
     await select(byId("browser-paddle-option-paddleModel"), "PP-StructureV3");

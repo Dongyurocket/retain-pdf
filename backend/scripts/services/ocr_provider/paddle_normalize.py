@@ -23,6 +23,23 @@ TightenBBoxFn = Callable[..., list[float]]
 SaveJsonFn = Callable[..., None]
 
 
+def mapped_paddle_payload(source_pdf_path: Path, source_json_path: Path, payload: dict | None = None):
+    import json
+
+    mapping_path = source_pdf_path.with_suffix(".source-pages.json")
+    if not mapping_path.is_file():
+        return payload
+    if payload is None:
+        payload = json.loads(source_json_path.read_bytes())
+    try:
+        mapping = json.loads(mapping_path.read_bytes())
+    except (OSError, ValueError):
+        mapping = []
+    if not isinstance(mapping, list) or len(mapping) != len(payload.get("layoutParsingResults", [])):
+        mapping = []
+    return {**payload, "_source_pages": mapping}
+
+
 def save_normalized_document_for_paddle(
     *,
     provider_result_json_path: Path,
@@ -38,6 +55,7 @@ def save_normalized_document_for_paddle(
     save_json_file: SaveJsonFn = save_json,
 ) -> None:
     adapt_kwargs: dict = {}
+    provider_payload = mapped_paddle_payload(source_pdf_path, provider_result_json_path, provider_payload)
     if provider_payload is not None:
         # Reuse the payload already held in memory instead of re-reading the
         # (often image-laden) provider result JSON from disk.
@@ -65,6 +83,9 @@ def save_normalized_document_for_paddle(
             f"normalized document schema validation failed: path={normalized_json_path} error={exc}"
         ) from exc
     normalization_report["validation"] = report
+    gaps = normalized_document.get("derived", {}).get("empty_body_review")
+    if gaps:
+        normalization_report["empty_body_review"] = gaps
     formula_numbers = (normalized_document.get("derived") or {}).get("formula_numbers")
     if isinstance(formula_numbers, dict):
         normalization_report["formula_numbers"] = formula_numbers
@@ -248,6 +269,7 @@ def post_rescale_rebuild_paddle_text_geometry(
     if source_pdf_path is not None:
         import fitz
 
+        from services.document_schema.empty_text import inspect_empty_body
         from services.document_schema.pdf_text_recovery import recover_corrupted_pdf_text
         from services.document_schema.symbol_pages import split_symbol_blocks_with_text_layer
         from services.document_schema.toc_pages import split_toc_blocks_with_text_layer
@@ -255,6 +277,7 @@ def post_rescale_rebuild_paddle_text_geometry(
         pdf = fitz.open(source_pdf_path)
         try:
             recover_corrupted_pdf_text(document, pdf)
+            inspect_empty_body(document, pdf)
             split_toc_blocks_with_text_layer(document, pdf)
             split_symbol_blocks_with_text_layer(document, pdf)
         finally:
