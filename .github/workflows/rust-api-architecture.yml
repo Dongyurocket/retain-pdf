@@ -33,11 +33,19 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Python test helper dependencies
+        run: python -m pip install --no-cache-dir pymupdf
+
       - name: Architecture Check
-        run: python3 backend/rust_api/scripts/check_architecture.py
+        run: python backend/rust_api/scripts/check_architecture.py
 
       - name: Python Pipeline Architecture Check
-        run: python3 backend/scripts/devtools/check_pipeline_architecture.py
+        run: python backend/scripts/devtools/check_pipeline_architecture.py
 
       - name: Cargo Build
         run: cargo build --manifest-path backend/rust_api/Cargo.toml

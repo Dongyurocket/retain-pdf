@@ -14,7 +14,7 @@
   },
   "main": "main.js",
   "scripts": {
-    "test": "node --test \"src/main/*.test.mjs\"",
+    "test": "node scripts/run-tests.mjs",
     "sync:win-frontend": "node scripts/sync-win-frontend.mjs",
     "install-git-hooks": "sh scripts/install-git-hooks.sh",
     "smoke:frontend-bundle": "node scripts/check-frontend-bundle.mjs",
