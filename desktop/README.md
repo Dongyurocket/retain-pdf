@@ -43,11 +43,12 @@ npm --prefix desktop run prepare-app
 npm --prefix desktop run dist:win32-installer
 ```
 
-## 动态端口与运行配置
+## 动态端口、凭证加密与运行配置
 
-- 桌面端启动主 API、multipart 与 AI 三个子服务时按候选顺序执行真实 bind 探测，规避 Windows Hyper-V/WSL2 HNS 动态端口保留冲突。
-- 实际绑定端口写入 `%APPDATA%\retain-pdf-desktop\runtime-ports.json`（退出时删除）；MCP 桥与外部脚本应读取该文件并验证 `/health`，不要硬编码 `41000`。
-- 六项桌面运行设置保存在桌面配置顶层，修改后需通过 `restart_backend` 重启本实例持有的后端进程生效。
+- **动态端口**：桌面端启动主 API、multipart 与 AI 三个子服务时按候选顺序执行真实 bind 探测，规避 Windows Hyper-V/WSL2 HNS 动态端口保留冲突。实际绑定端口写入 `%APPDATA%\retain-pdf-desktop\runtime-ports.json`（退出时删除）；MCP 桥与外部脚本应读取该文件并验证 `/health`，不要硬编码 `41000`。
+- **凭证安全与空闲热重启**：`desktop-config.json` 中的 OCR / 翻译 / AI 问答凭证使用 Electron `safeStorage` 加密存储（`safe:v1:` 前缀），并在启动及保存配置时以环境变量形式注入内置后端，供白名单 `credential_ref` 与脱敏重试解析；保存凭证变更时若自有后端空闲则自动热重启使其生效，忙碌或外部后端则返回 `backendRestartRequired: true` 提示用户重启。
+- **按需可选资产**：`desktop/src/main/backend-env.js` 默认设置 `RETAIN_PDF_OPTIONAL_ASSETS=on_demand`，使前端可按需安装 `rpr_fit`（精准排版引擎）与 `scan_ocr`（扫描件公式编号识别）离线包，避免扩大基础安装包体积。
+- **六项桌面运行设置**：保存在桌面配置顶层，修改后需通过 `restart_backend` 重启本实例持有的后端进程生效。
 
 ## 相关权威文档
 
@@ -55,3 +56,4 @@ npm --prefix desktop run dist:win32-installer
 - **桌面运行设置项与前端设置中心联动契约** → [doc/core/frontend/README.md](../doc/core/frontend/README.md)
 - **MCP 桥接读取 `runtime-ports.json` 约定** → [mcp/README.md](../mcp/README.md)
 - **Windows-only 与动态端口决策理由** → [ADR-0006](../doc/adr/0006-windows-only-desktop-and-dynamic-port-binding.md)
+- **凭证零明文落盘与白名单 `credential_ref` 契约** → [ADR-0008](../doc/adr/0008-credential-redaction-and-allowlisted-credential-ref.md)

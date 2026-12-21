@@ -57,6 +57,9 @@ def build_mineru_content_list_v2_document(
     )
 
 
+MINERU_CONTENT_LIST_V2_NORMALIZED_CANVAS_SIZE = 1000.0
+
+
 def build_page_spec(page: list, *, page_idx: int) -> dict:
     blocks = []
     x1_max = 0.0
@@ -68,10 +71,15 @@ def build_page_spec(page: list, *, page_idx: int) -> dict:
         if len(bbox) == 4:
             x1_max = max(x1_max, float(bbox[2]))
             y1_max = max(y1_max, float(bbox[3]))
+    # content_list_v2 bboxes live in a normalized [0, 1000] page canvas rather than
+    # tight block bounds; anchoring the canvas floor to 1000 prevents aspect/scale
+    # stretching when blocks do not reach the bottom/right page edges.
+    page_width = max(MINERU_CONTENT_LIST_V2_NORMALIZED_CANVAS_SIZE, x1_max) if blocks else 0.0
+    page_height = max(MINERU_CONTENT_LIST_V2_NORMALIZED_CANVAS_SIZE, y1_max) if blocks else 0.0
     return {
         "page_index": page_idx,
-        "width": x1_max,
-        "height": y1_max,
+        "width": page_width,
+        "height": page_height,
         "unit": "pt",
         "blocks": blocks,
     }

@@ -81,7 +81,7 @@ pub async fn download_document_cover_route(
     AxumPath(document_id): AxumPath<String>,
 ) -> Result<Response, AppError> {
     let deps = build_library_route_deps(&state);
-    let file = document_cover_download(&deps.library, &document_id)?;
+    let file = document_cover_download(&deps.library, &document_id).await?;
     stream_file(
         file.path,
         file.content_type,
@@ -98,7 +98,7 @@ pub async fn download_document_thumbnail_route(
     AxumPath(document_id): AxumPath<String>,
 ) -> Result<Response, AppError> {
     let deps = build_library_route_deps(&state);
-    let file = document_thumbnail_download(&deps.library, &document_id)?;
+    let file = document_thumbnail_download(&deps.library, &document_id).await?;
     stream_file(
         file.path,
         file.content_type,

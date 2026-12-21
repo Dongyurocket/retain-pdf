@@ -11,6 +11,7 @@ from services.document_schema.semantics import structure_role
 from services.rendering.layout.font_roles import is_title_like_block
 from services.rendering.policy import item_overlay_fill
 from services.rendering.source.background.fill import LocalBackgroundSampler
+from services.rendering.source.background.fill import estimate_page_background_rgb
 from services.rendering.source.background.fill import sample_local_background_fill
 from services.rendering.visual_profile.contracts import DocumentVisualProfile
 from services.rendering.visual_profile.contracts import ItemVisualProfile
@@ -47,6 +48,7 @@ def build_page_visual_profile(
     page_index: int,
     items: list[dict],
 ) -> PageVisualProfile:
+    page_background = estimate_page_background_rgb(page)
     item_rects = _item_rects(items)
     background_rects = [
         rect
@@ -56,12 +58,11 @@ def build_page_visual_profile(
         if rect is not None
     ]
     background_sampler = (
-        LocalBackgroundSampler.build(page, background_rects)
+        LocalBackgroundSampler.build(page, background_rects, page_background_rgb=page_background)
         if background_rects
         else None
     )
     span_sampler = PageSpanColorSampler.build(page) if _page_needs_span_text_color(items) else None
-    page_background = DEFAULT_PAGE_BACKGROUND
     profiles: dict[str, ItemVisualProfile] = {}
 
     for item in items:
@@ -90,6 +91,7 @@ def build_page_visual_profile(
             item=item,
             item_id=item_id,
             rect=rect,
+            page_background=page_background,
             background_sampler=background_sampler,
             span_sampler=span_sampler,
         )
@@ -108,14 +110,20 @@ def _sample_item_profile(
     item: dict,
     item_id: str,
     rect: fitz.Rect,
+    page_background: tuple[float, float, float],
     background_sampler: LocalBackgroundSampler | None,
     span_sampler: PageSpanColorSampler | None,
 ) -> ItemVisualProfile:
     should_sample_background = _item_needs_visual_profile_background(item)
     background = (
-        sample_local_background_fill(page, rect, sampler=background_sampler)
+        sample_local_background_fill(
+            page,
+            rect,
+            sampler=background_sampler,
+            page_background=page_background,
+        )
         if should_sample_background
-        else DEFAULT_PAGE_BACKGROUND
+        else page_background
     )
     warnings: list[str] = []
     method_parts: list[str] = ["background_pixels" if should_sample_background else "background_default"]
@@ -165,12 +173,23 @@ def _sample_item_profile(
 
 
 def _item_rects(items: list[dict]) -> dict[str, fitz.Rect]:
+    obstacle_rects: list[list[float]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        if bool(item.get("translated_text") or item.get("protected_translated_text")):
+            continue
+        raw_bbox = item.get("bbox")
+        if isinstance(raw_bbox, (list, tuple)) and len(raw_bbox) == 4:
+            x0, y0, x1, y1 = (float(v) for v in raw_bbox)
+            if x1 > x0 and y1 > y0:
+                obstacle_rects.append([x0, y0, x1, y1])
     rects: dict[str, fitz.Rect] = {}
     for item in items:
         item_id = str(item.get("item_id") or "")
         if not item_id:
             continue
-        bbox = cover_bbox(item)
+        bbox = cover_bbox(item, obstacle_rects=obstacle_rects)
         if len(bbox) != 4:
             continue
         rect = fitz.Rect(bbox)

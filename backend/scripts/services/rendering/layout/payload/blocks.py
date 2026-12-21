@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from foundation.config import layout
+from services.rendering.layout.payload.annotation_font_policy import align_paired_caption_subtitle_fonts
 from services.rendering.layout.payload.annotation_font_policy import recover_underfilled_annotation_density
 from services.rendering.layout.payload.annotation_font_policy import unify_annotation_fonts
 from services.rendering.layout.payload.block_seed import build_block_payloads
+from services.rendering.layout.payload.block_seed import collect_non_translated_obstacle_bboxes
 from services.rendering.layout.payload.body_pipeline import apply_body_payload_pipeline
 from services.rendering.layout.payload.body_font_policy import resolve_book_body_font_target
 from services.rendering.layout.payload.collision import mark_adjacent_collision_risk
@@ -36,7 +38,11 @@ def build_render_blocks(
     if layout.FONT_UNIFY_MODE != "off":
         unify_annotation_fonts(ordered_payloads)
     recover_underfilled_annotation_density(ordered_payloads)
-    mark_adjacent_collision_risk(ordered_payloads)
+    mark_adjacent_collision_risk(
+        ordered_payloads,
+        obstacle_bboxes=collect_non_translated_obstacle_bboxes(translated_items),
+    )
+    align_paired_caption_subtitle_fonts(ordered_payloads)
     observe_payload_typography(ordered_payloads)
     return emit_render_blocks(block_payloads)
 

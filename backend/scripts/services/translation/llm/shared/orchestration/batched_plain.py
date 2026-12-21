@@ -17,6 +17,7 @@ from services.translation.llm.shared.orchestration.batched_plain_single import e
 from services.translation.llm.shared.orchestration.batched_plain_single import retry_deferred_transport_items
 from services.translation.llm.shared.orchestration.batched_plain_single import translate_uncached_items_single
 from services.translation.llm.shared.orchestration.metadata import should_store_translation_result
+from services.translation.llm.shared.provider_runtime import get_active_llm_config
 from services.translation.llm.shared.provider_runtime import is_transport_error
 from services.translation.llm.shared.provider_runtime import translate_batch_once
 
@@ -38,18 +39,31 @@ def _try_direct_batched_plain(
     try:
         if request_label:
             print(f"{request_label}: batched plain path items={len(uncached_batch)}", flush=True)
+        scoped_batch: list[dict] = []
+        for batch_item in uncached_batch:
+            item_copy = dict(batch_item)
+            item_scoped_guidance = context.scoped_to_item(item_copy).dynamic_user_guidance
+            if item_scoped_guidance:
+                item_copy["_scoped_terms_guidance"] = item_scoped_guidance
+            scoped_batch.append(item_copy)
+        active_config = get_active_llm_config()
+        http_retry_attempts = (
+            max(1, int(active_config.max_attempts))
+            if active_config is not None and active_config.max_attempts is not None
+            else max(1, int(context.fallback_policy.main_http_retry_attempts))
+        )
         result = translate_batch_once_fn(
-            uncached_batch,
+            scoped_batch,
             api_key=api_key,
             model=model,
             base_url=base_url,
             request_label=request_label,
-            domain_guidance=context.merged_guidance,
+            domain_guidance=context.prompt_system_guidance,
             mode=context.mode,
             target_language_name=context.target_language_name,
             diagnostics=diagnostics,
             timeout_s=context.timeout_policy.batch_plain_text_seconds,
-            http_retry_attempts=max(1, int(context.fallback_policy.main_http_retry_attempts)),
+            http_retry_attempts=http_retry_attempts,
         )
         result = attach_batched_plain_metadata(uncached_batch, result, context=context)
         store_cacheable_batch_result(

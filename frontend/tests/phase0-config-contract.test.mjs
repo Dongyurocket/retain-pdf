@@ -35,10 +35,14 @@ const { resolveReaderAiConfig } = await import("../src/js/reader/ai/config.js");
 const config = {
   model: "custom-model", baseUrl: "https://proxy.example/v1",
   url: "https://proxy.example/custom/chat", temperature: 0, topP: 0.8,
-  maxRetries: 0, reasoningEffort: "high", translationMode: "precise",
+  maxRetries: 0, reasoningEffort: "high", translationMode: "fast",
   contextMode: "off", glossaryMode: "off", customRulesText: "保留公式",
   workers: 0, translationTimeoutSeconds: 180, processTimeoutSeconds: 2400,
   translationOptions: { engine: "agent" }, renderConfig: { source_cleanup_strategy: "typst_fill" },
+};
+const browserTaskOptions = {
+  temperature: 0.5, topP: 0.9, timeoutSeconds: 180, maxRetries: 3,
+  reasoningEffort: "medium", workers: 4,
 };
 const normalize = (saved) => buildDeveloperConfigWithDefaults({
   saved, normalizeWorkflow: (v) => v || "book", normalizeMathMode: (v) => v || "direct_typst",
@@ -47,7 +51,7 @@ const normalize = (saved) => buildDeveloperConfigWithDefaults({
 });
 
 test("Web and real Desktop IPC/store round trips retain model, all task fields and render extensions", async () => {
-  const browser = { modelApiKey: "test-key", ocrProvider: "local_test", ...config };
+  const browser = { modelApiKey: "test-key", ocrProvider: "local_test", ...config, translationOptions: browserTaskOptions };
   delete window.retainPdfDesktop;
   storage.writeBrowserStoredConfig(browser);
   storage.writeDeveloperStoredConfig(config);
@@ -60,12 +64,14 @@ test("Web and real Desktop IPC/store round trips retain model, all task fields a
   assert.equal(sent.model, config.model);
   assert.equal(sent.baseUrl, config.baseUrl);
   assert.equal(sent.url, config.url);
-  assert.deepEqual(sent.translationOptions, config.translationOptions);
+  assert.deepEqual(sent.translationOptions, browserTaskOptions, "browserConfig.translationOptions 保持 camelCase 任务参数，不被 developerConfig.translationOptions 覆写");
+  assert.deepEqual(sent.developerConfig.translationOptions, config.translationOptions);
   assert.deepEqual(sent.renderConfig, config.renderConfig);
   await desktop.loadPersistedConfig();
   assert.deepEqual(persisted.loadDeveloperStoredConfig(), config);
   assert.equal(persisted.loadBrowserStoredConfig().ocrProvider, "local_test");
   assert.equal(persisted.loadBrowserStoredConfig().url, config.url);
+  assert.deepEqual(persisted.loadBrowserStoredConfig().translationOptions, browserTaskOptions);
   assert.deepEqual(persisted.loadBrowserStoredConfig().renderConfig, config.renderConfig);
   const runtime = storage.buildRuntimeConfig(browser, {});
   assert.equal(runtime.model, config.model);
@@ -248,12 +254,13 @@ test("partial Desktop IPC responses retain browser fields from the submitted sna
   const originalSave = bridge.saveDesktopConfig;
   bridge.saveDesktopConfig = async () => ({ firstRunCompleted: true });
   try {
-    const browserConfig = { ...config, modelApiKey: "partial-key", ocrProvider: "local_test" };
+    const browserConfig = { ...config, modelApiKey: "partial-key", ocrProvider: "local_test", translationOptions: browserTaskOptions };
     const result = await desktop.savePersistedDesktopConfig({ browserConfig, developerConfig: config });
     assert.equal(result.browserConfig.modelApiKey, "partial-key");
     assert.equal(result.browserConfig.url, config.url);
     assert.deepEqual(result.browserConfig.renderConfig, config.renderConfig);
-    assert.deepEqual(result.browserConfig.translationOptions, config.translationOptions);
+    assert.deepEqual(result.browserConfig.translationOptions, browserTaskOptions);
+    assert.deepEqual(result.developerConfig.translationOptions, config.translationOptions);
   } finally {
     bridge.saveDesktopConfig = originalSave;
   }
@@ -261,18 +268,20 @@ test("partial Desktop IPC responses retain browser fields from the submitted sna
 
 test.after(() => { dom.window.close(); rmSync(root, { recursive: true, force: true }); });
 
-test("Phase 1 panel sections survive real Desktop IPC without an existing browser shadow", async () => {
+test("Phase 1 panel sections survive real Desktop IPC without overwriting camelCase browserConfig.translationOptions", async () => {
   const { RENDER_DEFAULTS, RENDER_FIELD_ALIASES } = await import("../src/js/config/capability-options.js");
   const renderConfig = { ...RENDER_DEFAULTS, engine: "rpr_fit", rprFontWeight: 400,
     tocMode: "replace", symbolReplace: false, bodyLeadingFactor: 1.25 };
   const translationOptions = { engine: "agent", agent_structure: "page", read_first: false, review: false,
     tables: "agent", toc: "agent", toc_context: "model", repair_profile: "quality" };
+  await persisted.savePersistedBrowserStoredConfig({ modelApiKey: "test-key", translationOptions: browserTaskOptions });
   await persisted.savePersistedDeveloperStoredConfig({ ...config, renderConfig, translationOptions });
   const reloaded = await desktop.loadPersistedConfig();
   for (const section of [reloaded.browserConfig, reloaded.developerConfig, reloaded.runtimeConfig]) {
     assert.deepEqual(section.renderConfig, renderConfig);
-    assert.deepEqual(section.translationOptions, translationOptions);
   }
+  assert.deepEqual(reloaded.developerConfig.translationOptions, translationOptions);
+  assert.deepEqual(reloaded.browserConfig.translationOptions, browserTaskOptions);
   const payload = buildRenderPayload({ developerConfig: normalize(reloaded.developerConfig), constants: {} });
   for (const [key, alias] of Object.entries(RENDER_FIELD_ALIASES)) assert.equal(payload[alias], renderConfig[key], alias);
 });

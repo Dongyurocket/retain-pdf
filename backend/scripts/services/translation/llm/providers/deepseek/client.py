@@ -57,6 +57,101 @@ class ActiveLlmConfig:
 
 _ACTIVE_LLM_CONFIG_LOCK = threading.Lock()
 _ACTIVE_LLM_CONFIG: ActiveLlmConfig | None = None
+_JSON_SCHEMA_UNSUPPORTED_LOCK = threading.Lock()
+_JSON_SCHEMA_UNSUPPORTED_KEYS: set[tuple[str, str]] = set()
+_NO_TEMPERATURE_MODEL_RE = re.compile(r"^(?:o1|o3|o4|gpt-5)(?:$|[-\._])", re.IGNORECASE)
+_OPENAI_O_SERIES_RE = re.compile(r"^(?:o1|o3|o4)(?:$|[-\._])", re.IGNORECASE)
+_OPENAI_GPT5_RE = re.compile(r"^gpt-5(?:$|[-\._])", re.IGNORECASE)
+_THINK_BLOCK_RE = re.compile(r"<think>.*?</think>\s*", re.DOTALL | re.IGNORECASE)
+
+
+def attempts_from_max_retries(max_retries: int | None) -> int | None:
+    if max_retries is None:
+        return None
+    return max(1, int(max_retries) + 1)
+
+
+def _short_model_name(model: str) -> str:
+    normalized = (model or "").strip().lower()
+    return normalized.rsplit("/", 1)[-1] if "/" in normalized else normalized
+
+
+def _model_forbids_temperature(model: str) -> bool:
+    return bool(_NO_TEMPERATURE_MODEL_RE.match(_short_model_name(model)))
+
+
+def _apply_reasoning_effort(
+    body: dict[str, Any],
+    *,
+    reasoning_effort: str,
+    model: str,
+    base_url: str,
+) -> None:
+    effort = str(reasoning_effort or "").strip().lower()
+    if not effort or effort == "auto":
+        return
+    normalized_base = normalize_base_url(base_url).lower()
+    short_model = _short_model_name(model)
+    is_deepseek = "api.deepseek.com" in normalized_base or "deepseek" in short_model
+    is_qwen = "dashscope" in normalized_base or short_model.startswith(("qwen", "qwq"))
+    is_glm = "bigmodel.cn" in normalized_base or short_model.startswith("glm")
+    is_openai_o_series = bool(_OPENAI_O_SERIES_RE.match(short_model))
+    is_openai_gpt5 = bool(_OPENAI_GPT5_RE.match(short_model))
+    is_openai_host = "api.openai.com" in normalized_base
+
+    if effort in {"disabled", "off"}:
+        if is_qwen:
+            body.setdefault("enable_thinking", False)
+        elif is_glm:
+            body.setdefault("thinking", {"type": "disabled"})
+        elif is_openai_gpt5 or (is_openai_host and not is_openai_o_series):
+            body["reasoning_effort"] = "none"
+        return
+    if effort == "none":
+        if is_qwen:
+            body.setdefault("enable_thinking", False)
+        elif is_glm:
+            body.setdefault("thinking", {"type": "disabled"})
+        elif is_deepseek or is_openai_o_series:
+            return
+        else:
+            body["reasoning_effort"] = "none"
+        return
+    body["reasoning_effort"] = effort
+
+
+def _resolve_effective_timeout(timeout: int, configured_timeout: int | None) -> int:
+    resolved = max(1, int(timeout))
+    if configured_timeout is None:
+        return resolved
+    configured = max(1, int(configured_timeout))
+    if resolved == 120:
+        return configured
+    if configured == 120:
+        return resolved
+    scaled = int(round(resolved * (configured / 120.0)))
+    return max(1, min(configured, scaled))
+
+
+def strip_think_blocks(text: str) -> str:
+    raw = str(text or "")
+    if "<think" not in raw.lower() and "</think>" not in raw.lower():
+        return raw
+    stripped = _THINK_BLOCK_RE.sub("", raw)
+    if "</think>" in stripped.lower():
+        stripped = re.split(r"</think>\s*", stripped, maxsplit=1, flags=re.IGNORECASE)[-1]
+    elif stripped.lstrip().lower().startswith("<think>"):
+        stripped = ""
+    return stripped.strip()
+
+
+def _json_schema_capability_key(*, model: str, base_url: str) -> tuple[str, str]:
+    return (normalize_base_url(base_url).lower(), (model or "").strip().lower())
+
+
+def clear_json_schema_capability_cache() -> None:
+    with _JSON_SCHEMA_UNSUPPORTED_LOCK:
+        _JSON_SCHEMA_UNSUPPORTED_KEYS.clear()
 
 
 def get_active_llm_config() -> ActiveLlmConfig | None:
@@ -204,8 +299,11 @@ def _supports_response_schema_fallback(response_format: dict[str, Any] | None) -
 
 
 def _provider_supports_json_schema(*, model: str, base_url: str) -> bool:
-    normalized_base = normalize_base_url(base_url).lower()
-    normalized_model = (model or "").strip().lower()
+    key = _json_schema_capability_key(model=model, base_url=base_url)
+    with _JSON_SCHEMA_UNSUPPORTED_LOCK:
+        if key in _JSON_SCHEMA_UNSUPPORTED_KEYS:
+            return False
+    normalized_base, normalized_model = key
     if "api.deepseek.com" in normalized_base:
         return False
     if normalized_model.startswith("deepseek"):
@@ -464,14 +562,15 @@ def request_chat_content(
     if active_config is not None:
         if not url and active_config.url:
             url = active_config.url
-        if active_config.temperature is not None and temperature == 0.2:
+        if active_config.temperature is not None and response_format is None and (temperature is None or temperature == 0.2):
             temperature = active_config.temperature
         if top_p is None and active_config.top_p is not None:
             top_p = active_config.top_p
-        if active_config.timeout is not None and timeout == 120:
-            timeout = active_config.timeout
-        if max_attempts is None and active_config.max_attempts is not None:
-            max_attempts = active_config.max_attempts
+        if active_config.timeout is not None:
+            timeout = _resolve_effective_timeout(timeout, active_config.timeout)
+        if active_config.max_attempts is not None:
+            if max_attempts is None or active_config.max_attempts == 1:
+                max_attempts = active_config.max_attempts
         if not reasoning_effort and active_config.reasoning_effort:
             reasoning_effort = active_config.reasoning_effort
         if active_config.extra_body:
@@ -479,6 +578,8 @@ def request_chat_content(
             if extra_body:
                 merged_extra.update(extra_body)
             extra_body = merged_extra
+    if temperature is None:
+        temperature = 0.2
     request_stage = infer_stage_from_request_label(request_label)
     diagnostics = get_active_translation_run_diagnostics()
     if diagnostics is not None and api_key:
@@ -504,24 +605,32 @@ def request_chat_content(
     accumulated_rate_limit_wait = 0
     body: dict[str, Any] = {
         "model": model,
-        "temperature": temperature,
         "messages": messages,
     }
+    if not _model_forbids_temperature(model):
+        body["temperature"] = temperature
     if top_p is not None:
         body["top_p"] = top_p
-    if reasoning_effort and reasoning_effort != "auto":
-        body["reasoning_effort"] = reasoning_effort
+    _apply_reasoning_effort(
+        body,
+        reasoning_effort=reasoning_effort,
+        model=model,
+        base_url=url or base_url,
+    )
     if extra_body:
         for k, v in extra_body.items():
+            if k == "temperature" and _model_forbids_temperature(model):
+                continue
             if k not in body:
                 body[k] = v
     use_stream = should_use_stream_responses()
     if use_stream:
         body["stream"] = True
+        body.setdefault("stream_options", {"include_usage": True})
     if active_response_format is not None:
         body["response_format"] = active_response_format
 
-    attempt_limit = max(1, int(max_attempts or HTTP_RETRY_ATTEMPTS))
+    attempt_limit = max(1, int(HTTP_RETRY_ATTEMPTS if max_attempts is None else max_attempts))
     empty_retry = False
     initial_limit = attempt_limit
     dns_retry_limit = max(attempt_limit, DNS_RETRY_MIN_ATTEMPTS)
@@ -563,11 +672,15 @@ def request_chat_content(
             )
             if use_stream:
                 content, usage = _read_streaming_chat_content(response)
+                content = strip_think_blocks(content)
                 if not content.strip():
                     raise ValueError("Stream response did not contain any content.")
             else:
                 data: dict[str, Any] = response.json()
-                content = data["choices"][0]["message"]["content"]
+                raw_content = data["choices"][0]["message"].get("content")
+                content = strip_think_blocks("" if raw_content is None else str(raw_content))
+                if raw_content is None or (raw_content and not content.strip()):
+                    raise ValueError("Chat completion response did not contain any content.")
                 usage = data.get("usage")
             if diagnostics is not None and empty_retry:
                 diagnostics.record_empty_stream(empty=False, retry=False, recovered=True)
@@ -651,6 +764,10 @@ def request_chat_content(
                 and exc.response.status_code == 400
             ):
                 attempted_schema_fallback = True
+                with _JSON_SCHEMA_UNSUPPORTED_LOCK:
+                    _JSON_SCHEMA_UNSUPPORTED_KEYS.add(
+                        _json_schema_capability_key(model=model, base_url=base_url)
+                    )
                 active_response_format = _fallback_response_format(active_response_format)
                 if active_response_format is None:
                     body.pop("response_format", None)

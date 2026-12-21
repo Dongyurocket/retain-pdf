@@ -31,6 +31,7 @@ def handle_direct_typst_validation_failure(
     api_key: str,
     model: str,
     base_url: str,
+    skip_math_repair: bool = False,
 ) -> tuple[dict[str, dict[str, str]] | None, Exception]:
     last_error = exc
     if request_label:
@@ -51,24 +52,44 @@ def handle_direct_typst_validation_failure(
         if salvaged is not None:
             return salvaged, last_error
     if is_named_validation_exception(exc, "MathDelimiterError"):
-        repaired = _try_math_delimiter_repair(
+        if not skip_math_repair:
+            repaired = _try_math_delimiter_repair(
+                item,
+                exc=exc,
+                api_key=api_key,
+                model=model,
+                base_url=base_url,
+                request_label=request_label,
+                context=context,
+                diagnostics=diagnostics,
+                route_path=route_prefix + ["typst_repair"],
+                allow_transport_tail_defer=allow_transport_tail_defer,
+                repair_math_delimiters_fn=repair_math_delimiters_fn,
+                validate_batch_result_fn=validate_batch_result_fn,
+                success_message="direct_typst math delimiter repaired successfully",
+                failure_message="direct_typst math delimiter repair failed",
+            )
+            if repaired is not None:
+                return repaired, last_error
+        return _handle_raw_validation_failure(
             item,
-            exc=exc,
+            raw_exc=exc,
+            raw_started=time.perf_counter(),
             api_key=api_key,
             model=model,
             base_url=base_url,
             request_label=request_label,
             context=context,
             diagnostics=diagnostics,
-            route_path=route_prefix + ["typst_repair"],
+            route_prefix=route_prefix,
             allow_transport_tail_defer=allow_transport_tail_defer,
+            translate_plain=translate_plain,
+            translate_unstructured=translate_unstructured,
+            sentence_level_fallback_fn=sentence_level_fallback_fn,
             repair_math_delimiters_fn=repair_math_delimiters_fn,
             validate_batch_result_fn=validate_batch_result_fn,
-            success_message="direct_typst math delimiter repaired successfully",
-            failure_message="direct_typst math delimiter repair failed",
+            skip_math_repair=True,
         )
-        if repaired is not None:
-            return repaired, last_error
 
     raw_started = time.perf_counter()
     try:
@@ -91,6 +112,9 @@ def handle_direct_typst_validation_failure(
             "EnglishResidueError",
             "MathDelimiterError",
             "TranslationProtocolError",
+            "TruncatedTranslationError",
+            "PlaceholderInventoryError",
+            "UnexpectedPlaceholderError",
         ):
             if not is_transport_error(raw_exc):
                 raise

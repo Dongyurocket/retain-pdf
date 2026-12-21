@@ -3,11 +3,13 @@ use std::path::Path;
 use std::time::Instant;
 
 use crate::job_events::persist_job_with_resources;
+use crate::models::api::{redact_text, sensitive_values};
 use crate::models::domain::{
     now_iso, JobRuntimeState, JobSnapshot, JobStatusKind, ProcessResult, WorkflowKind,
 };
 
 use super::super::JobPersistDeps;
+use super::result_support::{truncate_process_output, MAX_PERSISTED_PROCESS_OUTPUT_BYTES};
 
 /// 设置项「单次请求超时」的最大档。与前端 TIMEOUT_OPTIONS 上限一致。
 pub(super) const PER_REQUEST_TIMEOUT_CEILING_SECS: i64 = 300;
@@ -68,14 +70,23 @@ fn attach_timeout_process_result(
     stderr_text: String,
     project_root: &Path,
 ) {
+    let secrets = sensitive_values(&job.request_payload);
+    let stdout = truncate_process_output(
+        &redact_text(&stdout_text, &secrets),
+        MAX_PERSISTED_PROCESS_OUTPUT_BYTES,
+    );
+    let stderr = truncate_process_output(
+        &redact_text(&stderr_text, &secrets),
+        MAX_PERSISTED_PROCESS_OUTPUT_BYTES,
+    );
     job.result = Some(ProcessResult {
         success: false,
         return_code: -1,
         duration_seconds: started.elapsed().as_secs_f64(),
         command: job.command.clone(),
         cwd: project_root.to_string_lossy().to_string(),
-        stdout: stdout_text,
-        stderr: stderr_text,
+        stdout,
+        stderr,
     });
 }
 

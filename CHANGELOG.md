@@ -7,6 +7,26 @@
 
 ## [Unreleased]
 
+## [v5.1.0] - 2026-12-21
+
+### 扫描件遮盖与排版增强
+
+- **纯 Pillow 零依赖扫描件遮盖升级（Tier 0 + Tier 1）**：扫描/图片背景页主链路引入局部 160 dpi 裁剪修补（`scan_inpaint.py`），通过整环统一极性 Coons 双线性渐变背景重建、`<= 6px` 细线表格线/图框保护、文字墨迹膨胀羽化及相邻块即时回贴，显著改善漏遮、啃表格线与硬边色差补丁感；同步修复条带扫描页路由漏判、`fill.py` 取色 5 处缺陷、Typst 盖块裁回内框与双层叠涂回字框、`formula_guard` 启用 `text_rects`、伪可编辑扫描件放行 `ocr_crop` 公式补号，以及 `rpr_fit` 保留完整 LaTeX 公式。
+- **OCR 重复图注去重与排版碰撞治理**：归一化新增同页重叠重复 OCR 块去重（`overlap_dedup.py`，四道门禁防误删并取并集 `A ∪ B`），消除 PaddleOCR 嵌套重影图注；新增双语图注括号副标题字号对齐（不合并块、豁免 `(a)` 子图标签）；修复统一字号扁框正文严重超框碰撞仍跳过缩字、以及合成过宽 `preserve_lines` 图注槽造成中间大白缝的问题。
+
+### 翻译质量与 Token 降耗
+
+- **参数穿透与多模型适配**：修复 `timeout_seconds`、`max_retries`（修正 `0/1` 重试语义反转）与 `temperature`（公式/结构化块锁定 `0.0`、正文尊重配置、OpenAI `o1`/`o3`/`o4`/`gpt-5` 推理模型自动豁免）穿透失效；`reasoning_effort="disabled"` 改为按协议/厂商映射（不再直发非法字面量）；全链剥离 `<think>...</think>` 思考过程、流式补 `include_usage`、进程内缓存 `json_schema` 能力回退。
+- **质量防误杀与成本削减**：收紧响应协议壳正则（消除正文含 `decision`/`translations` 误报）与 `salvage_reasoning_leak` 原文对照护栏；补齐 `direct_typst` 硬术语占位校验、滑窗半译残留检测与货币 `$` 转义；精简 System+User 重复指令并将动态术语/缩写统一移入 user 侧保前缀缓存；停用接续组盲猜双份 JSON 输出、默认统一 `batch_size=1`、排除 `allow_partial_export` 出请求体、删除非 DeepSeek 任务下静默切往 `api.deepseek.com` 的逻辑。
+
+### 设置中心精简、安全打包与架构加固
+
+- **设置断链修复与界面瘦身**：修复前端留空默认填官方 `paddle_api_url` 导致静默废掉本地自动分片与 `>100MB` 豁免；收紧 `workers=0` 自动并发（官方 `64` / 公网第三方 `16` / 本地 `4`）；重翻显式透传 `bypass_cache: true`；隔离桌面/前端 `translationOptions` 双 schema 冲突；前端淘汰 5 项死配置（`classify_batch_size`/`precise`/`toc_context="rules"`/`MinerU extra_formats`/`compile_workers`）与 3 项死别名，收口唯一「自定义翻译规则」，折叠工程微调项并明确标注实验性高消耗 Agent。
+- **Rust API 热点与竞态加固**：读路径移除 `repair_trailing_jsonl` 写截断竞态、JSONL 写入改为 O(1) 末字节检查；stdout 500ms 节流与 64 KiB 截断且非终态跳过全量产物 `stat`/重插；失败上传即删孤儿目录；去重压缩副本并流式写入；排队改为异步 `Notify`、派生制品迁入 `spawn_blocking` 并兼容 Windows `qpdf.exe`；Unix 增补 `SIGTERM` 优雅停机。
+- **安全打包瘦身、Docker/MCP 与文档治理**：桌面与 Docker 打包补白名单过滤（杜绝本地 `.env`/`devtools`/`tests` 泄漏）并消除重复打包的 **51.6 MB** 字体；修复 `desktop/main.js` `appRoot` 崩溃与并行启动；补齐 Docker 下 Agent 与 `ai_service`、修复 MCP 端口重探/连接复用/`mineru_token` 与 `ai_service` SSE 断连取消；删除废弃 `frontend-react/`；精简并同步全仓 30+ 篇现行文档与健康检查门禁。
+
+[v5.1.0]: https://github.com/Dongyurocket/retain-pdf/releases/tag/v5.1.0
+
 ## [v5.0.11] - 2026-12-19
 
 ### 翻译与排版

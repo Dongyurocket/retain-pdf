@@ -176,7 +176,10 @@ export function OcrProviderPanels() {
         const advanced = (fields) => fields.map((option) => renderOptionField(provider, {
           ...option,
           reactKey: `${option.key}:${vl18}`,
-          defaultChecked: provider.id === "paddle" && !vl18 && CROSS_PAGE_KEYS.includes(option.key),
+          defaultChecked: provider.id === "paddle" && (
+            (!vl18 && CROSS_PAGE_KEYS.includes(option.key))
+            || (vl18 && option.key === "layout_split_formula")
+          ),
         }, current[option.key], optionInputRef, changed, true));
         const recognitionOptions = [
           ...(vl18 ? PADDLE_VL18_OPTIONS : []),
@@ -278,8 +281,11 @@ export function OcrProviderPanels() {
                     onReady={capability.refresh}
                   />
                 </SettingDisclosure>}
-              </> : <SettingDisclosure title="MinerU 高级参数" badge="可选">
-                {advanced(MINERU_ADVANCED_OPTIONS)}
+              </> : <SettingDisclosure title="高级参数" badge="可选">
+                {advanced(MINERU_ADVANCED_OPTIONS.filter((option) => option.type === "checkbox"))}
+                <div className="setting-threshold-grid">
+                  {advanced(MINERU_ADVANCED_OPTIONS.filter((option) => option.type !== "checkbox"))}
+                </div>
               </SettingDisclosure>}
             </>}
           </section>

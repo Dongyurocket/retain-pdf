@@ -139,18 +139,18 @@ def _pick_primary_background_image_from_xref_rects(
     return best
 
 
-def page_has_tiled_background_images(
+def tiled_background_coverage_and_bbox(
     page: fitz.Page,
     *,
     coverage_ratio_threshold: float = TILED_BACKGROUND_IMAGE_COVERAGE_RATIO,
     min_image_count: int = TILED_BACKGROUND_IMAGE_MIN_COUNT,
     min_width_ratio: float = TILED_BACKGROUND_IMAGE_MIN_WIDTH_RATIO,
-) -> bool:
+) -> tuple[float, tuple[float, float, float, float]] | None:
     page_area = max(rect_area(page.rect), 1.0)
     page_width = max(float(page.rect.width), 1.0)
     image_rects = _image_rects(page)
     if len(image_rects) < min_image_count:
-        return False
+        return None
 
     page_wide_rects = [
         rect
@@ -158,11 +158,36 @@ def page_has_tiled_background_images(
         if (rect & page.rect).width / page_width >= min_width_ratio
     ]
     if len(page_wide_rects) < min_image_count:
-        return False
+        return None
 
     merged = _merge_vertical_image_bands(page_wide_rects)
     covered_area = sum(rect_area(rect & page.rect) for rect in merged)
-    return covered_area / page_area >= coverage_ratio_threshold
+    coverage_ratio = covered_area / page_area
+    if coverage_ratio < coverage_ratio_threshold:
+        return None
+    union = fitz.Rect(merged[0])
+    for rect in merged[1:]:
+        union.include_rect(rect)
+    union &= page.rect
+    return coverage_ratio, (float(union.x0), float(union.y0), float(union.x1), float(union.y1))
+
+
+def page_has_tiled_background_images(
+    page: fitz.Page,
+    *,
+    coverage_ratio_threshold: float = TILED_BACKGROUND_IMAGE_COVERAGE_RATIO,
+    min_image_count: int = TILED_BACKGROUND_IMAGE_MIN_COUNT,
+    min_width_ratio: float = TILED_BACKGROUND_IMAGE_MIN_WIDTH_RATIO,
+) -> bool:
+    return (
+        tiled_background_coverage_and_bbox(
+            page,
+            coverage_ratio_threshold=coverage_ratio_threshold,
+            min_image_count=min_image_count,
+            min_width_ratio=min_width_ratio,
+        )
+        is not None
+    )
 
 
 def _image_rects(page: fitz.Page) -> list[fitz.Rect]:
@@ -196,4 +221,5 @@ __all__ = [
     "page_has_large_background_image",
     "page_has_tiled_background_images",
     "pick_primary_background_image",
+    "tiled_background_coverage_and_bbox",
 ]

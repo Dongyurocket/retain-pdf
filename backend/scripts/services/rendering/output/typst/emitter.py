@@ -18,6 +18,7 @@ def build_typst_source_from_page_specs(
     page_specs: list[RenderPageSpec],
     work_dir: Path,
     font_family: str = fonts.TYPST_DEFAULT_FONT_FAMILY,
+    precleaned_background_page_indices: frozenset[int] | None = None,
 ) -> str:
     source_rel = os.path.relpath(background_pdf_path, work_dir)
     lines = [
@@ -26,15 +27,24 @@ def build_typst_source_from_page_specs(
     lines.extend(typst_config.typst_package_imports())
     lines.extend(page_spec_fit_helpers())
 
+    precleaned_pages = precleaned_background_page_indices or frozenset()
     total_pages = len(page_specs)
     for page_offset, spec in enumerate(page_specs):
         lines.append(f"#set page(width: {spec.page_width_pt}pt, height: {spec.page_height_pt}pt, margin: 0pt, fill: none)")
         lines.append(
             f'#place(top + left, dx: 0pt, dy: 0pt, image("{source_rel}", page: {spec.page_index + 1}, width: {spec.page_width_pt}pt))'
         )
+        page_precleaned = spec.page_index in precleaned_pages
         for block_index, block in enumerate(spec.blocks):
             block_id = f"rp{page_offset}_{block.block_id}_{block_index}"
-            lines.append(build_typst_block(block_id, layout_block_to_render_block(block), include_fill=True))
+            lines.append(
+                build_typst_block(
+                    block_id,
+                    layout_block_to_render_block(block),
+                    include_fill=False,
+                    suppress_cover_fill=page_precleaned,
+                )
+            )
         if page_offset + 1 < len(page_specs):
             lines.append("#pagebreak()")
         emit_render_page_progress(

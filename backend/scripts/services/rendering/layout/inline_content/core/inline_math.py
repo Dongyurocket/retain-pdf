@@ -486,6 +486,46 @@ def sanitize_direct_typst_inline_math(text: str) -> str:
     return "".join(chunks)
 
 
+def sanitize_direct_latex_inline_math(text: str) -> str:
+    """Light OCR-artifact cleanup for engines that render full LaTeX natively (e.g. MathJax).
+
+    Unlike `sanitize_direct_typst_inline_math`, this preserves full LaTeX commands
+    such as `\\mathscr`, `\\varphi`, `\\hbar`, `\\partial`, `\\otimes`, `\\langle`/`\\rangle`,
+    and sized delimiters (`\\left`/`\\right`, `\\big`/`\\Big`).
+    """
+
+    def _sanitize_token(token: TextToken) -> str:
+        is_display = token.kind == TextTokenKind.DISPLAY_MATH
+        expr = math_token_body(token)
+        if not expr:
+            return token.value
+        if is_registered_mark_formula(expr):
+            return "®"
+        spreadsheet_cell = SPREADSHEET_CELL_RE.fullmatch(expr)
+        if spreadsheet_cell:
+            return f"{spreadsheet_cell.group(1)}{spreadsheet_cell.group(2)}"
+        expr = collapse_doubled_command_backslashes(expr)
+        expr = separate_double_scripts(expr)
+        expr = balance_latex_left_right(expr)
+        return f"$${expr}$$" if is_display else f"${expr}$"
+
+    chunks: list[str] = []
+    for token in analyze_text(restore_truncated_inline_math(text or "")).tokens:
+        if token.kind in RAW_MATH_TOKEN_KINDS:
+            chunks.append(_sanitize_token(token))
+        else:
+            chunks.append(token.value)
+    return "".join(chunks)
+
+
+def build_direct_latex_passthrough_markdown(text: str) -> str:
+    normalized = normalize_direct_typst_math_boundaries(str(text or "").strip())
+    normalized = normalize_direct_typst_inline_math_whitespace(normalized)
+    markdown = apply_to_non_math_segments(normalized, escape_literal_asterisks_preserving_emphasis)
+    markdown = sanitize_direct_latex_inline_math(markdown)
+    return surround_inline_math_with_spaces(markdown)
+
+
 def build_direct_typst_passthrough_markdown(text: str) -> str:
     normalized = normalize_direct_typst_math_boundaries(str(text or "").strip())
     normalized = normalize_direct_typst_inline_math_whitespace(normalized)

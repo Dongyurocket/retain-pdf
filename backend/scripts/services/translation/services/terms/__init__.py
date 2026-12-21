@@ -1,4 +1,6 @@
 from services.translation.core.terms.abbreviations import AbbreviationEntry
+from services.translation.core.terms.abbreviations import extract_abbreviation_entries_from_texts
+from services.translation.core.terms.abbreviations import extract_abbreviations
 from services.translation.core.terms.glossary import GlossaryEntry
 from services.translation.core.terms.glossary import glossary_hard_entries
 from services.translation.core.terms.glossary import matched_glossary_entries
@@ -15,6 +17,8 @@ __all__ = [
     "GlossaryEntry",
     "auto_preserve_glossary_entries_from_texts",
     "build_terms_guidance",
+    "extract_abbreviation_entries_from_texts",
+    "extract_abbreviations",
     "glossary_hard_entries",
     "matched_glossary_entries",
     "merge_auto_preserve_glossary_entries",

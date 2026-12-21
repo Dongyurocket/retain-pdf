@@ -43,7 +43,7 @@ impl DocumentDownloadKind {
     }
 }
 
-pub(crate) fn document_download(
+pub(crate) async fn document_download(
     deps: &QueryJobsDeps<'_>,
     job: &JobSnapshot,
     kind: DocumentDownloadKind,
@@ -53,7 +53,7 @@ pub(crate) fn document_download(
         AppError::not_found(format!("{}: {}", kind.not_ready_label(), job.job_id))
     })?;
     let path = if matches!(kind, DocumentDownloadKind::OutputPdf) {
-        linearized_pdf_or_original(deps, job, &path, "output")?
+        linearized_pdf_or_original(deps, job, &path, "output").await?
     } else {
         path
     };

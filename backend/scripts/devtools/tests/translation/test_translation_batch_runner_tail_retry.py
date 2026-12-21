@@ -276,10 +276,10 @@ def test_transport_tail_retry_workers_scale_with_main_worker_count() -> None:
     assert batch_runner._transport_tail_retry_workers({"batched_fast": 800, "single_fast": 200, "single_slow": 0}) == 128
 
 
-def test_early_transport_tail_retry_is_enabled_by_default(monkeypatch) -> None:
+def test_early_transport_tail_retry_is_disabled_by_default(monkeypatch) -> None:
     monkeypatch.delenv("RETAIN_TRANSLATION_EARLY_TAIL_RETRY", raising=False)
 
-    assert tail_retry._early_tail_retry_enabled() is True
+    assert tail_retry._early_tail_retry_enabled() is False
 
 
 def test_early_transport_tail_retry_interval_is_configurable(monkeypatch) -> None:

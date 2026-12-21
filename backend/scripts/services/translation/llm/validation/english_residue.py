@@ -21,6 +21,8 @@ from services.translation.core.text_rules import looks_like_reference_entry_text
 from services.translation.core.text_rules import looks_like_url_fragment
 
 URL_OR_EMAIL_RE = re.compile(r"(?:https?://\S+|ftp://\S+|www\.\S+|[\w.+-]+@[\w.-]+\.[A-Za-z]{2,})", re.I)
+INLINE_OR_DISPLAY_MATH_RE = re.compile(r"(?<!\\)\$\$.*?\$\$|(?<!\\)\$(?:\\.|[^$\\\n])+(?<!\\)\$", re.DOTALL)
+CLAUSE_SPLIT_RE = re.compile(r"[.!?;\n]+")
 
 
 def normalize_inline_whitespace(text: str) -> str:
@@ -86,8 +88,15 @@ def _has_long_english_residue_span(text: str) -> bool:
     return bool(_long_english_residue_spans(text))
 
 
-def _long_english_residue_spans(text: str) -> list[str]:
+def _strip_math_and_placeholders(text: str) -> str:
     cleaned = strip_placeholders(text)
+    if "$" in cleaned:
+        cleaned = INLINE_OR_DISPLAY_MATH_RE.sub(" ", cleaned)
+    return cleaned
+
+
+def _long_english_residue_spans(text: str) -> list[str]:
+    cleaned = _strip_math_and_placeholders(text)
     if not cleaned:
         return []
     spans: list[str] = []
@@ -101,7 +110,7 @@ def _long_english_residue_spans(text: str) -> list[str]:
 
 
 def _normalized_english_surface(text: str) -> str:
-    normalized = normalize_inline_whitespace(strip_placeholders(text)).lower()
+    normalized = normalize_inline_whitespace(_strip_math_and_placeholders(text)).lower()
     normalized = re.sub(r"[^a-z0-9]+", " ", normalized)
     return " ".join(normalized.split())
 
@@ -117,6 +126,41 @@ def _looks_like_copy_dominant_english_output(source_text: str, translated_text: 
         return False
     similarity = SequenceMatcher(None, source_surface, translated_surface).ratio()
     return similarity >= 0.82
+
+
+def _segment_matches_source_clause_or_window(source_text: str, segment: str) -> bool:
+    source_surface = _normalized_english_surface(source_text)
+    seg_surface = _normalized_english_surface(segment)
+    if not source_surface or len(seg_surface) < 32:
+        return False
+    if seg_surface in source_surface:
+        return True
+    if _looks_like_copy_dominant_english_output(source_surface, seg_surface):
+        return True
+    for clause in CLAUSE_SPLIT_RE.split(source_text):
+        clause_surface = _normalized_english_surface(clause)
+        if len(clause_surface) < 24:
+            continue
+        if seg_surface in clause_surface or clause_surface in seg_surface:
+            return True
+        if SequenceMatcher(None, clause_surface, seg_surface).ratio() >= 0.82:
+            return True
+    seg_words = seg_surface.split()
+    src_words = source_surface.split()
+    if len(seg_words) < 10 or len(src_words) < len(seg_words):
+        return False
+    window_size = len(seg_words)
+    step = max(1, window_size // 4)
+    limit = len(src_words) - window_size + 1
+    for start in range(0, limit, step):
+        window_surface = " ".join(src_words[start : start + window_size + 2])
+        if SequenceMatcher(None, window_surface, seg_surface).ratio() >= 0.82:
+            return True
+    if limit > 1 and (limit - 1) % step != 0:
+        window_surface = " ".join(src_words[limit - 1 :])
+        if SequenceMatcher(None, window_surface, seg_surface).ratio() >= 0.82:
+            return True
+    return False
 
 
 def _looks_like_author_name_list(text: str) -> bool:
@@ -259,7 +303,7 @@ def looks_like_mixed_english_residue_output(item: dict, translated_text: str) ->
     for segment in _long_english_residue_spans(translated):
         if len(EN_WORD_RE.findall(segment)) < 12:
             continue
-        if _looks_like_copy_dominant_english_output(source_text, segment):
+        if _segment_matches_source_clause_or_window(source_text, segment):
             return True
     return False
 

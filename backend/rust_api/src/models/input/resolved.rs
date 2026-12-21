@@ -5,11 +5,11 @@ use crate::models::{
     TranslationInput, WorkflowKind,
 };
 
-pub const DEFAULT_DEEPSEEK_TRANSLATION_WORKERS: i64 = 1000;
-pub const DEFAULT_GENERIC_TRANSLATION_WORKERS: i64 = 4;
+pub const DEFAULT_DEEPSEEK_TRANSLATION_WORKERS: i64 = 64;
+pub const DEFAULT_PUBLIC_RELAY_TRANSLATION_WORKERS: i64 = 16;
 /// Loopback and RFC1918 / IPv6-ULA endpoints are commonly local gateways
-/// (Ollama, one-api, LiteLLM). Fanning 1000 workers at them causes 499 storms
-/// and stalls the whole translation; keep those endpoints at a safe default.
+/// (Ollama, one-api, LiteLLM). Fanning too many workers at them causes 499
+/// storms and stalls the whole translation; keep those endpoints at a safe default.
 pub const DEFAULT_LOCAL_TRANSLATION_WORKERS: i64 = 4;
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
@@ -56,21 +56,32 @@ impl ResolvedJobSpec {
         if self.translation.workers > 0 {
             return self.translation.workers;
         }
-        if is_local_or_private_endpoint(&self.translation.base_url) {
+        let endpoint = if !self.translation.base_url.trim().is_empty() {
+            self.translation.base_url.as_str()
+        } else {
+            self.translation.url.as_str()
+        };
+        let Some(host) = base_url_host(endpoint) else {
+            return DEFAULT_LOCAL_TRANSLATION_WORKERS;
+        };
+        if is_local_or_private_host(&host) {
             return DEFAULT_LOCAL_TRANSLATION_WORKERS;
         }
-        let model = self.translation.model.to_lowercase();
-        let base = self.translation.base_url.to_lowercase();
-        if model.contains("deepseek") || base.contains("deepseek.com") {
+        if is_official_deepseek_host(&host) {
             DEFAULT_DEEPSEEK_TRANSLATION_WORKERS
         } else {
-            DEFAULT_GENERIC_TRANSLATION_WORKERS
+            DEFAULT_PUBLIC_RELAY_TRANSLATION_WORKERS
         }
     }
 }
 
-fn is_local_or_private_endpoint(base_url: &str) -> bool {
-    base_url_host(base_url).is_some_and(|host| is_local_or_private_host(&host))
+fn is_official_deepseek_host(host: &str) -> bool {
+    let normalized = host
+        .trim()
+        .trim_end_matches('.')
+        .trim_matches(&['[', ']'][..])
+        .to_ascii_lowercase();
+    normalized == "api.deepseek.com"
 }
 
 fn base_url_host(base_url: &str) -> Option<String> {

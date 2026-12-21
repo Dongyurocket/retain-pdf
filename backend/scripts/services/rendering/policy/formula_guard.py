@@ -87,12 +87,26 @@ def expanded_formula_guards(formula_rects: list[fitz.Rect], text_rects: list[fit
 
 
 def expanded_formula_guard(formula: fitz.Rect, text_rects: list[fitz.Rect]) -> fitz.Rect:
-    return fitz.Rect(
-        formula.x0 - FORMULA_GUARD_HORIZONTAL_PAD_PT,
-        formula.y0 - FORMULA_GUARD_VERTICAL_PAD_PT,
-        formula.x1 + FORMULA_GUARD_HORIZONTAL_PAD_PT,
-        formula.y1 + FORMULA_GUARD_VERTICAL_PAD_PT,
-    )
+    x0 = float(formula.x0) - FORMULA_GUARD_HORIZONTAL_PAD_PT
+    y0 = float(formula.y0) - FORMULA_GUARD_VERTICAL_PAD_PT
+    x1 = float(formula.x1) + FORMULA_GUARD_HORIZONTAL_PAD_PT
+    y1 = float(formula.y1) + FORMULA_GUARD_VERTICAL_PAD_PT
+    fx0, fy0, fx1, fy1 = float(formula.x0), float(formula.y0), float(formula.x1), float(formula.y1)
+    for text_rect in text_rects or []:
+        if text_rect.is_empty:
+            continue
+        tx0, ty0, tx1, ty1 = float(text_rect.x0), float(text_rect.y0), float(text_rect.x1), float(text_rect.y1)
+        if min(x1, tx1) > max(x0, tx0):
+            if ty1 <= fy0 + 1.0 and ty1 > y0:
+                y0 = min(fy0, max(y0, ty1))
+            if ty0 >= fy1 - 1.0 and ty0 < y1:
+                y1 = max(fy1, min(y1, ty0))
+        if min(fy1, ty1) > max(fy0, ty0):
+            if tx1 <= fx0 + 1.0 and tx1 > x0:
+                x0 = min(fx0, max(x0, tx1))
+            if tx0 >= fx1 - 1.0 and tx0 < x1:
+                x1 = max(fx1, min(x1, tx0))
+    return fitz.Rect(x0, y0, x1, y1)
 
 
 def split_rect_away_from_formula_guards(rect: fitz.Rect, formula_guards: list[fitz.Rect]) -> list[fitz.Rect]:

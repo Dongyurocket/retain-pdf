@@ -546,29 +546,48 @@ if (frontendOnly) {
   fs.mkdirSync(bundledFontsRoot, { recursive: true });
 }
 
-const excludedFrontendEntries = new Set([
-  "node_modules",
-  "runtime-config.local.js",
-  ".codex",
+const runtimeFrontendEntries = [
+  "index.html",
+  "detail.html",
+  "reader.html",
+  "styles.css",
+  "dist",
+  "decor",
+  "vendor",
+];
+
+const excludedRuntimeAssetNames = new Set([
+  ".DS_Store",
   ".ipynb_checkpoints",
+  "ASSETS.md",
 ]);
 
-function shouldExcludeFrontendPath(sourcePath) {
-  const relativePath = path.relative(frontendRoot, sourcePath);
-  if (!relativePath || relativePath.startsWith("..")) {
-    return false;
-  }
-  const parts = relativePath.split(path.sep).filter(Boolean);
-  return parts.some((part) => excludedFrontendEntries.has(part));
+function shouldIncludeFrontendAssetPath(sourcePath) {
+  const base = path.basename(sourcePath);
+  return !excludedRuntimeAssetNames.has(base);
 }
 
-for (const entry of fs.readdirSync(frontendRoot, { withFileTypes: true })) {
-  const from = path.join(frontendRoot, entry.name);
-  const to = path.join(outputFrontendRoot, entry.name);
+for (const entryName of runtimeFrontendEntries) {
+  const from = path.join(frontendRoot, entryName);
+  if (!fs.existsSync(from)) {
+    continue;
+  }
+  const to = path.join(outputFrontendRoot, entryName);
   fs.cpSync(from, to, {
     recursive: true,
     force: true,
-    filter: (sourcePath) => !shouldExcludeFrontendPath(sourcePath),
+    filter: shouldIncludeFrontendAssetPath,
+  });
+}
+
+// Keep only runtime static assets under frontend/src/assets (logo, lottie JSON,
+// instrument SVG icons); exclude all TS/TSX source code and frontend/tests.
+const frontendSrcAssetsRoot = path.join(frontendRoot, "src", "assets");
+if (fs.existsSync(frontendSrcAssetsRoot)) {
+  fs.cpSync(frontendSrcAssetsRoot, path.join(outputFrontendRoot, "src", "assets"), {
+    recursive: true,
+    force: true,
+    filter: shouldIncludeFrontendAssetPath,
   });
 }
 
@@ -624,66 +643,9 @@ function rewriteDesktopFrontendRuntimeImports() {
     }
     fs.writeFileSync(htmlPath, html, "utf8");
   }
-
-  const readerJsPath = path.join(outputFrontendRoot, "src", "js", "reader.js");
-  if (fs.existsSync(readerJsPath)) {
-    let readerJs = fs.readFileSync(readerJsPath, "utf8");
-    readerJs = readerJs.replaceAll(
-      "../../node_modules/pdfjs-dist/",
-      "../../vendor/pdfjs-dist/",
-    );
-    fs.writeFileSync(readerJsPath, readerJs, "utf8");
-  }
-
-  const readerDialogControllerPath = path.join(
-    outputFrontendRoot,
-    "src",
-    "js",
-    "features",
-    "reader-dialog",
-    "controller.js",
-  );
-  if (fs.existsSync(readerDialogControllerPath)) {
-    let controllerJs = fs.readFileSync(readerDialogControllerPath, "utf8");
-    controllerJs = controllerJs.replaceAll(
-      "../../../../node_modules/pdf-lib/",
-      "../../../../vendor/pdf-lib/",
-    );
-    fs.writeFileSync(readerDialogControllerPath, controllerJs, "utf8");
-  }
 }
 
 rewriteDesktopFrontendRuntimeImports();
-
-const desktopPartialsRoot = path.join(outputFrontendRoot, "src", "partials");
-const desktopTemplatesPath = path.join(outputFrontendRoot, "src", "js", "templates.js");
-const desktopMainContent = fs.readFileSync(
-  path.join(desktopPartialsRoot, "main-content.html"),
-  "utf8",
-);
-const desktopDialogs = fs.readFileSync(
-  path.join(desktopPartialsRoot, "dialogs.html"),
-  "utf8",
-);
-const desktopTemplatesSource = `const MAIN_CONTENT_HTML = ${JSON.stringify(desktopMainContent)};
-const DIALOGS_HTML = ${JSON.stringify(desktopDialogs)};
-
-export async function renderPageShell() {
-  document.body.innerHTML = MAIN_CONTENT_HTML + DIALOGS_HTML;
-}
-`;
-
-fs.writeFileSync(desktopTemplatesPath, desktopTemplatesSource, "utf8");
-
-const desktopConstantsPath = path.join(outputFrontendRoot, "src", "js", "constants.js");
-if (fs.existsSync(desktopConstantsPath)) {
-  let desktopConstants = fs.readFileSync(desktopConstantsPath, "utf8");
-  desktopConstants = desktopConstants.replace(
-    /export const DEFAULT_WORKERS = \d+;/,
-    "export const DEFAULT_WORKERS = 100;",
-  );
-  fs.writeFileSync(desktopConstantsPath, desktopConstants, "utf8");
-}
 
 const desktopRuntimeConfig = `window.__FRONT_RUNTIME_CONFIG__ = {
   apiBase: "http://127.0.0.1:41000",
@@ -692,7 +654,7 @@ const desktopRuntimeConfig = `window.__FRONT_RUNTIME_CONFIG__ = {
   mineruToken: "",
   paddleToken: "",
   modelApiKey: "",
-  model: "deepseek-v4-flash",
+  model: "deepseek-flash",
   baseUrl: "https://api.deepseek.com/v1",
 };
 `;
@@ -703,15 +665,33 @@ fs.writeFileSync(
   "utf8",
 );
 
-const desktopIndexPath = path.join(outputFrontendRoot, "index.html");
-let desktopIndexHtml = fs.readFileSync(desktopIndexPath, "utf8");
-desktopIndexHtml = desktopIndexHtml.replace('\n    <script src="./runtime-config.local.js"></script>', "");
-fs.writeFileSync(desktopIndexPath, desktopIndexHtml, "utf8");
-
 if (!frontendOnly) {
-  fs.cpSync(path.join(backendRoot, "scripts"), path.join(outputBackendRoot, "scripts"), {
+  const backendScriptsSrc = path.join(backendRoot, "scripts");
+  const excludedScriptPathSegments = new Set([
+    ".env",
+    "devtools",
+    "__pycache__",
+    ".pytest_cache",
+  ]);
+  const shouldIncludeBackendScriptPath = (sourcePath) => {
+    const relativePath = path.relative(backendScriptsSrc, sourcePath);
+    if (!relativePath || relativePath.startsWith("..")) {
+      return true;
+    }
+    const parts = relativePath.split(path.sep).filter(Boolean);
+    if (parts.some((part) => excludedScriptPathSegments.has(part))) {
+      return false;
+    }
+    const base = path.basename(sourcePath);
+    if (base.endsWith(".pyc") || base.endsWith(".pyo") || base === ".DS_Store") {
+      return false;
+    }
+    return true;
+  };
+  fs.cpSync(backendScriptsSrc, path.join(outputBackendRoot, "scripts"), {
     recursive: true,
     force: true,
+    filter: shouldIncludeBackendScriptPath,
   });
   // retainpdf-ai：桌面端由 main 进程拉起，Rust 反代 41100
   const aiServiceSrc = path.join(backendRoot, "ai_service");
@@ -724,7 +704,7 @@ if (!frontendOnly) {
     force: true,
     filter: (sourcePath) => {
       const base = path.basename(sourcePath);
-      if (base === "__pycache__" || base === ".pytest_cache" || base === "tests") {
+      if (base === "__pycache__" || base === ".pytest_cache" || base === "tests" || base === ".env" || base.endsWith(".pyc")) {
         return false;
       }
       return true;
@@ -750,7 +730,7 @@ if (!frontendOnly) {
       force: true,
       filter: (sourcePath) => {
         const base = path.basename(sourcePath);
-        return base !== "__pycache__" && base !== ".pytest_cache" && base !== "tests";
+        return base !== "__pycache__" && base !== ".pytest_cache" && base !== "tests" && base !== ".env" && !base.endsWith(".pyc");
       },
     });
   }

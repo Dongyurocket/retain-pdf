@@ -131,7 +131,18 @@ def apply_group_translated_entry(items: list[dict], raw_result) -> None:
         return
     metadata = extract_result_metadata(raw_result)
     decision, protected_translated_text = normalize_result_entry(raw_result)
-    protected_translated_text, metadata = with_sanitized_translation(protected_translated_text, metadata)
+    unit_source = str(
+        items[0].get("translation_unit_protected_source_text")
+        or items[0].get("group_protected_source_text")
+        or items[0].get("protected_source_text")
+        or items[0].get("source_text")
+        or ""
+    )
+    protected_translated_text, metadata = with_sanitized_translation(
+        protected_translated_text,
+        metadata,
+        source_text=unit_source,
+    )
     if str(metadata.get("final_status", "") or "").strip() == "failed":
         for item in items:
             mark_translation_failed(item, metadata)
@@ -179,7 +190,17 @@ def apply_single_translated_entry(
     item_id = item.get("item_id")
     metadata = extract_result_metadata(raw_result)
     decision, protected_translated_text = normalize_result_entry(raw_result)
-    protected_translated_text, metadata = with_sanitized_translation(protected_translated_text, metadata)
+    item_source = str(
+        item.get("translation_unit_protected_source_text")
+        or item.get("protected_source_text")
+        or item.get("source_text")
+        or ""
+    )
+    protected_translated_text, metadata = with_sanitized_translation(
+        protected_translated_text,
+        metadata,
+        source_text=item_source,
+    )
     protected_translated_text, metadata = _sanitize_neighbor_continuation_leak(
         protected_translated_text,
         metadata,

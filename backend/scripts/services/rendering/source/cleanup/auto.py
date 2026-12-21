@@ -5,8 +5,10 @@ from collections.abc import Callable
 import fitz
 
 from services.rendering.policy import build_cleanup_item_plan
+from services.rendering.source.background.detect import page_has_large_background_image
 from services.rendering.source.background.fill import draw_flat_white_covers
 from services.rendering.source.background.fill import draw_white_covers
+from services.rendering.source.background.scan_inpaint import inpaint_scanned_page_rects
 from services.rendering.source.cleanup.diagnostics import new_redaction_diagnostics
 from services.rendering.source.cleanup.item_rects import cover_rects_from_valid_items
 from services.rendering.source.cleanup.math_intrusion import page_has_intrusive_math_protection
@@ -84,6 +86,15 @@ def apply_auto_redaction(
     cover_rects = cover_rects_from_valid_items(cover_items)
     if flat_cover:
         draw_flat_covers(page, cover_rects)
+    elif (
+        cover_rects
+        and draw_covers is draw_white_covers
+        and page_has_large_background_image(page)
+    ):
+        inpainted = inpaint_scanned_page_rects(page, cover_rects)
+        diagnostics["scan_inpaint_rects"] = inpainted
+        if inpainted == 0:
+            draw_covers(page, cover_rects)
     else:
         draw_covers(page, cover_rects)
     diagnostics["cover_rects"] = len(cover_rects)

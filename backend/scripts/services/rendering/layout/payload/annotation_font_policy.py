@@ -65,6 +65,77 @@ def recover_underfilled_annotation_density(ordered_payloads: list[dict]) -> None
         _clamp_annotation_payload_font(payload, role=role, body_font_cap=body_font_cap)
 
 
+def _is_single_parenthesized_subtitle(text: str) -> bool:
+    """Return True iff text is enclosed by a single outer (...) / （...） pair (excludes '(a) foo')."""
+    stripped = str(text or "").strip()
+    if len(stripped) < 4:
+        return False
+    pairs = {"(": ")", "（": "）"}
+    opener = stripped[0]
+    closer = pairs.get(opener)
+    if closer is None or stripped[-1] != closer:
+        return False
+    depth = 0
+    for idx, ch in enumerate(stripped):
+        if ch in ("(", "（"):
+            depth += 1
+        elif ch in (")", "）"):
+            depth -= 1
+            if depth == 0 and idx < len(stripped) - 1:
+                return False
+            if depth < 0:
+                return False
+    return depth == 0
+
+
+def align_paired_caption_subtitle_fonts(ordered_payloads: list[dict]) -> None:
+    """Clamp a parenthesized bilingual caption subtitle so it never renders larger than its parent caption."""
+    for idx, sub in enumerate(ordered_payloads):
+        if sub.get("render_kind") != "markdown":
+            continue
+        sub_font = float(sub.get("font_size_pt") or 0.0)
+        if sub_font <= 0:
+            continue
+        sub_item = sub.get("item") or {}
+        sub_source = str(sub_item.get("source_text") or sub_item.get("text") or "")
+        sub_translated = str(sub.get("translated_text") or "")
+        if not (_is_single_parenthesized_subtitle(sub_source) or _is_single_parenthesized_subtitle(sub_translated)):
+            continue
+        sub_bbox = sub.get("inner_bbox")
+        if not isinstance(sub_bbox, (list, tuple)) or len(sub_bbox) != 4:
+            continue
+        sx0, sy0, sx1, _sy1 = (float(sub_bbox[0]), float(sub_bbox[1]), float(sub_bbox[2]), float(sub_bbox[3]))
+        sw = max(1.0, sx1 - sx0)
+
+        best_parent_font: float | None = None
+        best_gap: float = 999.0
+        for p_idx in range(idx - 1, -1, -1):
+            parent = ordered_payloads[p_idx]
+            if parent.get("render_kind") != "markdown":
+                continue
+            parent_item = parent.get("item") or {}
+            if _annotation_role(parent_item) != "caption":
+                continue
+            p_bbox = parent.get("inner_bbox")
+            if not isinstance(p_bbox, (list, tuple)) or len(p_bbox) != 4:
+                continue
+            px0, _py0, px1, py1 = (float(p_bbox[0]), float(p_bbox[1]), float(p_bbox[2]), float(p_bbox[3]))
+            gap = sy0 - py1
+            if gap < -6.0 or gap > 6.0:
+                continue
+            inter_x = min(sx1, px1) - max(sx0, px0)
+            pw = max(1.0, px1 - px0)
+            if inter_x / min(sw, pw) < 0.25:
+                continue
+            p_font = float(parent.get("font_size_pt") or 0.0)
+            if p_font > 0 and abs(gap) < best_gap:
+                best_gap = abs(gap)
+                best_parent_font = p_font
+
+        if best_parent_font is not None and sub_font > best_parent_font:
+            sub["font_size_pt"] = round(best_parent_font, 2)
+
+
 def _annotation_role(item: dict) -> str:
     if is_footnote_like_block(item):
         return "footnote"

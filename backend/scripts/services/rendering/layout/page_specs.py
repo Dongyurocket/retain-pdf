@@ -6,9 +6,11 @@ from typing import Callable
 import fitz
 
 from services.rendering.layout.payload.prepare import prepare_render_payloads_by_page
+from services.rendering.layout.payload.block_seed import collect_non_translated_obstacle_bboxes
 from services.rendering.layout.payload.blocks import build_render_block_payloads
 from services.rendering.layout.payload.blocks import resolve_book_body_font_target_from_payloads
 from services.rendering.layout.payload.body_pipeline import apply_body_payload_pipeline
+from services.rendering.layout.payload.annotation_font_policy import align_paired_caption_subtitle_fonts
 from services.rendering.layout.payload.annotation_font_policy import unify_annotation_fonts
 from services.rendering.layout.payload.collision import mark_adjacent_collision_risk
 from services.rendering.layout.payload.emit import emit_render_blocks
@@ -66,6 +68,7 @@ def _layout_page_spec(
     page_text_width_med: float,
     book_body_font_target: float | None,
     background_pdf_path: Path | None,
+    obstacle_bboxes: list[list[float]] | None = None,
 ) -> RenderPageSpec:
     ordered_payloads = sorted(block_payloads, key=lambda payload: (payload["inner_bbox"][1], payload["inner_bbox"][0]))
     apply_body_payload_pipeline(
@@ -75,7 +78,8 @@ def _layout_page_spec(
     )
     if layout.FONT_UNIFY_MODE != "off":
         unify_annotation_fonts(ordered_payloads)
-    mark_adjacent_collision_risk(ordered_payloads)
+    mark_adjacent_collision_risk(ordered_payloads, obstacle_bboxes=obstacle_bboxes)
+    align_paired_caption_subtitle_fonts(ordered_payloads)
     observe_payload_typography(ordered_payloads)
     blocks = [
         _layout_block_from_render_block(block, page_index=page_index)
@@ -169,6 +173,7 @@ def build_render_page_specs_from_page_sizes(
                 page_text_width_med=page_text_width_med,
                 book_body_font_target=book_body_font_target,
                 background_pdf_path=background_pdf_path,
+                obstacle_bboxes=collect_non_translated_obstacle_bboxes(translated_pages.get(page_index, [])),
             )
         )
         if on_page_spec_built is not None:

@@ -1,4 +1,4 @@
-> Status: Batch 0–4 code implementation complete; available local verification passed. Fruncillo production-sample acceptance remains pending because source job artifacts are unavailable. | Canonical: `doc/core/python/README.md`
+> Status: Archived (Batch 0–4 code implementation complete; available local verification passed. Fruncillo production-sample acceptance remains pending because source job artifacts are unavailable.) | Canonical: `doc/core/python/README.md`
 
 # RetainPDF 翻译质量审查与修复计划（定稿）
 

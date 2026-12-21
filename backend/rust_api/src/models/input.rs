@@ -142,19 +142,30 @@ mod tests {
     }
 
     #[test]
+    fn create_job_input_defaults_match_canonical_source_of_truth() {
+        let input = CreateJobInput::default();
+        assert_eq!(input.ocr.provider, "paddle");
+        assert_eq!(input.render.render_mode, "auto");
+        assert_eq!(input.translation.batch_size, 1);
+        assert_eq!(input.render.body_font_size_factor, 0.95);
+        assert_eq!(input.render.body_leading_factor, 1.08);
+        assert_eq!(input.translation.mode, "sci");
+    }
+
+    #[test]
     fn resolved_job_spec_from_input_derives_job_id_and_workers() {
         let mut input = CreateJobInput::default();
         input.source.upload_id = "upload-1".to_string();
         input.translation.model = "deepseek-v4-flash".to_string();
         input.translation.base_url = "https://api.deepseek.com/v1".to_string();
         input.translation.api_key = "sk-test".to_string();
-        input.ocr.mineru_token = "mineru-token".to_string();
+        input.ocr.paddle_token = "paddle-token".to_string();
 
         let spec = ResolvedJobSpec::from_input(input);
 
         assert!(!spec.job_id.trim().is_empty());
         assert_eq!(spec.source.upload_id, "upload-1");
-        assert_eq!(spec.resolved_workers(), 1000);
+        assert_eq!(spec.resolved_workers(), 64);
     }
 
     fn spec_with_endpoint(model: &str, base_url: &str, workers: i64) -> ResolvedJobSpec {
@@ -177,19 +188,34 @@ mod tests {
             "http://192.168.1.20:8080/v1",
             "http://[::1]:8000/v1",
             "http://[fd12:3456:789a::1]:8000/v1",
+            "",
         ] {
-            let spec = spec_with_endpoint("deepseek-v4-flash", base_url, 0);
+            let spec = spec_with_endpoint("deepseek-flash", base_url, 0);
             assert_eq!(spec.resolved_workers(), 4, "endpoint: {base_url}");
         }
     }
 
     #[test]
-    fn resolved_workers_keeps_deepseek_default_for_public_endpoints() {
-        let deepseek = spec_with_endpoint("deepseek-v4-flash", "https://api.deepseek.com/v1", 0);
-        assert_eq!(deepseek.resolved_workers(), 1000);
+    fn resolved_workers_caps_official_deepseek_and_public_relays() {
+        let deepseek = spec_with_endpoint("deepseek-flash", "https://api.deepseek.com/v1", 0);
+        assert_eq!(deepseek.resolved_workers(), 64);
+
+        for relay in [
+            "https://openrouter.ai/api/v1",
+            "https://api.siliconflow.cn/v1",
+            "https://api.deepseek.com.relay.example/v1",
+            "https://dashscope.aliyuncs.com/v1",
+        ] {
+            let relay_spec = spec_with_endpoint("deepseek-chat", relay, 0);
+            assert_eq!(relay_spec.resolved_workers(), 16, "relay: {relay}");
+        }
 
         let generic = spec_with_endpoint("qwen-plus", "https://dashscope.aliyuncs.com/v1", 0);
-        assert_eq!(generic.resolved_workers(), 4);
+        assert_eq!(generic.resolved_workers(), 16);
+
+        let mut url_only = CreateJobInput::default();
+        url_only.translation.url = "https://api.deepseek.com/v1/chat/completions".to_string();
+        assert_eq!(ResolvedJobSpec::from_input(url_only).resolved_workers(), 64);
     }
 
     #[test]

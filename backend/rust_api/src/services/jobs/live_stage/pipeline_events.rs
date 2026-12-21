@@ -58,9 +58,6 @@ pub(super) fn load_pipeline_events_jsonl(
     path: &Path,
     base_seq: i64,
 ) -> Vec<JobEventRecord> {
-    if let Err(error) = crate::job_events::repair_trailing_jsonl(path) {
-        warn!(job_id, path = %path.display(), error = %error, "failed to repair trailing pipeline events jsonl data");
-    }
     let Ok(file) = File::open(path) else {
         warn!(
             job_id,
@@ -251,15 +248,12 @@ mod tests {
     #[test]
     fn ignores_only_unterminated_final_json_fragment() {
         let path = temp_jsonl_path("unterminated-final-fragment");
-        fs::write(
-            &path,
-            concat!(
-                r#"{"job_id":"job-a","ts":"2026-04-24T01:00:00Z","stage":"translating","event":"stage_progress","message":"ok"}"#,
-                "\n",
-                r#"{"job_id":"job-a","ts":"2026-04-24T01:00:01Z","stage""#
-            ),
-        )
-        .expect("write jsonl");
+        let raw = concat!(
+            r#"{"job_id":"job-a","ts":"2026-04-24T01:00:00Z","stage":"translating","event":"stage_progress","message":"ok"}"#,
+            "\n",
+            r#"{"job_id":"job-a","ts":"2026-04-24T01:00:01Z","stage""#
+        );
+        fs::write(&path, raw).expect("write jsonl");
 
         let records = load_pipeline_events_jsonl("job-a", &path, 10);
 
@@ -267,9 +261,10 @@ mod tests {
         assert_eq!(records[0].seq, 11);
         assert_eq!(records[0].event, "stage_progress");
         assert_eq!(records[0].stage.as_deref(), Some("translating"));
-        let repaired = fs::read_to_string(&path).expect("read repaired jsonl");
-        assert_eq!(repaired.lines().count(), 1);
-        assert!(repaired.ends_with('\n'));
+        // Read path must stay strictly read-only and never truncate a file
+        // that a worker process may still be actively writing.
+        let after_read = fs::read_to_string(&path).expect("read jsonl after poll");
+        assert_eq!(after_read, raw);
         fs::remove_file(path).ok();
     }
 

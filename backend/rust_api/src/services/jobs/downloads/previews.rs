@@ -35,7 +35,7 @@ pub(super) fn preview_kind(kind: &str) -> Result<PagePreviewKind, AppError> {
     }
 }
 
-pub(crate) fn page_preview_download(
+pub(crate) async fn page_preview_download(
     deps: &QueryJobsDeps<'_>,
     job_id: &str,
     page: u32,
@@ -71,11 +71,12 @@ pub(crate) fn page_preview_download(
         page_index,
         width_px,
         dpi,
-    )?;
+    )
+    .await?;
     Ok(FileDownload::new(path, "image/jpeg", None))
 }
 
-pub(crate) fn cover_download(
+pub(crate) async fn cover_download(
     deps: &QueryJobsDeps<'_>,
     job_id: &str,
 ) -> Result<FileDownload, AppError> {
@@ -83,11 +84,12 @@ pub(crate) fn cover_download(
         deps,
         job_id,
         derived_artifacts::preview::BookImageKind::Cover,
-    )?;
+    )
+    .await?;
     Ok(FileDownload::new(path, "image/jpeg", None))
 }
 
-pub(crate) fn thumbnail_download(
+pub(crate) async fn thumbnail_download(
     deps: &QueryJobsDeps<'_>,
     job_id: &str,
 ) -> Result<FileDownload, AppError> {
@@ -95,11 +97,12 @@ pub(crate) fn thumbnail_download(
         deps,
         job_id,
         derived_artifacts::preview::BookImageKind::Thumbnail,
-    )?;
+    )
+    .await?;
     Ok(FileDownload::new(path, "image/jpeg", None))
 }
 
-fn book_image_download_path(
+async fn book_image_download_path(
     deps: &QueryJobsDeps<'_>,
     job_id: &str,
     kind: derived_artifacts::preview::BookImageKind,
@@ -114,4 +117,5 @@ fn book_image_download_path(
         &source_pdf,
         kind,
     )
+    .await
 }

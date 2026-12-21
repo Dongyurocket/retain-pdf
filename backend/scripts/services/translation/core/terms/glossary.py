@@ -130,6 +130,27 @@ def term_pattern(entry: GlossaryEntry) -> re.Pattern[str]:
     return _compile_term_pattern(entry.source, entry.match_mode)
 
 
+_ASCII_TRAILING_WORD_RE = re.compile(r"([A-Za-z]{3,})$")
+_CONSONANT_Y_END_RE = re.compile(r"[bcdfghjklmnpqrstvwxz]y$", re.IGNORECASE)
+_ES_PLURAL_END_RE = re.compile(r"(?:ss|sh|ch|x|z)$", re.IGNORECASE)
+
+
+def _pluralize_escaped_tail(source: str, escaped: str) -> str:
+    match = _ASCII_TRAILING_WORD_RE.search(source)
+    if match is None:
+        return escaped
+    last_word = match.group(1)
+    if _CONSONANT_Y_END_RE.search(last_word):
+        return f"{escaped[:-1]}(?:y|ies)"
+    if last_word.lower().endswith("ix"):
+        return f"{escaped[:-2]}(?:ix|ices|ixes)"
+    if _ES_PLURAL_END_RE.search(last_word):
+        return f"{escaped}(?:es)?"
+    if last_word.lower().endswith("s"):
+        return escaped
+    return f"{escaped}s?"
+
+
 def _compile_term_pattern(source: str, match_mode: str) -> re.Pattern[str]:
     if match_mode == "regex":
         try:
@@ -137,6 +158,9 @@ def _compile_term_pattern(source: str, match_mode: str) -> re.Pattern[str]:
         except re.error:
             return re.compile(r"(?!x)x")
     escaped = re.escape(source)
+    if match_mode == "exact" and source and "a" <= source[0] <= "z":
+        escaped = f"[{source[0]}{source[0].upper()}]{re.escape(source[1:])}"
+    escaped = _pluralize_escaped_tail(source, escaped)
     pattern = rf"(?<![{TERM_WORD_CHARS}]){escaped}(?![{TERM_WORD_CHARS}])"
     flags = re.IGNORECASE if match_mode == "case_insensitive" else 0
     return re.compile(pattern, flags)

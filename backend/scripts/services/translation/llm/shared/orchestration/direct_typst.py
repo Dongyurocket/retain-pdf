@@ -131,6 +131,8 @@ def translate_direct_typst_plain_text_with_retries(
                 "MathDelimiterError",
                 "TranslationProtocolError",
                 "TruncatedTranslationError",
+                "PlaceholderInventoryError",
+                "UnexpectedPlaceholderError",
             ):
                 if isinstance(exc, (ValueError, KeyError, json.JSONDecodeError)):
                     last_error = exc
@@ -173,6 +175,86 @@ def translate_direct_typst_plain_text_with_retries(
                     f"{request_label}: direct_typst plain-text failed attempt {attempt}/{plain_attempts} after {time.perf_counter() - started:.2f}s: {type(exc).__name__}: {exc}",
                     flush=True,
                 )
+            if is_named_validation_exception(exc, "MathDelimiterError"):
+                # MathDelimiterError 不做多轮同参机械重试:最多执行 1 次带校验错误反馈的
+                # 定向修复;失败后直接走逐句兜底或终止失败,避免 6 轮同参重试风暴。
+                try:
+                    repaired = repair_math_delimiters_fn(
+                        item,
+                        exc=exc,
+                        api_key=api_key,
+                        model=model,
+                        base_url=base_url,
+                        request_label=request_label,
+                        context=context,
+                        diagnostics=diagnostics,
+                        route_path=route_prefix + ["typst_repair"],
+                        output_mode_path=["plain_text"],
+                        timeout_s=repair_timeout_s,
+                        validate_batch_result_fn=validate_batch_result_fn,
+                    )
+                    if repaired is not None:
+                        if request_label:
+                            print(f"{request_label}: direct_typst math delimiter repaired successfully", flush=True)
+                        return repaired
+                except Exception as repair_exc:
+                    if request_label:
+                        print(
+                            f"{request_label}: direct_typst math delimiter repair failed: {type(repair_exc).__name__}: {repair_exc}",
+                            flush=True,
+                        )
+                if should_force_translate_body_text(item) and sentence_level_fallback_allowed(item):
+                    return sentence_level_fallback_or_terminal_failure(
+                        item,
+                        api_key=api_key,
+                        model=model,
+                        base_url=base_url,
+                        request_label=request_label,
+                        context=context,
+                        diagnostics=diagnostics,
+                        route_path=route_prefix + ["validation", "sentence_level", "failed"],
+                        translate_plain=translate_plain,
+                        translate_unstructured=translate_unstructured,
+                        sentence_level_fallback_fn=sentence_level_fallback_fn,
+                        keep_origin_on_failure_fn=lambda fallback_item, *, context, route_path, **_kwargs: (
+                            terminal_payloads.translation_failed_payload_for_validation(
+                                fallback_item,
+                                context=context,
+                                route_path=route_path,
+                                degradation_reason="math_delimiter_unbalanced",
+                                error_code="MATH_DELIMITER_UNBALANCED",
+                            )
+                        ),
+                    )
+                if should_force_translate_body_text(item):
+                    return terminal_payloads.translation_failed_payload_for_validation(
+                        item,
+                        context=context,
+                        route_path=route_prefix + ["failed"],
+                        degradation_reason="math_delimiter_unbalanced",
+                        error_code="MATH_DELIMITER_UNBALANCED",
+                    )
+                handled_result, last_error = handle_direct_typst_validation_failure(
+                    item,
+                    exc=exc,
+                    route_prefix=route_prefix,
+                    request_label=request_label,
+                    context=context,
+                    diagnostics=diagnostics,
+                    validate_batch_result_fn=validate_batch_result_fn,
+                    allow_transport_tail_defer=allow_transport_tail_defer,
+                    translate_plain=translate_plain,
+                    translate_unstructured=translate_unstructured,
+                    sentence_level_fallback_fn=sentence_level_fallback_fn,
+                    repair_math_delimiters_fn=repair_math_delimiters_fn,
+                    api_key=api_key,
+                    model=model,
+                    base_url=base_url,
+                    skip_math_repair=True,
+                )
+                if handled_result is not None:
+                    return handled_result
+                break
             if attempt < plain_attempts:
                 if is_named_validation_exception(exc, "TranslationProtocolError"):
                     salvaged = try_salvage_direct_typst_protocol_shell_error(
@@ -189,32 +271,6 @@ def translate_direct_typst_plain_text_with_retries(
                         if request_label:
                             print(f"{request_label}: direct_typst protocol shell salvaged successfully", flush=True)
                         return salvaged
-                if is_named_validation_exception(exc, "MathDelimiterError"):
-                    try:
-                        repaired = repair_math_delimiters_fn(
-                            item,
-                            exc=exc,
-                            api_key=api_key,
-                            model=model,
-                            base_url=base_url,
-                            request_label=request_label,
-                            context=context,
-                            diagnostics=diagnostics,
-                            route_path=route_prefix + ["typst_repair"],
-                            output_mode_path=["plain_text"],
-                            timeout_s=repair_timeout_s,
-                            validate_batch_result_fn=validate_batch_result_fn,
-                        )
-                        if repaired is not None:
-                            if request_label:
-                                print(f"{request_label}: direct_typst math delimiter repaired successfully", flush=True)
-                            return repaired
-                    except Exception as repair_exc:
-                        if request_label:
-                            print(
-                                f"{request_label}: direct_typst math delimiter repair failed attempt {attempt}/{plain_attempts}: {type(repair_exc).__name__}: {repair_exc}",
-                                flush=True,
-                            )
                 time.sleep(min(8, 2 * attempt))
                 continue
 

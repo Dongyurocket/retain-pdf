@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import os
 from contextlib import contextmanager
-from contextvars import ContextVar
 import time
 from pathlib import Path
 
@@ -11,8 +10,7 @@ from services.pipeline_shared.events import emit_stage_transition
 from services.translation.artifacts import TranslationRunDiagnostics
 from services.translation.artifacts import blocking_untranslated_items
 from services.translation.llm.shared.control_context import TranslationControlContext
-from services.translation.llm.shared.provider_runtime import DEFAULT_BASE_URL
-from services.translation.llm.shared.provider_runtime import DEFAULT_MODEL
+from services.translation.llm.shared.provider_runtime import ACTIVE_REPAIR_PROFILE
 from services.translation.llm.shared.provider_runtime import get_api_key
 from services.translation.llm.shared.provider_runtime import normalize_base_url
 from services.translation.llm.shared.provider_runtime import request_chat_content
@@ -26,7 +24,7 @@ from services.translation.services.postprocess import reconstruct_garbled_page_p
 from services.translation.workflow.pages import save_pages
 
 
-_REPAIR_PROFILE: ContextVar[str | None] = ContextVar("repair_profile", default=None)
+_REPAIR_PROFILE = ACTIVE_REPAIR_PROFILE
 
 
 @contextmanager
@@ -147,32 +145,12 @@ def _garbled_reconstruction_runtime(
     model: str,
     base_url: str,
 ) -> GarbledReconstructionRuntime:
-    if _is_deepseek_provider(model=model, base_url=base_url):
-        return GarbledReconstructionRuntime(
-            api_key=api_key or get_api_key(required=False),
-            model=model,
-            base_url=base_url,
-            provider_reason="job_provider",
-            request_chat_content_fn=request_chat_content,
-            normalize_base_url_fn=normalize_base_url,
-        )
-
-    deepseek_key = get_api_key(required=False)
-    if deepseek_key:
-        return GarbledReconstructionRuntime(
-            api_key=deepseek_key,
-            model=DEFAULT_MODEL,
-            base_url=DEFAULT_BASE_URL,
-            provider_reason="prefer_deepseek_api",
-            request_chat_content_fn=request_chat_content,
-            normalize_base_url_fn=normalize_base_url,
-        )
-
+    resolved_key = api_key or (get_api_key(required=False) if _is_deepseek_provider(model=model, base_url=base_url) else "")
     return GarbledReconstructionRuntime(
-        api_key=api_key,
+        api_key=resolved_key,
         model=model,
         base_url=base_url,
-        provider_reason="job_provider_fallback",
+        provider_reason="job_provider",
         request_chat_content_fn=request_chat_content,
         normalize_base_url_fn=normalize_base_url,
     )
@@ -309,6 +287,7 @@ def run_final_untranslated_recovery_stage(
             "blocking_after": 0,
         }
     started = time.perf_counter()
+    max_items = _final_recovery_limit_from_env()
     emit_stage_transition(
         stage="final_untranslated_recovery",
         substage="final_untranslated_recovery",
@@ -317,7 +296,7 @@ def run_final_untranslated_recovery_stage(
         progress_total=blocking_before,
         payload={
             "blocking_untranslated": blocking_before,
-            "max_items": _final_recovery_limit_from_env(),
+            "max_items": max_items,
         },
     )
     summary = recover_blocking_untranslated_items(
@@ -326,8 +305,10 @@ def run_final_untranslated_recovery_stage(
         model=model,
         base_url=base_url,
         target_language_name=target_language_name,
+        max_items=max_items,
         workers=max(1, min(32, int(workers or 1))),
         request_chat_content_fn=request_chat_content,
+        translation_context=translation_context,
     ).as_dict()
     save_pages(page_payloads, translation_paths)
     emit_stage_progress(

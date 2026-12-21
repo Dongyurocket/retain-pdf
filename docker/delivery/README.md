@@ -1,39 +1,12 @@
-> **部署定位**：本文档只覆盖 Linux 服务器上的容器化部署。桌面客户端只发布 Windows 版本（Windows 10/11 x64），两者的平台范围互相独立。
-
-**痛点**
-
-外文论文、教材、技术文档信息密度高，但读起来费劲：
-
-- 原文阅读门槛高，效率低
-- 普通翻译工具只吐纯文本，公式、图片、排版基本全崩
-- 译后结果难整理、难分享、难归档
-
-**RetainPDF 做的事**
-
-上传 PDF，一键拿到保留原始排版的中文译文。
-
-- 输出译文 PDF、Markdown、ZIP 打包，按需取用
-- 网页端直接操作，也支持命令行和 API 接入
-- 图片型 PDF（扫描件、截图版）同样能处理，不只限于可编辑 PDF
+> **部署定位**：本文档仅覆盖 **Linux 服务器上的容器化本地构建与部署**。项目总体介绍与功能特性见仓库根目录 [README.md](../../README.md)；桌面客户端仅发布 Windows 版本（Windows 10/11 x64），详见 [desktop/README.md](../../desktop/README.md)。
 
 **翻译效果示意**
 
-普通 SCI 论文翻译效果：
+普通 SCI 论文与图片型 PDF 翻译对比效果：
 
 ![普通 SCI 论文翻译效果](./g-1.png)
 
-图片型 PDF 翻译对比效果：
-
 ![图片型 PDF 翻译对比效果](./g-2.png)
-
-**和同类方案比，好在哪**
-
-- 对比 [PDFMathTranslate](https://github.com/PDFMathTranslate/PDFMathTranslate)：补上了图片型 PDF 的短板，行内公式与正文的衔接更自然，排版崩掉的概率明显低
-- 对比 Doc2X 等闭源方案：可自主部署、自己掌控接口和结果文件；实测整体效果也更好
-- 实测产出接近直接可用，不需要再手工修排版
-
-
-
 
 # 小白用户
 
@@ -133,7 +106,7 @@ http://127.0.0.1:40001
 - `FRONT_MODEL_API_KEY`
   前端默认带出的模型 API key。留空时由最终用户自己填写。
 - `FRONT_MODEL`
-  前端默认模型名，例如 `deepseek-v4-flash`。
+  前端默认模型名，例如 `deepseek-flash`。
 - `FRONT_BASE_URL`
   前端默认模型服务地址，例如 `https://api.deepseek.com/v1`。
 
@@ -165,6 +138,8 @@ http://127.0.0.1:40001
   后端普通上传大小限制，`0` 表示不限制；当前交付包建议写成 `209715200`。
 - `RUST_API_UPLOAD_MAX_PAGES`
   后端普通上传页数限制，`0` 表示不限制；当前交付包建议写成 `300`。
+- `RETAIN_PDF_RUNTIME_ASSETS` / `RETAIN_PDF_OPTIONAL_ASSETS`
+  按需资产下载策略：`RETAIN_PDF_RUNTIME_ASSETS=download` 允许补齐核心字体 / Typst；`RETAIN_PDF_OPTIONAL_ASSETS=on_demand` 允许前端按需安装可选资产（如 `rpr_fit`）。
 
 ## 说明
 
@@ -194,10 +169,10 @@ http://127.0.0.1:40001
 先构建带 tag 的本地镜像，再用环境变量指定：
 
 ```bash
-./docker/build-images.sh v4.3.12        # 仓库根目录执行
+./docker/build-images.sh v5.1.0        # 仓库根目录执行
 cd docker/delivery
-APP_IMAGE=retainpdf-app:v4.3.12 \
-WEB_IMAGE=retainpdf-web:v4.3.12 \
+APP_IMAGE=retainpdf-app:v5.1.0 \
+WEB_IMAGE=retainpdf-web:v5.1.0 \
 docker compose up -d
 ```
 
@@ -216,7 +191,7 @@ export OCR_PROVIDER="paddle"
 export PADDLE_TOKEN="your-paddle-token"
 export MINERU_TOKEN="your-mineru-token"
 export MODEL_API_KEY="your-model-api-key"
-export MODEL="deepseek-v4-flash"
+export MODEL="deepseek-flash"
 export BASE_URL="https://api.deepseek.com/v1"
 ```
 
@@ -262,16 +237,16 @@ curl -X POST "$HOST/api/v1/jobs" \
       "api_key": "'"$MODEL_API_KEY"'",
       "model": "'"$MODEL"'",
       "base_url": "'"$BASE_URL"'",
-      "mode": "sci"
+      "mode": "sci",
+      "workers": 100,
+      "batch_size": 8,
+      "classify_batch_size": 12
     },
     "render": {
-      "render_mode": "auto"
+      "render_mode": "auto",
+      "compile_workers": 8
     },
     "runtime": {
-      "workers": 100,
-      "batch_size": 1,
-      "classify_batch_size": 12,
-      "compile_workers": 8,
       "timeout_seconds": 1800
     }
   }'

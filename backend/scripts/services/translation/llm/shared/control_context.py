@@ -69,6 +69,7 @@ class BatchPolicy:
     batch_low_risk_min_chars: int = 16
     batch_low_risk_max_chars: int = 1200
     batch_low_risk_max_placeholders: int = 8
+    batch_max_total_chars: int = 2000
 
 
 @dataclass(frozen=True)
@@ -102,6 +103,7 @@ class TranslationControlContext:
     target_language_name: str = "简体中文"
     domain_guidance: str = ""
     rule_guidance: str = ""
+    memory_guidance: str = ""
     extra_guidance: str = ""
     request_label: str = ""
     context_mode: str = "needed"
@@ -150,12 +152,22 @@ class TranslationControlContext:
         return "\n".join(lines)
 
     @property
+    def dynamic_user_guidance(self) -> str:
+        parts = []
+        for value in (self.terms_guidance, self.memory_guidance):
+            text = (value or "").strip()
+            if text:
+                parts.append(text)
+        return "\n\n".join(parts).strip()
+
+    @property
     def merged_guidance(self) -> str:
         parts = []
         for value in (
             self.domain_guidance,
             self.rule_guidance,
             self.terms_guidance,
+            self.memory_guidance,
             self.retrieval_guidance,
             self.extra_guidance,
         ):
@@ -166,11 +178,9 @@ class TranslationControlContext:
 
     @property
     def prompt_system_guidance(self) -> str:
-        # 进 system 消息的运行期常量部分:不含 terms_guidance。词表经
-        # scoped_to_item 按条目匹配后是逐条变化的,放进 system 会让每条
-        # 请求的前缀都不同,直接打掉 provider 前缀缓存(预热白做)。
-        # 匹配到的术语改经 item 注入 user 消息;cache_guidance 仍含术语,
-        # 缓存正确性不受影响。
+        # 进 system 消息的运行期常量部分:不含逐条变化的 terms_guidance 和 memory_guidance。
+        # 逐条变化的术语与记忆改经 item 注入 user 消息以保护 provider 前缀缓存；
+        # cache_guidance 仍含完整指引，缓存正确性不受影响。
         parts = []
         for value in (
             self.domain_guidance,
@@ -190,6 +200,7 @@ class TranslationControlContext:
             self.domain_guidance,
             self.rule_guidance,
             self.terms_guidance,
+            self.memory_guidance,
             self.retrieval_guidance,
             self.extra_guidance,
         ):

@@ -7,7 +7,9 @@ from pathlib import Path
 import fitz
 
 from services.pipeline_shared.events import emit_render_page_progress
+from services.rendering.source.background.detect import page_has_large_background_image
 from services.rendering.source.background.fill import draw_white_covers
+from services.rendering.source.background.scan_inpaint import inpaint_scanned_page_rects
 from services.rendering.source.text_redaction import remove_text_under_rects_with_pymupdf_redaction
 from services.rendering.source.vector_profile import page_drawing_count
 from services.rendering.source.vector_profile import page_is_vector_heavy_count
@@ -53,6 +55,24 @@ def _draw_overlay_visual_covers(
     *,
     visual_profile: VisualProfileRuntime | None = None,
 ) -> tuple[int, int]:
+    if page_has_large_background_image(page):
+        scan_rects: list[fitz.Rect] = []
+        for item in cleanup_items:
+            bbox = item.get("bbox", [])
+            if len(bbox) != 4:
+                continue
+            rect = fitz.Rect(bbox)
+            if not rect.is_empty:
+                scan_rects.append(rect)
+        merged_scan = merge_rects(scan_rects)
+        page_bg = None
+        if visual_profile is not None and visual_profile.profile is not None:
+            page_prof = visual_profile.profile.pages.get(getattr(page, "number", -1))
+            if page_prof is not None:
+                page_bg = page_prof.background_rgb
+        inpainted = inpaint_scanned_page_rects(page, merged_scan, page_background_rgb=page_bg)
+        if inpainted > 0:
+            return inpainted, 0
     sampled_cover_rects: list[fitz.Rect] = []
     profile_cover_count = 0
     for item in cleanup_items:

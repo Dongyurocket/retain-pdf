@@ -288,10 +288,18 @@ test("dynamic OCR providers preserve V4 numbers and booleans, strip command conf
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("advanced settings saved via developer section survive reload and all desktop shadows", () => {
+test("advanced settings saved via developer section preserve renderConfig mirror without clobbering task translationOptions", () => {
   const root = mkdtempSync(join(tmpdir(), "retainpdf-phase1-config-"));
   try {
     const store = createDesktopConfigStore({ getPath: () => root });
+    const taskTranslationOptions = {
+      translationMode: "sci",
+      workers: 16,
+      batchSize: 1,
+      customRulesText: "保留术语",
+    };
+    store.saveDesktopConfig({ translationOptions: taskTranslationOptions });
+
     const renderConfig = {
       engine: "rpr_fit", renderMode: "dual", sourceCleanupStrategy: "typst_fill",
       typstFontFamily: "Noto Serif CJK SC", fontUnifyMode: "off", bodyFontSizeFactor: 0.88,
@@ -299,16 +307,18 @@ test("advanced settings saved via developer section survive reload and all deskt
       tocMode: "replace", symbolReplace: false, rprFontWeight: 400,
       innerBboxShrinkX: 1, innerBboxShrinkY: 2, innerBboxDenseShrinkX: 3, innerBboxDenseShrinkY: 4,
     };
-    const translationOptions = { engine: "agent", agent_structure: "page", read_first: false, review: false,
+    const engineTranslationOptions = { engine: "agent", agent_structure: "page", read_first: false, review: false,
       tables: "agent", toc: "agent", toc_context: "model", repair_profile: "quality" };
-    store.saveDesktopConfig({ developerConfig: { renderConfig, translationOptions,
+    store.saveDesktopConfig({ developerConfig: { renderConfig, translationOptions: engineTranslationOptions,
       memoryMode: "broad", ruleProfileName: "software_manual", translateTitles: false } });
     const reloaded = createDesktopConfigStore({ getPath: () => root });
     const response = reloaded.buildDesktopConfigResponse(reloaded.loadDesktopConfig());
     for (const section of [response.browserConfig, response.developerConfig, response.runtimeConfig]) {
       assert.deepEqual(section.renderConfig, renderConfig);
-      assert.deepEqual(section.translationOptions, translationOptions);
     }
+    assert.deepEqual(response.developerConfig.translationOptions, engineTranslationOptions);
+    assert.deepEqual(response.browserConfig.translationOptions, taskTranslationOptions);
+    assert.deepEqual(response.runtimeConfig.translationOptions, taskTranslationOptions);
     assert.equal(response.developerConfig.translateTitles, false);
   } finally {
     rmSync(root, { recursive: true, force: true });

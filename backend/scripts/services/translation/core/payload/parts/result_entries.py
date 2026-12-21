@@ -3,22 +3,31 @@ from __future__ import annotations
 import json
 import re
 
-REASONING_LEAK_MARKERS = (
-    "保持简洁",
-    "按照规则",
+REASONING_LEAK_MARKERS: tuple[tuple[str, re.Pattern[str] | None], ...] = (
+    ("保持简洁", re.compile(r"\b(?:concise|brief|succinct|short)\b", re.I)),
+    ("按照规则", re.compile(r"\b(?:rule|rules|regulation|guideline|instruction|policy)\b|правил", re.I)),
+    ("因此输出", re.compile(r"\b(?:output|emit|produce|yield)\b", re.I)),
+    ("综上，输出", None),
+    ("注意：原文", re.compile(r"\b(?:original|source)\b", re.I)),
+    ("译文也应保留", re.compile(r"\btranslat", re.I)),
+    ("为保准确", re.compile(r"\b(?:accura|precis)\w*\b", re.I)),
+    ("更简洁", re.compile(r"\b(?:concise|simpler|brief|compact)\b", re.I)),
+    ("我选择", re.compile(r"\b(?:i|we)\s+(?:choose|chose|select|selected)\b", re.I)),
+    ("可以译为", re.compile(r"\btranslat", re.I)),
+    ("可译为", re.compile(r"\btranslat", re.I)),
+)
+_STRONG_REASONING_MARKERS = frozenset({
     "因此输出",
     "综上，输出",
     "注意：原文",
     "译文也应保留",
-    "为保准确",
-    "更简洁",
     "我选择",
     "可以译为",
     "可译为",
-)
+})
 REASONING_LEAK_FINAL_PATTERNS = (
-    re.compile(r"(?:综上，输出。?|因此输出：?)\s*(?P<text>.+?)\s*$", re.S),
-    re.compile(r"输出[:：]\s*(?P<text>.+?)\s*$", re.S),
+    re.compile(r"(?:综上，输出。?|因此输出[:：]?)\s*(?P<text>.+?)\s*$", re.S),
+    re.compile(r"(?:^|\n)\s*输出[:：]\s*(?P<text>.+?)\s*$", re.S),
     re.compile(r"我选择[:：]\s*[\"“](?P<text>[^\"”\n]+)[\"”]", re.S),
     re.compile(r"我选择[:：]\s*(?P<text>[^\n。]+)", re.S),
 )
@@ -58,12 +67,30 @@ def normalize_result_entry(value) -> tuple[str, str]:
     return "translate", text
 
 
-def salvage_reasoning_leak(text: str) -> tuple[str, bool]:
+def _matched_reasoning_markers(raw: str, source_text: str = "") -> list[str]:
+    source = str(source_text or "")
+    matched: list[str] = []
+    for marker, source_cue_re in REASONING_LEAK_MARKERS:
+        if marker not in raw:
+            continue
+        if source and marker in source:
+            continue
+        if source and source_cue_re is not None and source_cue_re.search(source):
+            continue
+        matched.append(marker)
+    return matched
+
+
+def salvage_reasoning_leak(text: str, *, source_text: str = "") -> tuple[str, bool]:
     raw = str(text or "").strip()
     if not raw:
         return raw, False
-    if sum(1 for marker in REASONING_LEAK_MARKERS if marker in raw) < 2:
+    matched_markers = _matched_reasoning_markers(raw, source_text=source_text)
+    if len(matched_markers) < 2:
         return raw, False
+    if not any(marker in _STRONG_REASONING_MARKERS for marker in matched_markers):
+        return raw, False
+    source_compact = " ".join(str(source_text or "").split())
     for pattern in REASONING_LEAK_FINAL_PATTERNS:
         match = pattern.search(raw)
         if not match:
@@ -71,15 +98,13 @@ def salvage_reasoning_leak(text: str) -> tuple[str, bool]:
         candidate = str(match.group("text") or "").strip()
         candidate = candidate.splitlines()[0].strip()
         candidate = candidate.strip("\"“”")
-        if candidate and len(candidate) < max(180, len(raw) * 0.35):
-            return candidate, True
-    quoted_candidates = re.findall(r"[\"“]([^\"”\n]{4,180})[\"”]", raw)
-    for candidate in reversed(quoted_candidates):
-        candidate = candidate.strip()
         if not candidate:
             continue
-        if re.search(r"[\u4e00-\u9fff]", candidate) and not re.search(r"[A-Za-z]{4,}", candidate):
-            return candidate, True
+        if len(candidate) >= max(180, len(raw) * 0.45):
+            continue
+        if len(source_compact) >= 120 and len(candidate) < max(12, int(len(source_compact) * 0.12)):
+            continue
+        return candidate, True
     return raw, False
 
 
@@ -109,8 +134,10 @@ def result_diagnostics_for_item(metadata: dict, item: dict) -> dict:
 def with_sanitized_translation(
     protected_translated_text: str,
     metadata: dict,
+    *,
+    source_text: str = "",
 ) -> tuple[str, dict]:
-    sanitized, changed = salvage_reasoning_leak(protected_translated_text)
+    sanitized, changed = salvage_reasoning_leak(protected_translated_text, source_text=source_text)
     if not changed:
         return protected_translated_text, metadata
     metadata = dict(metadata)

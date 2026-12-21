@@ -435,3 +435,85 @@ async fn in_place_render_rejects_unsafe_overrides_and_restores_previous_pdf() {
         );
     }
 }
+
+#[tokio::test]
+async fn translation_stage_retry_forwards_bypass_cache_without_force_full_reprocess() {
+    let state = test_state("retry-stage-translation-bypass-cache");
+    let mut source_job = source_job_with_artifacts(
+        "job-retry-bypass-source",
+        JobArtifacts {
+            source_pdf: Some("jobs/job-retry-bypass-source/source/input.pdf".into()),
+            normalized_document_json: Some("jobs/job-retry-bypass-source/ocr/document.v1.json".into()),
+            ..Default::default()
+        },
+    );
+    source_job.status = JobStatusKind::Succeeded;
+    source_job
+        .request_payload
+        .translation
+        .options
+        .insert("repair_profile".to_string(), json!("fast"));
+    seed_ocr_checkpoint_files(&state, &source_job);
+    state.db.save_job(&source_job).expect("save source job");
+
+    // 1. Top-level bypass_cache: true (with force_full_reprocess omitted/false)
+    let response = build_app(state.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/jobs/job-retry-bypass-source/retry-stage")
+                .header("X-API-Key", "test-key")
+                .header("Content-Type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "stage": "translation",
+                        "bypass_cache": true,
+                        "overrides": {
+                            "translation": {
+                                "options": {
+                                    "custom_flag": "keep"
+                                }
+                            }
+                        }
+                    })
+                    .to_string(),
+                ))
+                .expect("retry translation request"),
+        )
+        .await
+        .expect("retry translation response");
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let payload = read_json(response).await;
+    let retry_job_id = payload["data"]["job_id"]
+        .as_str()
+        .expect("retry job id")
+        .to_string();
+    let retry_job = state.db.get_job(&retry_job_id).expect("load retry job");
+    assert!(!retry_job.request_payload.ocr.no_cache);
+    assert_eq!(
+        retry_job
+            .request_payload
+            .translation
+            .options
+            .get("bypass_cache"),
+        Some(&json!(true))
+    );
+    // Existing options are preserved when merging overrides.translation.options.
+    assert_eq!(
+        retry_job
+            .request_payload
+            .translation
+            .options
+            .get("repair_profile"),
+        Some(&json!("fast"))
+    );
+    assert_eq!(
+        retry_job
+            .request_payload
+            .translation
+            .options
+            .get("custom_flag"),
+        Some(&json!("keep"))
+    );
+}

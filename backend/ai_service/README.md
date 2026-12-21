@@ -38,7 +38,7 @@ python3 -m retainpdf_ai
 | `RETAIN_AI_LLM_API_KEY` | 必填 | DeepSeek(或兼容端点)key |
 | `RETAIN_AI_RUST_API_BASE` | `http://127.0.0.1:41000` | Rust API 地址 |
 | `RETAIN_AI_LLM_BASE_URL` | `https://api.deepseek.com/v1` | LLM 端点 |
-| `RETAIN_AI_LLM_MODEL` | `deepseek-v4-flash` | 模型 |
+| `RETAIN_AI_LLM_MODEL` | `deepseek-flash` | 模型 |
 | `RETAIN_AI_PORT` | `41100` | 监听端口 |
 | `RETAIN_AI_MAX_TOOL_ROUNDS` | `6` | agent 工具轮数上限 |
 | `RETAIN_AI_MEMORY_WINDOW_TURNS` | `6` | 近期保留对话轮数 |

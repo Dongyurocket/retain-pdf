@@ -128,7 +128,10 @@ def _should_drain_translation_tail_early(completed: int, total_batches: int) -> 
 
 
 def _early_tail_retry_enabled() -> bool:
-    return _env_flag("RETAIN_TRANSLATION_EARLY_TAIL_RETRY", True)
+    # Default off to avoid spawning a second worker pool (1.5x concurrency overload)
+    # while the main translation queue is saturated; tail retries drain cleanly right
+    # after the main pool finishes unless explicitly enabled via env.
+    return _env_flag("RETAIN_TRANSLATION_EARLY_TAIL_RETRY", False)
 
 
 def _early_tail_retry_drain_interval() -> int:

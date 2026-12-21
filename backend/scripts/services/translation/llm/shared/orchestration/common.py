@@ -8,6 +8,7 @@ from services.translation.core.item_reader import item_is_caption_like
 from services.translation.core.item_reader import item_policy_translate
 from services.translation.core.item_reader import item_raw_block_type
 from services.translation.llm.placeholder_transform import has_formula_placeholders
+from services.translation.llm.shared.provider_runtime import get_active_llm_config
 from services.translation.llm.validation.english_residue import is_direct_math_mode
 from services.translation.llm.validation.english_residue import should_force_translate_body_text
 from services.translation.llm.validation.placeholder_tokens import placeholder_sequence
@@ -15,6 +16,15 @@ from services.translation.core.payload.parts.common import item_source_text
 from services.translation.core.text_rules import looks_like_hard_nontranslatable_metadata
 
 
+_SENTENCE_PROTECTED_RE = re.compile(
+    r"(?<!\\)\$\$.*?\$\$|(?<!\\)\$(?:\\.|[^$\\\n])+(?<!\\)\$|<[futnvc]\d+-[0-9a-z]{3}/>|\[\[FORMULA_\d+]]",
+    re.DOTALL,
+)
+_ABBREV_END_RE = re.compile(
+    r"(?:^|[\s(\[“\"'])"
+    r"(?:fig|figs|eq|eqs|ref|refs|tab|tabs|sec|secs|ch|chap|vol|no|nos|dr|prof|mr|mrs|ms|st|vs|cf|etc|al|approx|ca|pp|p|e\.g|i\.e|[A-Z])\.$",
+    re.IGNORECASE,
+)
 SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?;:])\s+")
 WORD_SPLIT_RE = re.compile(r"\S+")
 INLINE_MATH_SPAN_RE = re.compile(r"(?<!\\)\$(?:\\.|[^$\\\n])+(?<!\\)\$")
@@ -24,6 +34,43 @@ _LATIN_CHAR_RE = re.compile(r"[A-Za-z]")
 _EN_WORD_RE = re.compile(r"[A-Za-z]+(?:[-'][A-Za-z]+)?")
 FORMULA_PLACEHOLDER_RE = re.compile(r"<[ft]\d+-[0-9a-z]{3}/>|\[\[FORMULA_\d+]]")
 LONG_PLAIN_TEXT_CHARS = 800
+
+
+def split_sentences(source_text: str) -> list[str]:
+    """Split prose into sentences without splitting inside `$...$` math or after common abbreviations (`Fig. 1`, `et al.`)."""
+    raw = str(source_text or "").strip()
+    if not raw:
+        return []
+    masked_spans: list[str] = []
+
+    def _mask(match: re.Match[str]) -> str:
+        token = f"\x00M{len(masked_spans)}\x00"
+        masked_spans.append(match.group(0))
+        return token
+
+    masked = _SENTENCE_PROTECTED_RE.sub(_mask, raw)
+    parts: list[str] = []
+    start = 0
+    for match in SENTENCE_SPLIT_RE.finditer(masked):
+        boundary = match.start()
+        candidate = masked[start:boundary]
+        if candidate.endswith(".") and _ABBREV_END_RE.search(candidate):
+            continue
+        piece = candidate.strip()
+        if piece:
+            parts.append(piece)
+        start = match.end()
+    tail = masked[start:].strip()
+    if tail:
+        parts.append(tail)
+
+    def _restore(text: str) -> str:
+        restored = text
+        for index, original in enumerate(masked_spans):
+            restored = restored.replace(f"\x00M{index}\x00", original)
+        return restored
+
+    return [_restore(part) for part in parts if part]
 
 
 def formula_placeholder_count(text: str) -> int:
@@ -111,6 +158,9 @@ def sentence_level_fallback_allowed(item: dict) -> bool:
 
 
 def single_item_http_retry_attempts(item: dict, *, context=None, transport_tail_retry: bool = False) -> int | None:
+    active_config = get_active_llm_config()
+    if active_config is not None and active_config.max_attempts is not None:
+        return max(1, int(active_config.max_attempts))
     if context is not None:
         if transport_tail_retry:
             return max(1, int(context.fallback_policy.tail_http_retry_attempts))

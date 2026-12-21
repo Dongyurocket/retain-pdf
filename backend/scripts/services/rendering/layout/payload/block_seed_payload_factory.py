@@ -46,6 +46,7 @@ def build_seed_payload_for_item(
     metrics: PageSeedMetrics,
     page_width: float | None,
     page_height: float | None,
+    obstacle_rects: list[list[float]] | None = None,
 ) -> dict | None:
     translated_text = get_render_protected_text(item)
     bbox = item.get("bbox", [])
@@ -196,7 +197,7 @@ def build_seed_payload_for_item(
             font_size_pt,
             leading_em,
         )
-    item_cover_bbox = resolve_cover_bbox(item)
+    item_cover_bbox = resolve_cover_bbox(item, obstacle_rects=obstacle_rects)
     payload = {
         "index": index,
         "item": item,

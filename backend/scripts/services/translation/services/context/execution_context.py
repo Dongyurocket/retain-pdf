@@ -73,26 +73,22 @@ def context_with_memory_guidance(
 ) -> TranslationControlContext:
     base_domain_guidance = context.domain_guidance if context is not None and context.domain_guidance.strip() else domain_guidance
     memory_mode = str(getattr(context, "memory_mode", "matched") if context is not None else "matched")
-    merged_domain_guidance = domain_guidance_with_retrieved_memory(
-        base_domain_guidance,
-        memory_store,
-        batch,
-        memory_mode=memory_mode,
-    )
-    if not merged_domain_guidance and batch is None:
-        merged_domain_guidance = domain_guidance_with_memory(
-            base_domain_guidance,
-            memory_store,
-        )
+    retrieved_memory = memory_summary_for_mode(memory_store, batch, mode=memory_mode)
+    if not retrieved_memory and batch is None:
+        retrieved_memory = memory_summary(memory_store)
     if context is None:
-        return build_translation_control_context(
-            mode=mode,
-            domain_guidance=merged_domain_guidance,
-            request_label=request_label,
+        return replace(
+            build_translation_control_context(
+                mode=mode,
+                domain_guidance=base_domain_guidance,
+                request_label=request_label,
+            ),
+            memory_guidance=retrieved_memory,
         )
     return replace(
         context,
-        domain_guidance=merged_domain_guidance,
+        domain_guidance=base_domain_guidance,
+        memory_guidance=retrieved_memory,
         request_label=request_label or context.request_label,
     )
 

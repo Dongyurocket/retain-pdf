@@ -107,18 +107,18 @@ pub fn document_source_pdf_download(
     document_source_pdf(deps, document_id)
 }
 
-pub fn document_cover_download(
+pub async fn document_cover_download(
     deps: &LibraryDeps<'_>,
     document_id: &str,
 ) -> Result<DocumentFileDownload, AppError> {
-    document_cover(deps, document_id)
+    document_cover(deps, document_id).await
 }
 
-pub fn document_thumbnail_download(
+pub async fn document_thumbnail_download(
     deps: &LibraryDeps<'_>,
     document_id: &str,
 ) -> Result<DocumentFileDownload, AppError> {
-    document_thumbnail(deps, document_id)
+    document_thumbnail(deps, document_id).await
 }
 
 // --- translate ---

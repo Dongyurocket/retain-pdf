@@ -126,50 +126,14 @@ def translate_single_item_plain_text_with_retries(
 ) -> dict[str, dict[str, str]]:
     context = context.scoped_to_item(item)
     item = item_with_runtime_hard_glossary(item, context.glossary_entries)
-    # 逐条匹配的术语指引经 item 注入 user 消息(见 prompt_protocols),
+    # 逐条匹配的术语与记忆指引经 item 注入 user 消息(见 prompt_protocols),
     # 不进 system 消息——否则每条请求前缀都不同,前缀缓存全部失效。
-    scoped_terms_guidance = context.terms_guidance
+    scoped_terms_guidance = context.dynamic_user_guidance
     if scoped_terms_guidance:
         item["_scoped_terms_guidance"] = scoped_terms_guidance
     flow_deps = deps or _default_flow_deps()
     single_item_translator = flow_deps.single_item_translator_fn or translate_single_item_plain_text_with_retries
     route = select_single_item_route(item, context=context)
-    if (
-        str(item.get("item_id", "") or "").startswith("__cg__:")
-        and str(item.get("translation_unit_id", "") or "").startswith("__cg__:")
-        and flow_deps.translate_group_members_fn is not None
-    ):
-        try:
-            group_result = flow_deps.translate_group_members_fn(
-                item,
-                api_key=api_key,
-                model=model,
-                base_url=base_url,
-                request_label=f"{request_label} group-members" if request_label else "",
-                domain_guidance=context.prompt_system_guidance,
-                mode=context.mode,
-                target_language_name=context.target_language_name,
-                diagnostics=diagnostics,
-                timeout_s=plain_text_timeout_seconds(
-                    item,
-                    context=context,
-                    transport_tail_retry=not allow_transport_tail_defer,
-                ),
-                http_retry_attempts=1,
-            )
-            return attach_result_metadata(
-                restore_runtime_term_tokens(group_result, item=item),
-                item=item,
-                context=context,
-                route_path=["block_level", "continuation_group_members"],
-                output_mode_path=["json", "member_translations"],
-            )
-        except Exception as exc:
-            if request_label:
-                print(
-                    f"{request_label}: continuation group member route failed, fallback to legacy route: {type(exc).__name__}: {exc}",
-                    flush=True,
-                )
     if route.direct_typst:
         return translate_direct_typst_route(
             item,

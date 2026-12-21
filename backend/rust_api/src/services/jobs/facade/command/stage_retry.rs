@@ -133,6 +133,8 @@ impl<'a> JobsFacade<'a> {
         }
         if request.force_full_reprocess {
             request_input.ocr.no_cache = true;
+        }
+        if request.force_full_reprocess || request.bypass_cache {
             request_input
                 .translation
                 .options

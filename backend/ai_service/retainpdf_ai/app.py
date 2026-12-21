@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 import json
 import queue
 import threading
+from collections.abc import AsyncIterator
 from dataclasses import asdict, replace
-from typing import Any, Iterator
+from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import __version__
-from .agent import RetrievalAgent, build_deepseek_chat_fn
+from .agent import AskCancelledError, RetrievalAgent, build_deepseek_chat_fn
 from .config import Settings, load_settings
 from .memory import assemble_history, maybe_compress_transcript
 from .rust_client import RustApiClient
@@ -341,11 +344,27 @@ def build_app(
             return None
         return build_deepseek_chat_fn(resolved)
 
-    def _sse_events(payload: AskInput, resolved: Settings) -> Iterator[str]:
+    def _supports_kwarg(fn: Any, name: str) -> bool:
+        try:
+            params = inspect.signature(fn).parameters.values()
+        except (TypeError, ValueError):
+            return False
+        return any(
+            param.name == name or param.kind == inspect.Parameter.VAR_KEYWORD
+            for param in params
+        )
+
+    async def _sse_events(
+        request: Request,
+        payload: AskInput,
+        resolved: Settings,
+    ) -> AsyncIterator[str]:
         # agent 循环是同步阻塞的,放到工作线程,经队列推事件——
         # 前端在首个工具调用(~2s)就能看到"正在检索…"的过程感;
         # 最终回答轮经 on_delta 逐 token 推 answer_delta。
+        # 客户端断连或生成器提前关闭时置位 cancel_event,及时终止后续 LLM 轮次。
         events: queue.Queue[dict[str, Any] | None] = queue.Queue()
+        cancel_event = threading.Event()
         document_id = resolve_document_id(payload)
         conversation_id = ensure_conversation_id(payload, document_id)
         # regenerate: 上下文停在 user 节点;正常续写:走当前 head 路径
@@ -360,23 +379,33 @@ def build_app(
             stop_at=memory_stop,
         )
         # SSE 路径总是用带 on_delta 的流式 chat_fn:增量文本进事件队列。
-        chat_fn = build_deepseek_chat_fn(
-            resolved,
-            on_delta=lambda text: events.put({"type": "answer_delta", "text": text}),
-        )
+        chat_kwargs: dict[str, Any] = {
+            "on_delta": lambda text: None
+            if cancel_event.is_set()
+            else events.put({"type": "answer_delta", "text": text}),
+        }
+        if _supports_kwarg(build_deepseek_chat_fn, "cancel_event"):
+            chat_kwargs["cancel_event"] = cancel_event
+        chat_fn = build_deepseek_chat_fn(resolved, **chat_kwargs)
 
         def run() -> None:
             try:
+                if cancel_event.is_set():
+                    return
                 if compress_event:
                     events.put(compress_event)
-                result = agent.ask(
-                    payload.question,
-                    document_id=document_id,
-                    job_id=payload.job_id.strip(),
-                    on_event=events.put,
-                    chat_fn=chat_fn,
-                    history=history,
-                )
+                ask_kwargs: dict[str, Any] = {
+                    "document_id": document_id,
+                    "job_id": payload.job_id.strip(),
+                    "on_event": lambda event: None if cancel_event.is_set() else events.put(event),
+                    "chat_fn": chat_fn,
+                    "history": history,
+                }
+                if _supports_kwarg(agent.ask, "cancel_event"):
+                    ask_kwargs["cancel_event"] = cancel_event
+                result = agent.ask(payload.question, **ask_kwargs)
+                if cancel_event.is_set():
+                    return
                 persisted = persist_turn(conversation_id, payload, result, chain_parent_id=summary_id)
                 events.put(
                     {
@@ -389,7 +418,11 @@ def build_app(
                         ),
                     }
                 )
+            except AskCancelledError:
+                return
             except Exception as exc:
+                if cancel_event.is_set():
+                    return
                 # RuntimeError 是我们自己产的用户可读文案（如 _friendly_llm_error），
                 # 直出不带异常类名；其余异常保留类名便于定位
                 message = str(exc) if isinstance(exc, RuntimeError) else f"{type(exc).__name__}: {exc}"
@@ -398,19 +431,28 @@ def build_app(
                 events.put(None)
 
         threading.Thread(target=run, daemon=True).start()
-        while True:
-            event = events.get()
-            if event is None:
-                break
-            yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+        try:
+            while True:
+                if await request.is_disconnected():
+                    cancel_event.set()
+                    break
+                try:
+                    event = await asyncio.to_thread(events.get, True, 0.1)
+                except queue.Empty:
+                    continue
+                if event is None:
+                    break
+                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+        finally:
+            cancel_event.set()
 
     @app.post("/v1/ask", dependencies=[Depends(require_api_key)])
-    def ask(payload: AskInput) -> Any:
+    def ask(payload: AskInput, request: Request) -> Any:
         if payload.stream:
             # 生成器内抛 HTTPException 无法转成 400,故先在此校验并解析出 settings
             resolved = _resolve_llm_settings(payload)
             return StreamingResponse(
-                _sse_events(payload, resolved),
+                _sse_events(request, payload, resolved),
                 media_type="text/event-stream",
                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
             )

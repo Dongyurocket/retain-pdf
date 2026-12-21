@@ -137,11 +137,52 @@ def _has_long_caption_line(lines: list[str]) -> bool:
     return False
 
 
+def _has_oversized_caption_line_slot(item: dict, candidate_lines: list[str]) -> bool:
+    materialized = [str(line or "").strip() for line in candidate_lines if str(line or "").strip()]
+    line_count = len(materialized)
+    if line_count < 2:
+        return False
+    raw_lines = item.get("lines") or []
+    slot_heights: list[float] = []
+    slot_widths: list[float] = []
+    for raw_line in raw_lines:
+        if not isinstance(raw_line, dict):
+            continue
+        if str(raw_line.get("bbox_precision") or "") == "provider_layout":
+            return False
+        bbox = raw_line.get("bbox")
+        if isinstance(bbox, (list, tuple)) and len(bbox) == 4:
+            w = float(bbox[2]) - float(bbox[0])
+            h = float(bbox[3]) - float(bbox[1])
+            if w > 1.0 and h > 1.0:
+                slot_widths.append(w)
+                slot_heights.append(h)
+    if not slot_heights:
+        bbox = item.get("bbox")
+        if isinstance(bbox, (list, tuple)) and len(bbox) == 4:
+            w = float(bbox[2]) - float(bbox[0])
+            h = float(bbox[3]) - float(bbox[1])
+            if w > 1.0 and h > 1.0:
+                slot_heights = [h / line_count]
+                slot_widths = [w]
+    if not slot_heights:
+        return False
+    max_slot_h = max(slot_heights)
+    if max_slot_h < 16.5:
+        return False
+    avg_width = sum(slot_widths) / len(slot_widths)
+    max_units = max((_text_units(line) for line in materialized), default=0.0)
+    if max_units <= 0:
+        return False
+    est_width_capped_font = avg_width / max(1.0, max_units * 0.92)
+    return max_slot_h >= max(16.5, est_width_capped_font * 1.65)
+
+
 def _should_disable_caption_preserve_lines(item: dict, translated_lines: list[str] | None = None) -> bool:
     if not is_caption_like_block(item):
         return False
     candidate_lines = translated_lines or source_line_texts(item)
-    return _has_long_caption_line(candidate_lines)
+    return _has_long_caption_line(candidate_lines) or _has_oversized_caption_line_slot(item, candidate_lines)
 
 
 def _clean_line(tokens: list[str]) -> str:

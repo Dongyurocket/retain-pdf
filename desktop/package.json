@@ -1,6 +1,6 @@
 {
   "name": "retain-pdf-desktop",
-  "version": "5.0.11",
+  "version": "5.1.0",
   "private": true,
   "description": "RetainPDF desktop wrapper",
   "homepage": "https://github.com/Dongyurocket/retain-pdf",
@@ -38,6 +38,7 @@
     "files": [
       "app/frontend/**/*",
       "assets/**/*",
+      "!assets/fonts/**",
       "main.js",
       "preload.js",
       "src/main/**/*",

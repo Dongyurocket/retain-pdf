@@ -411,15 +411,15 @@ class RenderStageSpec:
         params = RenderStageParams(
             start_page=_int_field(params_payload, "start_page", 0),
             end_page=_int_field(params_payload, "end_page", -1),
-            render_mode=str(params_payload.get("render_mode", "typst") or "typst"),
+            render_mode=str(params_payload.get("render_mode", "auto") or "auto"),
             engine=normalize_render_engine(params_payload.get("engine")),
             compile_workers=int(params_payload.get("compile_workers", 0) or 0),
             typst_font_family=str(params_payload.get("typst_font_family", "") or "").strip()
             or fonts.TYPST_DEFAULT_FONT_FAMILY,
             pdf_compress_dpi=int(params_payload.get("pdf_compress_dpi", 0) or 0),
             translated_pdf_name=str(params_payload.get("translated_pdf_name", "") or ""),
-            body_font_size_factor=float(params_payload.get("body_font_size_factor", 1.0) or 1.0),
-            body_leading_factor=float(params_payload.get("body_leading_factor", 1.0) or 1.0),
+            body_font_size_factor=float(params_payload.get("body_font_size_factor", 0.95) or 0.95),
+            body_leading_factor=float(params_payload.get("body_leading_factor", 1.08) or 1.08),
             inner_bbox_shrink_x=float(params_payload.get("inner_bbox_shrink_x", 0.0) or 0.0),
             inner_bbox_shrink_y=float(params_payload.get("inner_bbox_shrink_y", 0.0) or 0.0),
             inner_bbox_dense_shrink_x=float(params_payload.get("inner_bbox_dense_shrink_x", 0.0) or 0.0),
@@ -562,7 +562,7 @@ class ProviderStageSpec:
         if not file_url and file_path is None:
             raise RuntimeError("provider stage spec requires source.file_url or source.file_path")
         source = ProviderStageSource(file_url=file_url, file_path=file_path)
-        provider = str(ocr_payload.get("provider") or "mineru").strip().lower()
+        provider = str(ocr_payload.get("provider") or "paddle").strip().lower()
         options = dict(ocr_payload["options"]) if isinstance(ocr_payload.get("options"), dict) else {}
         legacy_model = options.pop("paddle_model", None) if provider == "paddle" else None
         ocr = ProviderStageOcrParams(
@@ -619,15 +619,15 @@ class ProviderStageSpec:
             options=translation_payload.get("options") if isinstance(translation_payload.get("options"), dict) else {},
         )
         render = ProviderStageRenderParams(
-            render_mode=str(render_payload.get("render_mode", "typst") or "typst"),
+            render_mode=str(render_payload.get("render_mode", "auto") or "auto"),
             engine=normalize_render_engine(render_payload.get("engine")),
             compile_workers=int(render_payload.get("compile_workers", 0) or 0),
             typst_font_family=str(render_payload.get("typst_font_family", "") or "").strip()
             or fonts.TYPST_DEFAULT_FONT_FAMILY,
             pdf_compress_dpi=int(render_payload.get("pdf_compress_dpi", 0) or 0),
             translated_pdf_name=str(render_payload.get("translated_pdf_name", "") or ""),
-            body_font_size_factor=float(render_payload.get("body_font_size_factor", 1.0) or 1.0),
-            body_leading_factor=float(render_payload.get("body_leading_factor", 1.0) or 1.0),
+            body_font_size_factor=float(render_payload.get("body_font_size_factor", 0.95) or 0.95),
+            body_leading_factor=float(render_payload.get("body_leading_factor", 1.08) or 1.08),
             inner_bbox_shrink_x=float(render_payload.get("inner_bbox_shrink_x", 0.0) or 0.0),
             inner_bbox_shrink_y=float(render_payload.get("inner_bbox_shrink_y", 0.0) or 0.0),
             inner_bbox_dense_shrink_x=float(render_payload.get("inner_bbox_dense_shrink_x", 0.0) or 0.0),
@@ -786,15 +786,15 @@ class BookStageSpec:
             options=translation_payload.get("options") if isinstance(translation_payload.get("options"), dict) else {},
         )
         render = BookStageRenderParams(
-            render_mode=str(render_payload.get("render_mode", "typst") or "typst"),
+            render_mode=str(render_payload.get("render_mode", "auto") or "auto"),
             engine=normalize_render_engine(render_payload.get("engine")),
             compile_workers=int(render_payload.get("compile_workers", 0) or 0),
             typst_font_family=str(render_payload.get("typst_font_family", "") or "").strip()
             or fonts.TYPST_DEFAULT_FONT_FAMILY,
             pdf_compress_dpi=int(render_payload.get("pdf_compress_dpi", 0) or 0),
             translated_pdf_name=str(render_payload.get("translated_pdf_name", "") or ""),
-            body_font_size_factor=float(render_payload.get("body_font_size_factor", 1.0) or 1.0),
-            body_leading_factor=float(render_payload.get("body_leading_factor", 1.0) or 1.0),
+            body_font_size_factor=float(render_payload.get("body_font_size_factor", 0.95) or 0.95),
+            body_leading_factor=float(render_payload.get("body_leading_factor", 1.08) or 1.08),
             inner_bbox_shrink_x=float(render_payload.get("inner_bbox_shrink_x", 0.0) or 0.0),
             inner_bbox_shrink_y=float(render_payload.get("inner_bbox_shrink_y", 0.0) or 0.0),
             inner_bbox_dense_shrink_x=float(render_payload.get("inner_bbox_dense_shrink_x", 0.0) or 0.0),

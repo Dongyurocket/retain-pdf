@@ -68,13 +68,6 @@ def build_translation_context_from_policy(
     extra_guidance_parts: list[str] = []
     if extra_guidance.strip():
         extra_guidance_parts.append(extra_guidance.strip())
-    if str(getattr(policy_config, "math_mode", "placeholder") or "placeholder").strip() == "direct_typst":
-        extra_guidance_parts.append(
-            "Math output mode: direct_typst.\n"
-            "When the source contains formulas, output the final translated text directly with inline math preserved "
-            "using `$...$` spans when needed.\n"
-            "Do not emit placeholder tokens, JSON shells, labels, or explanations."
-        )
     return build_translation_context(
         mode=policy_config.mode,
         domain_guidance=policy_config.document_domain_guidance,

@@ -188,7 +188,8 @@ def test_build_single_item_fallback_messages_plain_text_has_no_json_contract_con
     system_prompt = messages[0]["content"]
 
     assert "只返回译文本身，使用纯文本。" in system_prompt
-    assert "不要输出占位符、结构化数据、标签、代码块或解释" in system_prompt
+    assert "不要输出任何新的占位符、结构化数据、标签、代码块或解释" in system_prompt
+    assert "硬术语保护标记" in system_prompt
     assert "返回结果时只输出符合以下结构的合法 JSON" not in system_prompt
     assert '{"translations":[{"item_id":"...","translated_text":"..."}]}' not in system_prompt
     assert "source_text" not in system_prompt
@@ -257,7 +258,7 @@ def test_plain_text_prompt_keeps_literal_preservation_in_translation_scope() -> 
     assert "不要只依赖 OCR" not in combined_prompt
     assert "独立代码、命令、配置、输入文件、目录树或文件清单" not in combined_prompt
     assert "请原样返回" not in combined_prompt
-    assert "字面量部分逐字保留" in combined_prompt
+    assert "字面量部分不要翻译、改写或解释" in combined_prompt
 
 
 def test_sci_tagged_prompt_does_not_make_translation_model_choose_keep_origin() -> None:
@@ -294,8 +295,7 @@ def test_build_messages_direct_typst_includes_inline_math_and_local_ocr_repair_g
     system_prompt = messages[0]["content"]
     user_prompt = messages[1]["content"]
     assert "当前启用 direct_typst 公式直出模式" in system_prompt
-    assert "请先理解整句语义" in system_prompt
-    assert "请主动用 `$...$` 包裹" in system_prompt
+    assert "请用 `$...$` 包裹" in system_prompt
     assert "使用单个反斜杠" in system_prompt
     assert r"\mathrm{M}" in system_prompt
     # 间距、紧贴、双反斜杠等机械格式规则由 normalize_direct_typst_translation
@@ -308,7 +308,6 @@ def test_build_messages_direct_typst_includes_inline_math_and_local_ocr_repair_g
     assert "$^{117}$" in system_prompt
     assert "$^{26-28}$" in system_prompt
     assert "最小修复" in system_prompt
-    assert "不要补写缺失的正文内容" in system_prompt
     assert "<<<ITEM item_id=ITEM_ID>>>" in system_prompt
     assert "请为每段输出一个 tagged block" in user_prompt
     assert "不要回写编号、决策字段、结构化数据或标签" not in user_prompt
@@ -329,8 +328,7 @@ def test_build_single_item_fallback_messages_direct_typst_includes_inline_math_a
     )
     system_prompt = messages[0]["content"]
     assert "当前启用 direct_typst 公式直出模式" in system_prompt
-    assert "请先理解整句语义" in system_prompt
-    assert "请主动用 `$...$` 包裹" in system_prompt
+    assert "请用 `$...$` 包裹" in system_prompt
     assert "使用单个反斜杠" in system_prompt
     assert r"\mathrm{M}" in system_prompt
     # 间距、紧贴、双反斜杠等机械格式规则由 normalize_direct_typst_translation
@@ -343,7 +341,6 @@ def test_build_single_item_fallback_messages_direct_typst_includes_inline_math_a
     assert "$^{117}$" in system_prompt
     assert "$^{26-28}$" in system_prompt
     assert "最小修复" in system_prompt
-    assert "不要补写缺失的正文内容" in system_prompt
     assert r"\mu" in messages[1]["content"]
     assert r"\\mu" not in messages[1]["content"]
 
@@ -448,8 +445,7 @@ def test_prompt_builder_can_render_non_default_target_language() -> None:
     combined_prompt = "\n".join(message["content"] for message in messages)
 
     assert "适合论文排版的英文" in combined_prompt
-    assert "直接输出英文译文" in combined_prompt
-    assert "最终英文译文正文" in combined_prompt
+    assert "请将下面原文翻译为英文" in combined_prompt
     assert "适合论文排版的简体中文" not in combined_prompt
 
 

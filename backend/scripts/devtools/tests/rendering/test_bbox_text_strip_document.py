@@ -1318,7 +1318,7 @@ def test_bbox_text_strip_removes_page_number_after_dot_leader() -> None:
         page = doc.new_page(width=612, height=792)
         page.insert_text((72, 760), "seed", fontsize=10)
         dots = b"".join(b"-34(.)" for _ in range(195))
-        leader = b"[-239" + dots + b"-33(.)]"
+        leader = b"[-239 " + dots + b"-33(.)]"
         toc_lines = (
             b"BT /helv 7.1731 Tf 43.5 700 Td "
             b"[(1.)-1667(Introduction)]TJ\n"

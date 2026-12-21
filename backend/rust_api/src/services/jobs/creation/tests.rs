@@ -187,7 +187,7 @@ fn base_translation_input(workflow: WorkflowKind) -> CreateJobInput {
     input.translation.api_key = "sk-test".to_string();
     input.translation.model = "deepseek-v4-flash".to_string();
     input.translation.base_url = "https://api.deepseek.com/v1".to_string();
-    input.ocr.mineru_token = "mineru-token".to_string();
+    input.ocr.paddle_token = "paddle-token".to_string();
     input
 }
 
@@ -525,7 +525,7 @@ fn build_translation_job_snapshot_for_full_pipeline_succeeds() {
     .expect("parse render config");
     assert_eq!(render_config["schema_version"], "render_config.v1");
     assert_eq!(render_config["source"], "rust_api_resolved_job_spec");
-    assert_eq!(render_config["render"]["render_mode"], "typst");
+    assert_eq!(render_config["render"]["render_mode"], "auto");
     assert_eq!(
         render_config["render"]["source_cleanup_strategy"],
         "pikepdf_text_strip"
@@ -584,5 +584,77 @@ fn build_ocr_job_snapshot_supports_source_url_without_upload() {
     assert_eq!(
         job.request_payload.source.source_url,
         "https://example.com/input.pdf"
+    );
+}
+
+#[tokio::test]
+async fn failed_uploads_leave_no_orphan_directories() {
+    let state = test_state("upload-orphan-cleanup");
+    let valid_pdf = build_test_pdf_bytes();
+    assert!(valid_pdf.len() > 10);
+
+    // 1. Oversized upload rejected before writing to disk
+    let err = store_pdf_upload(
+        state.db.as_ref(),
+        &state.config.uploads_dir,
+        10,
+        10,
+        &state.config.python_bin,
+        UploadedPdfInput {
+            filename: "too-big.pdf".to_string(),
+            bytes: valid_pdf.clone(),
+            developer_mode: false,
+        },
+    )
+    .await
+    .expect_err("oversized upload should fail");
+    assert!(err.to_string().contains("文件大小"));
+
+    // 2. Invalid PDF bytes cleaned up immediately on parse/repair failure
+    let err = store_pdf_upload(
+        state.db.as_ref(),
+        &state.config.uploads_dir,
+        1024 * 1024,
+        10,
+        &state.config.python_bin,
+        UploadedPdfInput {
+            filename: "corrupt.pdf".to_string(),
+            bytes: b"not-a-valid-pdf-body".to_vec(),
+            developer_mode: false,
+        },
+    )
+    .await
+    .expect_err("corrupt pdf should fail");
+    assert!(err.to_string().contains("invalid pdf"));
+
+    // 3. Page limit exceeded cleaned up immediately
+    let err = store_pdf_upload(
+        state.db.as_ref(),
+        &state.config.uploads_dir,
+        1024 * 1024,
+        0,
+        &state.config.python_bin,
+        UploadedPdfInput {
+            filename: "..\\evil.pdf".to_string(),
+            bytes: valid_pdf.clone(),
+            developer_mode: false,
+        },
+    )
+    .await
+    .expect_err("invalid filename should fail");
+    assert!(err.to_string().contains("filename is invalid"));
+
+    // Verify uploads_dir has zero orphan directories left behind
+    let remaining: Vec<_> = std::fs::read_dir(&state.config.uploads_dir)
+        .expect("read uploads_dir")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("list uploads_dir");
+    assert!(
+        remaining.is_empty(),
+        "failed uploads must not leave orphan directories: {:?}",
+        remaining
+            .iter()
+            .map(|entry| entry.path())
+            .collect::<Vec<_>>()
     );
 }

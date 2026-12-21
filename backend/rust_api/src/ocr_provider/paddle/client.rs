@@ -15,6 +15,17 @@ use crate::ocr_provider::paddle::models::{
 };
 use crate::ocr_provider::types::OcrProviderCapabilities;
 
+pub const OFFICIAL_PADDLE_API_URL: &str = "https://paddleocr.aistudio-app.com";
+
+/// Treats the official AIStudio default domain (ignoring surrounding whitespace,
+/// ASCII case, and trailing slashes) identically to an empty `paddle_api_url`,
+/// so local chunked upload and the `>100MB` upload exemption stay active even
+/// when callers explicitly send the official URL.
+pub fn is_default_or_empty_paddle_api_url(raw: &str) -> bool {
+    let normalized = raw.trim().trim_end_matches('/');
+    normalized.is_empty() || normalized.eq_ignore_ascii_case(OFFICIAL_PADDLE_API_URL)
+}
+
 #[derive(Debug, Clone)]
 pub struct PaddleClient {
     pub base_url: String,

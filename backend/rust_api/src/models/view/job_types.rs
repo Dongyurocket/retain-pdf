@@ -299,6 +299,8 @@ pub struct RetryStageRequest {
     #[serde(default)]
     pub force_full_reprocess: bool,
     #[serde(default)]
+    pub bypass_cache: bool,
+    #[serde(default)]
     pub overrides: Value,
 }
 

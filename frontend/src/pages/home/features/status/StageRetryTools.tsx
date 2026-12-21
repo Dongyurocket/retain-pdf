@@ -108,11 +108,18 @@ export function StageRetryTools({ stage, jobId = "", enabled = true }: {
     const config = services.features.workflowFeature?.buildTranslateJobConfig?.() as Record<string, unknown>;
     if (config?.translation) {
       const translation = config.translation as Record<string, unknown>;
+      const existingOptions = translation.options && typeof translation.options === "object" && !Array.isArray(translation.options)
+        ? (translation.options as Record<string, unknown>)
+        : {};
       // Retry overrides merge with the original section. Explicitly clear optional
-      // endpoint/reasoning values when the latest settings use their defaults.
+      // endpoint/reasoning values when the latest settings use their defaults, and
+      // bypass translation cache so latest settings actually re-translate.
       dispatchStageRetry("translation", { jobId, overrides: { translation: {
-        ...translation, url: translation.url || "", reasoning_effort: translation.reasoning_effort ?? null,
+        ...translation,
+        url: translation.url || "",
+        reasoning_effort: translation.reasoning_effort ?? null,
         glossary_inline_entries: [],
+        options: { ...existingOptions, bypass_cache: true },
       } } });
     }
   }

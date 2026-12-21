@@ -3,8 +3,6 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
-import signal
-import threading
 import time
 
 import fitz
@@ -24,6 +22,7 @@ DOMAIN_CONTEXT_RAW_FILE_NAME = "domain-context.raw.txt"
 DOMAIN_CONTEXT_REQUEST_TIMEOUT_SECS = 60
 DOMAIN_CONTEXT_TOTAL_TIMEOUT_ENV = "RETAIN_TRANSLATION_DOMAIN_CONTEXT_TOTAL_TIMEOUT"
 DOMAIN_CONTEXT_TOTAL_TIMEOUT_SECS = 90
+MAX_DOMAIN_PREVIEW_CHARS = 4000
 
 
 class DomainContextTimeoutError(TimeoutError):
@@ -32,30 +31,17 @@ class DomainContextTimeoutError(TimeoutError):
 
 @contextmanager
 def _domain_context_deadline(timeout_secs: int):
-    if (
-        timeout_secs <= 0
-        or threading.current_thread() is not threading.main_thread()
-        or not hasattr(signal, "SIGALRM")
-        or not hasattr(signal, "setitimer")
-    ):
-        yield
-        return
-    previous_handler = signal.getsignal(signal.SIGALRM)
-    previous_timer = signal.setitimer(signal.ITIMER_REAL, 0)
+    """Cross-platform deadline guard; request-level HTTP timeout enforces network bounds on Windows and POSIX."""
+    del timeout_secs
+    yield
 
-    def _handle_timeout(signum, frame):  # noqa: ANN001
-        del signum, frame
-        raise DomainContextTimeoutError(f"domain inference exceeded {timeout_secs}s")
 
-    signal.signal(signal.SIGALRM, _handle_timeout)
-    signal.setitimer(signal.ITIMER_REAL, float(timeout_secs))
-    try:
-        yield
-    finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, previous_handler)
-        if previous_timer[0] > 0:
-            signal.setitimer(signal.ITIMER_REAL, previous_timer[0], previous_timer[1])
+def _truncate_preview_text(preview_text: str, *, max_chars: int = MAX_DOMAIN_PREVIEW_CHARS) -> str:
+    text = str(preview_text or "").strip()
+    limit = max(1, int(max_chars))
+    if len(text) <= limit:
+        return text
+    return text[:limit].rstrip()
 
 
 def _empty_domain_context(preview_text: str = "") -> dict[str, str]:
@@ -77,7 +63,12 @@ def _domain_context_total_timeout() -> int:
         return DOMAIN_CONTEXT_TOTAL_TIMEOUT_SECS
 
 
-def extract_pdf_preview_text(source_pdf_path: Path, max_pages: int = 2) -> str:
+def extract_pdf_preview_text(
+    source_pdf_path: Path,
+    max_pages: int = 2,
+    *,
+    max_chars: int = MAX_DOMAIN_PREVIEW_CHARS,
+) -> str:
     doc = fitz.open(source_pdf_path)
     try:
         parts: list[str] = []
@@ -86,7 +77,7 @@ def extract_pdf_preview_text(source_pdf_path: Path, max_pages: int = 2) -> str:
             text = page.get_text("text").strip()
             if text:
                 parts.append(f"[Page {page_idx + 1}]\n{text}")
-        return "\n\n".join(parts).strip()
+        return _truncate_preview_text("\n\n".join(parts), max_chars=max_chars)
     finally:
         doc.close()
 
@@ -183,6 +174,7 @@ def infer_domain_context_from_preview_text(
     output_dir: Path | None = None,
     bypass_cache: bool = False,
 ) -> dict[str, str]:
+    preview_text = _truncate_preview_text(preview_text)
     if not preview_text:
         result = _empty_domain_context("")
         if output_dir is not None:

@@ -143,7 +143,7 @@ jobs:
           python -m pip install --target $sitePackages -r desktop/requirements-ai-service.txt
           $pythonBundleExe = Join-Path $bundleRoot "python.exe"
           $env:PYTHONPATH = $sitePackages
-          & $pythonBundleExe -c "import requests, fitz, pikepdf, PIL, urllib3; print('python_bundle_import_check=ok')"
+          & $pythonBundleExe -c "import requests, fitz, pikepdf, PIL, urllib3, fontTools, fastapi, uvicorn, httpx, pydantic; print('python_bundle_import_check=ok')"
           Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
           Get-ChildItem $bundleRoot | Select-Object Name, Length, LastWriteTime
           $bundleSize = [Math]::Round(((Get-ChildItem $bundleRoot -Recurse -File | Measure-Object -Property Length -Sum).Sum / 1MB), 2)
@@ -153,6 +153,11 @@ jobs:
         working-directory: desktop
         shell: pwsh
         run: npm ci
+
+      - name: Run desktop unit tests
+        working-directory: desktop
+        shell: pwsh
+        run: npm test
 
       - name: Install frontend dependencies
         working-directory: frontend
@@ -180,17 +185,13 @@ jobs:
         run: |
           Get-Content desktop/app/backend/bundle-manifest.json
 
-      - name: Smoke frontend bundle before manifest validation
+      - name: Smoke frontend bundle
         shell: pwsh
         run: npm --prefix desktop run smoke:frontend-bundle
 
       - name: Validate desktop bundle manifest
         shell: pwsh
         run: python .github/scripts/validate_desktop_bundle.py --manifest desktop/app/backend/bundle-manifest.json
-
-      - name: Smoke frontend bundle after manifest validation
-        shell: pwsh
-        run: npm --prefix desktop run smoke:frontend-bundle
 
       - name: Extract release notes from CHANGELOG
         id: release_notes

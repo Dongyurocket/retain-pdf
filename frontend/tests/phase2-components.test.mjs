@@ -72,6 +72,8 @@ test("OCR panel discovers local safely, disables cloud cross-page defaults for V
     }
     assert.match(document.querySelector(".setting-option-group-divided .credential-dialog-note").textContent, /VL-1.8 默认关闭跨页处理/);
     assert.ok(byId("browser-paddle-option-layout_split_formula"));
+    assert.equal(byId("browser-paddle-option-layout_split_formula").checked, true, "VL-1.8 默认勾选独立公式拆分");
+    assert.equal(byId("browser-paddle-option-layout_split_formula").dataset.optionPresent, "false");
     assert.equal(byId("browser-paddle-option-layout_deform_conf_thresh"), null, "关闭变形检测时不展示阈值");
     await click(byId("browser-paddle-option-use_layout_deform"));
     assert.ok(byId("browser-paddle-option-layout_deform_conf_thresh"));

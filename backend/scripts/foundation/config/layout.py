@@ -1,6 +1,6 @@
 from __future__ import annotations
-BODY_FONT_SIZE_FACTOR = 0.9215
-BODY_LEADING_FACTOR = 0.988
+BODY_FONT_SIZE_FACTOR = 0.95
+BODY_LEADING_FACTOR = 1.08
 INNER_BBOX_SHRINK_X = 0.0
 INNER_BBOX_SHRINK_Y = 0.0
 INNER_BBOX_DENSE_SHRINK_X = 0.0
@@ -67,9 +67,9 @@ def apply_layout_tuning(
 
 def normalize_source_cleanup_strategy(value: str | None) -> str:
     strategy = str(value or "").strip().lower()
-    if strategy == "redact_restore_formulas":
+    if not strategy or strategy == "redact_restore_formulas":
         return SOURCE_CLEANUP_PIKEPDF_TEXT_STRIP
-    return strategy if strategy in SOURCE_CLEANUP_STRATEGIES else SOURCE_CLEANUP_TYPST_FILL
+    return strategy if strategy in SOURCE_CLEANUP_STRATEGIES else SOURCE_CLEANUP_PIKEPDF_TEXT_STRIP
 
 
 def use_typst_fill_cleanup() -> bool:

@@ -65,7 +65,7 @@ def _obstacle_drawings(context: RenderExecutionContext, translated_pages: dict[i
 def _compress_final(context: RenderExecutionContext, _label: str) -> bool:
     if context.source_image_compressed:
         return False
-    from services.rendering.legacy.pdf_compress import compress_pdf_images_only
+    from services.rendering.source.compression.pdf_copy import compress_pdf_images_only
 
     return compress_pdf_images_only(context.output_pdf_path, dpi=context.pdf_compress_dpi)
 

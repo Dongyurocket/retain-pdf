@@ -56,8 +56,7 @@ export const REASONING_EFFORT_OPTIONS = [
 ];
 
 export const TRANSLATION_MODE_OPTIONS = [
-  { value: "precise", label: "精细翻译" },
-  { value: "sci", label: "学术科技模式（默认）" },
+  { value: "sci", label: "学术科技（默认）" },
   { value: "fast", label: "快速通用" },
 ];
 
@@ -77,11 +76,11 @@ export const WORKERS_OPTIONS = [
 export const CONTEXT_MODE_OPTIONS = [
   { value: "needed", label: "按需注入前文（推荐）" },
   { value: "off", label: "独立翻译，无上下文" },
-  { value: "all", label: "篇章完整上下文" },
+  { value: "all", label: "篇章完整上下文（实验性 · 显著增加耗时与 Token）" },
 ];
 
 export const GLOSSARY_MODE_OPTIONS = [
   { value: "matched", label: "智能匹配术语表（默认）" },
-  { value: "all", label: "全量注入术语表" },
   { value: "off", label: "不注入术语表" },
+  { value: "all", label: "全量注入术语表（实验性 · 显著增加耗时与 Token）" },
 ];

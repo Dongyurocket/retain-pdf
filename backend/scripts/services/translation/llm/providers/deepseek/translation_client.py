@@ -10,6 +10,7 @@ from services.translation.llm.providers.deepseek.client import request_chat_cont
 from services.translation.llm.shared.prompt_building import build_messages
 from services.translation.llm.shared.prompt_building import build_single_item_fallback_messages
 from services.translation.llm.shared.prompt_building import build_group_member_messages
+from services.translation.llm.placeholder_transform import has_formula_placeholders
 from services.translation.llm.result_validator import validate_batch_result
 from services.translation.llm.result_canonicalizer import canonicalize_batch_result
 from services.translation.llm.result_payload import result_entry
@@ -87,6 +88,7 @@ def translate_single_item_plain_text(
     timeout_s: int = 120,
     http_retry_attempts: int | None = None,
 ) -> dict[str, dict[str, str]]:
+    temperature = 0.0 if has_formula_placeholders(item) else 0.2
     content = request_chat_content(
         build_single_item_fallback_messages(
             item,
@@ -99,7 +101,7 @@ def translate_single_item_plain_text(
         api_key=api_key,
         model=model,
         base_url=base_url,
-        temperature=0.0,
+        temperature=temperature,
         response_format=None,
         timeout=timeout_s,
         request_label=request_label,
@@ -126,29 +128,19 @@ def translate_single_item_plain_text_unstructured(
     timeout_s: int = 120,
     http_retry_attempts: int | None = None,
 ) -> dict[str, dict[str, str]]:
-    content = request_chat_content(
-        build_single_item_fallback_messages(
-            item,
-            domain_guidance=domain_guidance,
-            mode=mode,
-            structured_decision=False,
-            response_style="plain_text",
-            target_language_name=target_language_name,
-        ),
+    return translate_single_item_plain_text(
+        item,
         api_key=api_key,
         model=model,
         base_url=base_url,
-        temperature=0.0,
-        response_format=None,
-        timeout=timeout_s,
         request_label=request_label,
-        max_attempts=http_retry_attempts,
+        domain_guidance=domain_guidance,
+        mode=mode,
+        target_language_name=target_language_name,
+        diagnostics=diagnostics,
+        timeout_s=timeout_s,
+        http_retry_attempts=http_retry_attempts,
     )
-    translated_text = extract_single_item_translation_text(content, item["item_id"])
-    result = {item["item_id"]: result_entry("translate", translated_text)}
-    result = canonicalize_batch_result([item], result)
-    validate_batch_result([item], result, diagnostics=diagnostics)
-    return result
 
 
 def _group_member_payload_defect(item: dict, member_translations: list[dict[str, str]]) -> str:

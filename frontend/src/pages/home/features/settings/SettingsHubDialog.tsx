@@ -109,9 +109,9 @@ const TABS = [
 
 const PANE_HEADS = {
   runtime: { title: "运行与存储", desc: "查看字体与排版工具的就绪状态，管理桌面本地服务。" },
-  translation: { title: "翻译与 Agent", desc: "配置翻译记忆、专业规则、质量修复与多轮精翻。" },
+  translation: { title: "翻译与 Agent", desc: "配置翻译模式、公式模式、上下文与术语策略、自定义规则及多轮 Agent。" },
   rendering: { title: "渲染与排版", desc: "配置排版引擎、字体和版面；已有译文也可原地重渲染。" },
-  api: { title: "API 设置", desc: "配置 OCR Token、DeepSeek Key、模型地址和任务选项，保存后立即生效。" },
+  api: { title: "API 设置", desc: "配置 OCR 令牌、翻译模型与接口，以及并发、超时、重试和思考强度，保存后立即生效。" },
   glossary: { title: "术语表", desc: "维护固定译法、保留词和专业术语偏好。" },
   appearance: { title: "外观", desc: "选择界面配色，立即生效并记住本机选择。" },
   update: { title: "更新", desc: "查看当前版本，并从 GitHub Releases 重新检查更新。" },

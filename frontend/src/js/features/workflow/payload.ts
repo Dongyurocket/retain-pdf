@@ -137,9 +137,9 @@ export function buildOcrPayload({
     // paddle_api_url / paddle_model(后端 normalize_paddle_model_name 收口)。
     payload.model_version = constants.DEFAULT_MODEL_VERSION;
     payload.language = constants.DEFAULT_LANGUAGE;
-    payload.paddle_api_url = `${options.paddleApiUrl || ""}`.trim()
-      || defaultPaddleApiUrl()
-      || "https://paddleocr.aistudio-app.com";
+    const paddleApiUrl = `${options.paddleApiUrl || ""}`.trim()
+      || `${defaultPaddleApiUrl?.() || ""}`.trim();
+    payload.paddle_api_url = paddleApiUrl;
     payload.paddle_model = options.paddleModel;
     const advanced = Object.fromEntries(Object.entries(options).filter(([key]) => key !== "paddleApiUrl" && key !== "paddleModel"));
     if (Object.keys(advanced).length) payload.options = advanced;
@@ -149,7 +149,7 @@ export function buildOcrPayload({
   payload.language = options.language;
   payload.disable_formula = Boolean(options.disableFormula);
   payload.disable_table = Boolean(options.disableTable);
-  for (const key of ["is_ocr", "poll_interval", "poll_timeout", "extra_formats"]) {
+  for (const key of ["is_ocr", "poll_interval", "poll_timeout"]) {
     if (options[key] !== undefined) payload[key] = options[key];
   }
   return payload;

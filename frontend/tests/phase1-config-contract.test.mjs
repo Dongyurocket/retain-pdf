@@ -19,7 +19,7 @@ const { APP_EVENTS } = await import("../src/js/contracts/app-contract.js");
 const renderConfig = {
   ...RENDER_DEFAULTS, engine: "rpr_fit", renderMode: "dual", sourceCleanupStrategy: "typst_fill",
   typstFontFamily: "Noto Serif CJK SC", fontUnifyMode: "off", bodyFontSizeFactor: 0.88,
-  bodyLeadingFactor: 1.25, pdfCompressDpi: 200, compileWorkers: 3,
+  bodyLeadingFactor: 1.25, pdfCompressDpi: 200,
   tocMode: "replace", symbolReplace: false, rprFontWeight: 400,
   innerBboxShrinkX: 1, innerBboxShrinkY: 2, innerBboxDenseShrinkX: 3, innerBboxDenseShrinkY: 4,
 };
@@ -54,7 +54,12 @@ test("all rendering fields and Agent settings survive Web storage and reach grou
   assert.equal(translation.classify_batch_size, 9);
   const aliased = Object.fromEntries(Object.entries(RENDER_FIELD_ALIASES).map(([key, alias]) => [alias, renderConfig[key]]));
   assert.deepEqual(normalizeRenderConfig(aliased), renderConfig);
-  assert.equal(buildRenderPayload({ developerConfig: { renderConfig: { symbolReplace: false, compileWorkers: 0 } }, constants: {} }).symbol_replace, false);
+  assert.equal(buildRenderPayload({ developerConfig: { renderConfig: { symbolReplace: false } }, constants: {} }).symbol_replace, false);
+  // Dead render options and legacy cleanup aliases are safely ignored on load.
+  for (const deadAlias of ["bbox_text_strip", "legacy", "redact_restore_formulas"]) {
+    assert.equal(normalizeRenderConfig({ sourceCleanupStrategy: deadAlias, compileWorkers: 4 }, true).sourceCleanupStrategy, "pikepdf_text_strip");
+    assert.equal("compileWorkers" in normalizeRenderConfig({ compileWorkers: 4 }, true), false);
+  }
 });
 
 test("upload overrides are scoped to one upload and latest translation uses global settings", async () => {
@@ -63,9 +68,9 @@ test("upload overrides are scoped to one upload and latest translation uses glob
     loadPersistedBrowserConfig: () => ({ modelApiKey: "test-key" }),
   });
   const feature = services.features.workflowFeature;
-  feature.setTaskOverrides({ translationMode: "precise", glossaryId: "", renderConfig: { engine: "typst" }, workflow: "translate" });
+  feature.setTaskOverrides({ translationMode: "fast", glossaryId: "", renderConfig: { engine: "typst" }, workflow: "translate" });
   assert.equal(feature.collectRunPayload().workflow, "translate");
-  assert.equal(feature.collectRunPayload().translation.mode, "precise");
+  assert.equal(feature.collectRunPayload().translation.mode, "fast");
   assert.equal(feature.collectRunPayload().render, undefined);
   assert.equal(feature.buildTranslateJobConfig().render.engine, "rpr_fit");
   assert.deepEqual(feature.buildTranslateJobConfig().translation.options, translationOptions);

@@ -8,7 +8,7 @@ use super::FileDownload;
 use super::QueryJobsDeps;
 use crate::services::jobs::query::load_supported_job;
 
-pub(crate) fn side_by_side_pdf_download(
+pub(crate) async fn side_by_side_pdf_download(
     deps: &QueryJobsDeps<'_>,
     job_id: &str,
 ) -> Result<FileDownload, AppError> {
@@ -35,8 +35,9 @@ pub(crate) fn side_by_side_pdf_download(
         &job,
         &source_pdf,
         &translated_pdf,
-    )?;
-    let path = linearized_pdf_or_original(deps, &job, &output_pdf, "side-by-side")?;
+    )
+    .await?;
+    let path = linearized_pdf_or_original(deps, &job, &output_pdf, "side-by-side").await?;
     Ok(FileDownload::new(
         path,
         "application/pdf",

@@ -114,6 +114,7 @@ pub fn reject_encrypted_credentials(input: &CreateJobInput) -> Result<(), AppErr
 const RENDER_MODES: &[&str] = &["auto", "overlay", "typst", "typst_visual", "dual"];
 const RENDER_ENGINES: &[&str] = &["", "typst", "rpr_fit", "rpr"];
 const FONT_UNIFY_MODES: &[&str] = &["role_min", "off"];
+const REASONING_EFFORT_VALUES: &[&str] = &["auto", "disabled", "none", "low", "medium", "high"];
 
 pub fn validate_provider_credentials(input: &CreateJobInput) -> Result<(), AppError> {
     let provider_kind = require_supported_provider(input.ocr.provider.trim())
@@ -180,6 +181,15 @@ pub fn validate_translation_credentials(input: &CreateJobInput) -> Result<(), Ap
             return Err(AppError::bad_request(
                 "translation.max_retries must be non-negative",
             ));
+        }
+    }
+    if let Some(reasoning_effort) = &input.translation.reasoning_effort {
+        if !reasoning_effort.trim().is_empty() {
+            validate_allowed_value(
+                "translation.reasoning_effort",
+                reasoning_effort,
+                REASONING_EFFORT_VALUES,
+            )?;
         }
     }
     Ok(())
@@ -365,7 +375,9 @@ pub fn validate_mineru_upload_limits(
                 )
                 && input.source.source_url.trim().is_empty()
                 && input.ocr.page_ranges.trim().is_empty()
-                && input.ocr.paddle_api_url.trim().is_empty()
+                && crate::ocr_provider::paddle::is_default_or_empty_paddle_api_url(
+                    &input.ocr.paddle_api_url,
+                )
                 && !official_cli;
             validate_upload_limit(
                 upload,
@@ -874,5 +886,83 @@ mod tests {
         assert!(err_top_p
             .to_string()
             .contains("top_p must be between 0.0 and 1.0"));
+    }
+
+    #[test]
+    fn paddle_official_default_url_keeps_chunked_upload_exemption() {
+        let large = upload_with_size(250, 300 * 1024 * 1024);
+        let limits = fixed_provider_limits();
+
+        for url in [
+            "",
+            "   ",
+            "https://paddleocr.aistudio-app.com",
+            "https://paddleocr.aistudio-app.com/",
+            "  https://PADDLEOCR.AISTUDIO-APP.COM///  ",
+        ] {
+            let mut input = paddle_input();
+            input.ocr.paddle_api_url = url.to_string();
+            assert!(
+                validate_mineru_upload_limits(&input, &large, &limits, true).is_ok(),
+                "expected official default URL to keep chunk exemption: {url:?}"
+            );
+        }
+
+        for custom_url in [
+            "http://paddle.internal",
+            "https://paddleocr.aistudio-app.com/custom",
+            "https://paddleocr.aistudio-app.com.proxy.example",
+        ] {
+            let mut input = paddle_input();
+            input.ocr.paddle_api_url = custom_url.to_string();
+            assert!(
+                validate_mineru_upload_limits(&input, &large, &limits, true).is_err(),
+                "expected custom URL to enforce single-request upload limit: {custom_url:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn reasoning_effort_whitelist_accepts_allowed_and_rejects_invalid_values() {
+        let base_input = || {
+            let mut input = CreateJobInput::default();
+            input.translation.model = "deepseek-flash".to_string();
+            input.translation.api_key = "sk-test-key".to_string();
+            input.translation.base_url = "https://api.deepseek.com/v1".to_string();
+            input
+        };
+
+        for allowed in [
+            None,
+            Some(""),
+            Some("   "),
+            Some("auto"),
+            Some("disabled"),
+            Some("none"),
+            Some("low"),
+            Some("medium"),
+            Some("high"),
+            Some(" HIGH "),
+            Some("Auto"),
+            Some("Disabled"),
+        ] {
+            let mut input = base_input();
+            input.translation.reasoning_effort = allowed.map(str::to_string);
+            assert!(
+                validate_translation_credentials(&input).is_ok(),
+                "reasoning_effort={allowed:?}"
+            );
+        }
+
+        for invalid in ["off", "ultra", "max", "minimal", "true"] {
+            let mut input = base_input();
+            input.translation.reasoning_effort = Some(invalid.to_string());
+            let err = validate_translation_credentials(&input)
+                .expect_err("invalid reasoning_effort should fail");
+            assert!(
+                err.to_string().contains("translation.reasoning_effort"),
+                "unexpected error for {invalid}: {err}"
+            );
+        }
     }
 }

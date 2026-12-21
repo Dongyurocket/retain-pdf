@@ -267,7 +267,8 @@ test("task options synced badge reacts to credential backfill and clears reset n
     await panel.render({ hidden: false });
     const badge = () => document.querySelector('[data-credential-panel="task"] .setting-disclosure-badge');
     await until(() => badge()?.textContent === "已自定义");
-    await click(button("重置翻译参数为默认值"));
+    assert.equal(document.getElementById("browser-translation-custom-rules"), null, "请求控制子页不再渲染重复的自定义翻译规则");
+    await click(button("重置请求参数为默认值"));
     await until(() => document.querySelector('[data-credential-panel="task"] [role="status"]')?.textContent.includes("已恢复推荐默认值"));
     await panel.render({ hidden: true });
     assert.equal(document.querySelector('[data-credential-panel="task"] [role="status"]'), null);

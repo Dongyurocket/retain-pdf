@@ -27,7 +27,7 @@ const { browser: BROWSER_IDS } = CREDENTIAL_DOM_IDS;
 
 const TABS = [
   { id: "api", label: "API 设置" },
-  { id: "task", label: "任务选项" },
+  { id: "task", label: "请求控制" },
 ];
 
 export function CredentialsWorkbench({ onOpenTranslationTab }: { onOpenTranslationTab?: () => void } = {}) {

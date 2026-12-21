@@ -206,21 +206,25 @@ def _repair_item_translation(item: dict, *, runtime: GarbledReconstructionRuntim
 def _clean_reconstructed_text(text: str, item: dict) -> tuple[str, bool]:
     # 复用主翻译回填的清洗:剥离模型 reasoning 泄漏,再还原占位符。
     # 其它翻译/修复路径都经 apply.py 做这两步,唯独乱码重建曾直接落盘模型原始输出。
-    salvaged, salvage_changed = salvage_reasoning_leak(text)
+    salvaged, salvage_changed = salvage_reasoning_leak(text, source_text=_source_text(item))
     protected_map = item.get("protected_map") or item.get("formula_map", [])
     return restore_protected_tokens(salvaged, protected_map), salvage_changed
 
 
-def _apply_reconstruction(items: list[dict], translated_text: str) -> None:
+def _apply_reconstruction(items: list[dict], translated_text: str) -> bool:
     if not translated_text or not items:
-        return
-    cleaned_text, salvaged = _clean_reconstructed_text(translated_text, items[0])
-    # 用清洗后的文本做质量校验:落盘什么就校验什么。
-    validation_issues = _validate_reconstruction(items[0], cleaned_text)
+        return False
+    source_text = _source_text(items[0])
+    salvaged_text, salvaged = salvage_reasoning_leak(translated_text, source_text=source_text)
+    # 必须在还原占位符之前做质量校验:item 的 source_text 仍含占位符,
+    # 先还原再校验会导致 placeholder_inventory_mismatch 必然自拒。
+    validation_issues = _validate_reconstruction(items[0], salvaged_text)
     if validation_issues:
         for item in items:
             _record_reconstruction_rejected(item, validation_issues)
-        return
+        return False
+    protected_map = items[0].get("protected_map") or items[0].get("formula_map", [])
+    cleaned_text = restore_protected_tokens(salvaged_text, protected_map)
     apply_reconstructed_unit_text(items, cleaned_text)
     for item in items:
         # 候选资格已保证 should_translate=True(verdict 会把显式 False 挡在
@@ -240,6 +244,7 @@ def _apply_reconstruction(items: list[dict], translated_text: str) -> None:
         if salvaged:
             updates["reasoning_leak_salvaged"] = True
         record_translation_diagnostics(item, "garbled_reconstruction", updates)
+    return True
 
 
 def _candidate_key(item: dict) -> str:
@@ -328,8 +333,8 @@ def _run_reconstruction_candidates(
                 continue
             if translated_text:
                 target_items = candidates_by_key[key]
-                _apply_reconstruction(target_items, translated_text)
-                reconstructed += 1
+                if _apply_reconstruction(target_items, translated_text):
+                    reconstructed += 1
                 dirty_pages.update(_collect_dirty_pages(target_items))
             if progress_callback is not None:
                 progress_callback(completed, len(candidate_list), set(dirty_pages))
@@ -354,8 +359,8 @@ def _run_reconstruction_candidates(
                 continue
             if translated_text:
                 target_items = candidates_by_key[key]
-                _apply_reconstruction(target_items, translated_text)
-                reconstructed += 1
+                if _apply_reconstruction(target_items, translated_text):
+                    reconstructed += 1
                 dirty_pages.update(_collect_dirty_pages(target_items))
             completed += 1
             if progress_callback is not None:

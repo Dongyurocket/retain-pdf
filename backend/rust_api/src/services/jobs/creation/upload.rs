@@ -58,50 +58,62 @@ pub async fn store_pdf_upload(
     if !upload.filename.to_lowercase().ends_with(".pdf") {
         return Err(AppError::bad_request("uploaded file must be a PDF"));
     }
-    let byte_count = upload.bytes.len() as u64;
-    let upload_id = build_job_id();
-    let upload_dir = uploads_dir.join(&upload_id);
-    tokio::fs::create_dir_all(&upload_dir).await?;
     let safe_filename = sanitize_upload_filename(&upload.filename)?;
-    let upload_path: PathBuf = upload_dir.join(&safe_filename);
-    let mut f = tokio::fs::File::create(&upload_path).await?;
-    f.write_all(&upload.bytes).await?;
-    f.flush().await?;
-
-    let page_count = load_pdf_page_count_or_repair(&upload_path, python_bin).await?;
-
+    let byte_count = upload.bytes.len() as u64;
     if upload_max_bytes > 0 && byte_count > upload_max_bytes {
         return Err(AppError::bad_request(format!(
             "当前服务限制：PDF 文件大小必须不超过 {:.2}MB",
             upload_max_bytes as f64 / 1024.0 / 1024.0
         )));
     }
-    if upload_max_pages > 0 && page_count > upload_max_pages {
-        return Err(AppError::bad_request(format!(
-            "当前服务限制：PDF 页数必须不超过 {} 页",
-            upload_max_pages
-        )));
-    }
 
-    let content_hash = crate::db::documents::sha256_hex(&upload.bytes);
-    let record = UploadRecord {
-        upload_id,
-        filename: upload.filename,
-        stored_path: upload_path.to_string_lossy().to_string(),
-        bytes: byte_count,
-        page_count,
-        uploaded_at: now_iso(),
-        developer_mode: upload.developer_mode,
-        content_hash,
-    };
-    db.save_upload(&record)?;
-    // 内容哈希即文档身份:同一 PDF 重复上传归并到同一 document
-    db.upsert_document_from_upload(&record)?;
-    Ok(record)
+    let upload_id = build_job_id();
+    let upload_dir = uploads_dir.join(&upload_id);
+    tokio::fs::create_dir_all(&upload_dir).await?;
+    let upload_path: PathBuf = upload_dir.join(&safe_filename);
+
+    let result: Result<UploadRecord, AppError> = async {
+        {
+            let mut f = tokio::fs::File::create(&upload_path).await?;
+            f.write_all(&upload.bytes).await?;
+            f.flush().await?;
+        }
+
+        let page_count = load_pdf_page_count_or_repair(&upload_path, python_bin).await?;
+
+        if upload_max_pages > 0 && page_count > upload_max_pages {
+            return Err(AppError::bad_request(format!(
+                "当前服务限制：PDF 页数必须不超过 {} 页",
+                upload_max_pages
+            )));
+        }
+
+        let content_hash = crate::db::documents::sha256_hex(&upload.bytes);
+        let record = UploadRecord {
+            upload_id,
+            filename: upload.filename,
+            stored_path: upload_path.to_string_lossy().to_string(),
+            bytes: byte_count,
+            page_count,
+            uploaded_at: now_iso(),
+            developer_mode: upload.developer_mode,
+            content_hash,
+        };
+        db.save_upload(&record)?;
+        // 内容哈希即文档身份:同一 PDF 重复上传归并到同一 document
+        db.upsert_document_from_upload(&record)?;
+        Ok(record)
+    }
+    .await;
+
+    if result.is_err() {
+        let _ = tokio::fs::remove_dir_all(&upload_dir).await;
+    }
+    result
 }
 
 async fn load_pdf_page_count_or_repair(path: &Path, python_bin: &str) -> Result<u32, AppError> {
-    match load_pdf_page_count(path) {
+    match load_pdf_page_count_async(path).await {
         Ok(page_count) => Ok(page_count),
         Err(original_error) => {
             repair_pdf_with_pymupdf(path, python_bin)
@@ -111,10 +123,18 @@ async fn load_pdf_page_count_or_repair(path: &Path, python_bin: &str) -> Result<
                         "invalid pdf: {original_error}; repair failed: {repair_error}"
                     ))
                 })?;
-            load_pdf_page_count(path)
+            load_pdf_page_count_async(path)
+                .await
                 .map_err(|e| AppError::bad_request(format!("invalid pdf after repair: {e}")))
         }
     }
+}
+
+async fn load_pdf_page_count_async(path: &Path) -> Result<u32, String> {
+    let owned = path.to_path_buf();
+    tokio::task::spawn_blocking(move || load_pdf_page_count(&owned).map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| format!("pdf inspection task failed: {e}"))?
 }
 
 fn load_pdf_page_count(path: &Path) -> Result<u32, lopdf::Error> {

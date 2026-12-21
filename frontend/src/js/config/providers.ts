@@ -52,7 +52,7 @@ export const OCR_PROVIDER_DEFINITIONS = [
         label: "API 地址",
         type: "text",
         placeholder: "https://paddleocr.aistudio-app.com",
-        hint: "留空使用官方公共端点",
+        hint: "留空使用官方公共端点，自动启用大文件分片",
       },
     ],
   },
@@ -181,7 +181,6 @@ export const MINERU_ADVANCED_OPTIONS = [
   { key: "is_ocr", label: "强制 OCR", type: "checkbox", hint: "扫描件可开启；原生文本 PDF 通常无需强制。" },
   { key: "poll_interval", label: "轮询间隔（秒）", type: "number", min: 1, integer: true },
   { key: "poll_timeout", label: "轮询超时（秒）", type: "number", min: 1, integer: true },
-  { key: "extra_formats", label: "附加导出格式", type: "text", placeholder: "例如 docx, html" },
 ];
 
 export function defaultOcrOptions(provider): Record<string, OcrOptionValue> {

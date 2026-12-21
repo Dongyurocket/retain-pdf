@@ -23,6 +23,13 @@ _LEFT_NO_SPACE = set("([{\"'“‘（【「『")
 _RIGHT_NO_SPACE = set(".,;:!?)]}，。！？；：、（）【】「」『』")
 _DOUBLE_BACKSLASH_COMMAND_RE = re.compile(r"\\{2,}(?=[A-Za-z])")
 _MULTI_SPACE_RE = re.compile(r"[ \t]{2,}")
+_CURRENCY_RE = re.compile(
+    r"(?<![\\$])\$(?=\d(?:[\d,]*\d)?(?:\.\d+)?(?!\d)(?![,.]?\d)(?!\s*[=+*<>^_{}|\\$])(?![\^_{}\\$]))"
+)
+_FORMULA_INSIDE_RE = re.compile(r"[\^_{}\\=<>/]")
+_LATEX_COMMAND_RE = re.compile(r"\\[A-Za-z]+")
+_WORD_INSIDE_RE = re.compile(r"[A-Za-z]{3,}")
+_UNESCAPED_DOLLAR_RE = re.compile(r"(?<!\\)\$")
 
 
 def _is_cjk_char(char: str) -> bool:
@@ -41,8 +48,29 @@ def _is_escaped(text: str, index: int) -> bool:
     return backslashes % 2 == 1
 
 
+def _currency_opens_formula(text: str, start: int) -> bool:
+    close = _UNESCAPED_DOLLAR_RE.search(text, start + 1)
+    if close is None:
+        return False
+    inside = text[start + 1 : close.start()]
+    if _WORD_INSIDE_RE.search(_LATEX_COMMAND_RE.sub(" ", inside)):
+        return False
+    return bool(_FORMULA_INSIDE_RE.search(inside)) or not re.search(r"\s", inside)
+
+
+def escape_currency(text: str) -> str:
+    """Escape literal currency `$` (e.g. `$50`, `$12.59`) as `\\$` without touching digit-leading formulas (`$1 / r^{2}$`)."""
+    source = str(text or "")
+    if "$" not in source:
+        return source
+    return _CURRENCY_RE.sub(
+        lambda match: match.group(0) if _currency_opens_formula(source, match.start()) else r"\$",
+        source,
+    )
+
+
 def has_balanced_unescaped_dollars(text: str) -> bool:
-    source = text or ""
+    source = escape_currency(text or "")
     count = sum(
         1
         for index, char in enumerate(source)
@@ -208,6 +236,7 @@ def find_mitex_rewrites(text: str) -> list[tuple[str, str]]:
 
 __all__ = [
     "MITEX_REWRITE_DATABASE",
+    "escape_currency",
     "find_mitex_rewrites",
     "has_balanced_unescaped_dollars",
     "normalize_direct_typst_translation",

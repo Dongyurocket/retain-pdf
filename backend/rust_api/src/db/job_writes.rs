@@ -126,7 +126,18 @@ pub(super) fn restore_session_ocr_secrets(job_id: &str, spec: &mut ResolvedJobSp
 
 impl Db {
     pub fn save_job(&self, job: &JobSnapshot) -> Result<()> {
-        let prepared = prepare_job_write(self, job)?;
+        self.save_job_inner(job, true)
+    }
+
+    /// Persist runtime state updates (logs, stage, progress) for non-terminal
+    /// jobs without scanning the filesystem via `collect_job_artifact_entries`
+    /// or rewriting `job_artifact_entries`.
+    pub fn save_job_runtime_progress(&self, job: &JobSnapshot) -> Result<()> {
+        self.save_job_inner(job, false)
+    }
+
+    fn save_job_inner(&self, job: &JobSnapshot, sync_artifact_entries: bool) -> Result<()> {
+        let prepared = prepare_job_write_with_artifacts(self, job, sync_artifact_entries)?;
         let mut conn = self.connect()?;
         let tx = conn.transaction()?;
         persist_prepared_job(&tx, prepared)?;
@@ -160,13 +171,21 @@ impl Db {
 pub(crate) struct PreparedJobWrite {
     job: JobSnapshot,
     artifacts_json: Option<String>,
-    artifact_entries: Vec<JobArtifactRecord>,
+    artifact_entries: Option<Vec<JobArtifactRecord>>,
     request_json: String,
     runtime_json: Option<String>,
     failure_json: Option<String>,
 }
 
 pub(crate) fn prepare_job_write(db: &Db, job: &JobSnapshot) -> Result<PreparedJobWrite> {
+    prepare_job_write_with_artifacts(db, job, true)
+}
+
+fn prepare_job_write_with_artifacts(
+    db: &Db,
+    job: &JobSnapshot,
+    sync_artifact_entries: bool,
+) -> Result<PreparedJobWrite> {
     let mut stored_job = job.clone();
     stored_job.sync_runtime_state();
     normalize_job_paths_for_storage(&db.data_root, &mut stored_job)?;
@@ -192,7 +211,11 @@ pub(crate) fn prepare_job_write(db: &Db, job: &JobSnapshot) -> Result<PreparedJo
             .as_ref()
             .map(serde_json::to_string)
             .transpose()?,
-        artifact_entries: collect_job_artifact_entries(&stored_job, &db.data_root)?,
+        artifact_entries: if sync_artifact_entries {
+            Some(collect_job_artifact_entries(&stored_job, &db.data_root)?)
+        } else {
+            None
+        },
         request_json: redacted_request_json(&stored_job.request_payload)?,
         runtime_json: stored_job
             .runtime
@@ -340,7 +363,12 @@ pub(crate) fn persist_prepared_job(tx: &Transaction<'_>, prepared: PreparedJobWr
             failure_json,
         ],
     )?;
-    persist_job_artifacts(tx, &stored_job.job_id, artifacts_json, &artifact_entries)?;
+    persist_job_artifacts(
+        tx,
+        &stored_job.job_id,
+        artifacts_json,
+        artifact_entries.as_deref(),
+    )?;
     Ok(())
 }
 
@@ -348,7 +376,7 @@ fn persist_job_artifacts(
     tx: &rusqlite::Transaction<'_>,
     job_id: &str,
     artifacts_json: Option<String>,
-    artifact_entries: &[JobArtifactRecord],
+    artifact_entries: Option<&[JobArtifactRecord]>,
 ) -> Result<()> {
     if let Some(artifacts_json) = artifacts_json {
         tx.execute(
@@ -363,6 +391,9 @@ fn persist_job_artifacts(
     } else {
         tx.execute("DELETE FROM artifacts WHERE job_id = ?1", params![job_id])?;
     }
+    let Some(artifact_entries) = artifact_entries else {
+        return Ok(());
+    };
     tx.execute(
         "DELETE FROM job_artifact_entries WHERE job_id = ?1",
         params![job_id],

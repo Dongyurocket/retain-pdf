@@ -1,6 +1,7 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-use tokio::sync::RwLock;
+use tokio::sync::{Notify, RwLock};
 
 use crate::db::Db;
 use crate::models::domain::{
@@ -9,12 +10,51 @@ use crate::models::domain::{
 
 use super::{clear_canceled_runtime_artifacts, clear_job_failure, sync_runtime_state};
 
+fn cancel_notifiers() -> &'static Mutex<HashMap<String, Weak<Notify>>> {
+    static NOTIFIERS: OnceLock<Mutex<HashMap<String, Weak<Notify>>>> = OnceLock::new();
+    NOTIFIERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub(super) fn register_cancel_notifier(job_id: &str) -> Arc<Notify> {
+    let mut map = cancel_notifiers()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if map.len() >= 128 {
+        map.retain(|_, weak| weak.strong_count() > 0);
+    }
+    if let Some(existing) = map.get(job_id).and_then(Weak::upgrade) {
+        return existing;
+    }
+    let notify = Arc::new(Notify::new());
+    map.insert(job_id.to_string(), Arc::downgrade(&notify));
+    notify
+}
+
+fn notify_cancel_waiters(job_id: &str) {
+    let notify = {
+        let mut map = cancel_notifiers()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let found = map.get(job_id).and_then(Weak::upgrade);
+        if found.is_none() {
+            map.remove(job_id);
+        }
+        found
+    };
+    if let Some(notify) = notify {
+        notify.notify_waiters();
+    }
+}
+
 pub(crate) async fn request_cancel_with_registry(
     canceled_jobs: &RwLock<HashSet<String>>,
     job_id: &str,
 ) {
-    let mut canceled_jobs = canceled_jobs.write().await;
-    canceled_jobs.insert(job_id.to_string());
+    {
+        let mut canceled_jobs = canceled_jobs.write().await;
+        canceled_jobs.insert(job_id.to_string());
+    }
+    notify_cancel_waiters(job_id);
 }
 
 pub(crate) async fn clear_cancel_request_with_registry(

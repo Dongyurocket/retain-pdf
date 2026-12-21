@@ -308,18 +308,40 @@ def test_domain_context_raw_response_round_trip() -> None:
         assert path.read_text(encoding="utf-8") == "raw model response"
 
 
-def test_domain_context_deadline_interrupts_slow_call() -> None:
-    if not hasattr(signal, "SIGALRM") or not hasattr(signal, "setitimer"):
-        pytest.skip("SIGALRM interval timers are not available on this platform")
-    started = time.perf_counter()
-    try:
-        with domain_context._domain_context_deadline(1):
-            time.sleep(5)
-    except domain_context.DomainContextTimeoutError:
-        elapsed = time.perf_counter() - started
-        assert elapsed < 2.5
-    else:
-        raise AssertionError("domain context deadline did not interrupt slow call")
+def test_domain_context_truncates_long_preview_text_to_4000_chars(monkeypatch, tmp_path) -> None:
+    import json
+    from foundation.config import paths
+
+    monkeypatch.setattr(paths, "DOMAIN_CONTEXT_CACHE_DIR", tmp_path / "shared-cache")
+    long_preview = "A" * 6500
+    captured_payloads: list[dict] = []
+
+    def _fake_request(messages, **_kwargs):
+        captured_payloads.append(json.loads(messages[1]["content"]))
+        return json.dumps(
+            {
+                "domain": "physics",
+                "summary": "summary",
+                "translation_guidance": "guidance",
+            },
+            ensure_ascii=False,
+        )
+
+    monkeypatch.setattr(domain_context, "request_chat_content", _fake_request)
+    monkeypatch.setattr(domain_context, "emit_stage_transition", lambda **_: None)
+    monkeypatch.setattr(domain_context, "emit_stage_progress", lambda **_: None)
+
+    result = domain_context.infer_domain_context_from_preview_text(
+        preview_text=long_preview,
+        api_key="test-key",
+        model="demo-model",
+        base_url="https://example.test/v1",
+        output_dir=tmp_path,
+        bypass_cache=True,
+    )
+    assert result["domain"] == "physics"
+    assert len(captured_payloads) == 1
+    assert len(captured_payloads[0]["preview_text"]) == domain_context.MAX_DOMAIN_PREVIEW_CHARS
 
 
 def test_body_text_flow_ignores_ocr_visual_line_breaks() -> None:

@@ -140,10 +140,15 @@ def tighten_text_bbox(
     text: str,
     block_type: str = "",
     sub_type: str = "",
+    is_scanned_page: bool = False,
 ) -> list[float]:
+    if is_scanned_page:
+        return list(bbox)
     if block_type != "text" or str(sub_type or "").strip().lower() not in BODYLIKE_SUBTYPES:
         return list(bbox)
     if len(bbox) != 4:
+        return list(bbox)
+    if "$" in str(text or ""):
         return list(bbox)
     line_count = _pseudo_line_count(bbox=bbox, text=text)
     if line_count <= 1:

@@ -5,8 +5,8 @@ use serde_json::json;
 
 use crate::models::domain::{now_iso, JobRuntimeState, WorkflowKind};
 use crate::ocr_provider::paddle::{
-    map_task_status as map_paddle_task_status, normalize_model_name, PaddleClient,
-    PaddleProviderError,
+    is_default_or_empty_paddle_api_url, map_task_status as map_paddle_task_status,
+    normalize_model_name, PaddleClient, PaddleProviderError,
 };
 use crate::ocr_provider::OcrTaskHandle;
 
@@ -94,7 +94,7 @@ fn should_chunk_local_paddle_pdf(
         WorkflowKind::Book | WorkflowKind::Translate
     ) || !job.request_payload.source.source_url.trim().is_empty()
         || !job.request_payload.ocr.page_ranges.trim().is_empty()
-        || !job.request_payload.ocr.paddle_api_url.trim().is_empty()
+        || !is_default_or_empty_paddle_api_url(&job.request_payload.ocr.paddle_api_url)
         || job
             .request_payload
             .ocr
@@ -531,5 +531,33 @@ mod tests {
         std::fs::remove_file(&first).unwrap();
         std::fs::remove_file(&second).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn official_default_paddle_api_url_is_normalized_to_empty() {
+        use super::is_default_or_empty_paddle_api_url;
+
+        for url in [
+            "",
+            "  ",
+            "https://paddleocr.aistudio-app.com",
+            "https://paddleocr.aistudio-app.com/",
+            "  HTTPS://PADDLEOCR.AISTUDIO-APP.COM/// ",
+        ] {
+            assert!(
+                is_default_or_empty_paddle_api_url(url),
+                "expected default/empty for {url:?}"
+            );
+        }
+        for custom in [
+            "http://127.0.0.1:8080",
+            "https://paddleocr.aistudio-app.com/v2",
+            "https://paddleocr.aistudio-app.com.evil.example",
+        ] {
+            assert!(
+                !is_default_or_empty_paddle_api_url(custom),
+                "expected custom endpoint for {custom:?}"
+            );
+        }
     }
 }

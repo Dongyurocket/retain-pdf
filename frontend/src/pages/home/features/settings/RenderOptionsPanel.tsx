@@ -8,10 +8,18 @@ import { useCapabilities } from "./use-capabilities.js";
 type CapabilityState = ReturnType<typeof useCapabilities>;
 
 export const RENDER_MODES = [
-  ["auto", "自动（按 PDF 类型选择）"], ["overlay", "覆盖原页（保留底本，覆盖译文）"],
-  ["typst", "背景重排（重排正文）"], ["typst_visual", "视觉重排（适合扫描件）"],
-  ["dual", "双栏对照（原文与译文并排）"],
+  ["auto", "自动（推荐）"],
+  ["dual", "双语对照"],
+  ["overlay", "仅译文覆盖"],
 ] as const;
+
+const ADVANCED_RENDER_MODES = [
+  ["", "跟随主渲染模式（默认）"],
+  ["typst", "强制背景重排"],
+  ["typst_visual", "强制视觉重排（扫描件）"],
+] as const;
+
+const RPR_SUPPORTED_FONTS = new Set(["Source Han Serif SC", "Noto Serif CJK SC"]);
 
 /** Shared by settings and in-place retry. Only the layout form owns these values. */
 export function RenderOptionFields({ value, onChange, active = true, compact = false, capability }: {
@@ -20,8 +28,24 @@ export function RenderOptionFields({ value, onChange, active = true, compact = f
 }) {
   const ownedCapability = useCapabilities(active && !capability);
   const { rprAvailable, rprReason } = capability ?? ownedCapability;
-  const select = (key: string, label: string, choices: readonly (readonly [string | number, string])[]) =>
-    <SelectField label={label} value={value[key]} choices={choices} onChange={(next) => onChange({ [key]: next })} />;
+  const isRprEngine = value.engine === "rpr_fit";
+  const isRprFontSupported = RPR_SUPPORTED_FONTS.has(`${value.typstFontFamily || ""}`.trim());
+  const isAdvancedRenderMode = value.renderMode === "typst" || value.renderMode === "typst_visual";
+  const select = (
+    key: string,
+    label: string,
+    choices: readonly (readonly [string | number, string])[],
+    extra?: { disabled?: boolean; hint?: string },
+  ) => (
+    <SelectField
+      label={label}
+      value={value[key]}
+      choices={choices}
+      disabled={extra?.disabled}
+      hint={extra?.hint}
+      onChange={(next) => onChange({ [key]: next })}
+    />
+  );
   const bodyFactors = <div className="render-body-factors">
     <NumberField label="正文字号系数" value={value.bodyFontSizeFactor} min={0.01} hint="默认 0.95" placeholder="默认 0.95" onChange={(bodyFontSizeFactor) => onChange({ bodyFontSizeFactor })} />
     <NumberField label="正文行距系数" value={value.bodyLeadingFactor} min={0.01} hint="默认 1.08" placeholder="默认 1.08" onChange={(bodyLeadingFactor) => onChange({ bodyLeadingFactor })} />
@@ -39,10 +63,33 @@ export function RenderOptionFields({ value, onChange, active = true, compact = f
       >
         <p className="credential-dialog-note" role="status">当前使用 Typst。{rprReason}</p>
       </SettingDisclosure> : <p className="credential-dialog-note" role="status">{rprReason}</p>}
-      {value.engine === "rpr_fit" && !rprAvailable
+      {isRprEngine && !rprAvailable
         ? <SettingAlert tone="error">当前选择的精准排版引擎尚未就绪，请安装运行环境或切换为 Typst。</SettingAlert> : null}
-      {select("renderMode", "渲染模式", RENDER_MODES)}
-      {select("sourceCleanupStrategy", "底本清理策略", [["pikepdf_text_strip", "移除底本文字，保留图形"], ["typst_fill", "按文本区域填充底色"]])}
+      {isRprEngine && rprAvailable
+        ? <SettingAlert tone="warning">精准排版引擎仅支持思源宋体（非思源宋体将自动回退 Typst）；不支持双语对照与指定页码范围（选页将自动回退 Typst）；底本清理策略与高级文本框收缩参数将被忽略。</SettingAlert> : null}
+      <SelectField label="渲染模式" value={value.renderMode} onChange={(renderMode) => onChange({ renderMode })}>
+        {RENDER_MODES.map(([mode, label]) => (
+          <option key={mode} value={mode} disabled={isRprEngine && mode === "dual"}>
+            {isRprEngine && mode === "dual" ? `${label}（精准排版不支持）` : label}
+          </option>
+        ))}
+        {isAdvancedRenderMode ? (
+          <option value={value.renderMode}>
+            {value.renderMode === "typst" ? "高级指定：背景重排" : "高级指定：视觉重排"}
+          </option>
+        ) : null}
+      </SelectField>
+      {isRprEngine && value.renderMode === "dual"
+        ? <SettingAlert tone="warning">精准排版引擎不支持双语对照模式，渲染时将自动回退为 Typst 引擎。</SettingAlert> : null}
+      {select(
+        "sourceCleanupStrategy",
+        "底本清理策略",
+        [["pikepdf_text_strip", "移除底本文字，保留图形"], ["typst_fill", "按文本区域填充底色"]],
+        {
+          disabled: isRprEngine,
+          hint: isRprEngine ? "精准排版引擎使用独立遮盖层，此项将被忽略。" : undefined,
+        },
+      )}
       {compact ? bodyFactors : null}
       {select("tocMode", "目录处理", [["reflow", "随正文重排目录"], ["replace", "目录原位矢量替换"]])}
       <ToggleField label="符号表原位替换" value={value.symbolReplace} onChange={(symbolReplace) => onChange({ symbolReplace })} />
@@ -55,21 +102,42 @@ export function RenderOptionFields({ value, onChange, active = true, compact = f
           <option value="Source Han Serif SC" /><option value="Noto Serif CJK SC" /><option value="Source Han Sans SC" />
         </datalist>
       </label>
-      <p className="credential-dialog-note">精准排版引擎仅支持思源宋体 / Noto 宋体；自定义字体需已安装到本机。</p>
+      {isRprEngine && !isRprFontSupported
+        ? <SettingAlert tone="warning">当前字体非思源宋体 / Noto 宋体，精准排版引擎不支持自定义字体，渲染时将自动回退为 Typst。</SettingAlert>
+        : <p className="credential-dialog-note">精准排版引擎仅支持思源宋体 / Noto 宋体；自定义字体需已安装到本机。</p>}
       {select("fontUnifyMode", "字号统一策略", [["role_min", "同级正文统一字号（推荐）"], ["off", "保留各段独立字号"]])}
       {bodyFactors}
       <SelectField label="PDF 压缩 DPI" value={value.pdfCompressDpi} choices={[[0, "无损原图（推荐）"], [150, "150 DPI"], [200, "200 DPI"], [300, "300 DPI"]]}
         onChange={(dpi) => onChange({ pdfCompressDpi: Number(dpi) })} />
-      <SettingDisclosure title="高级排版参数" badge="进阶">
-        <NumberField label="编译并发数" hint="0 表示自动分配" value={value.compileWorkers} step="1" onChange={(compileWorkers) => onChange({ compileWorkers })} />
-        <p className="credential-dialog-note">微调译文框相对原框的内边距收缩；留默认即可，数值越大框越紧。</p>
+      <SettingDisclosure title="高级参数" badge="进阶">
+        <SelectField
+          label="指定重排模式"
+          value={isAdvancedRenderMode ? value.renderMode : ""}
+          choices={ADVANCED_RENDER_MODES}
+          disabled={isRprEngine}
+          hint={isRprEngine ? "精准排版引擎不使用 Typst 重排模式。" : "仅在自动模式判断不理想时手动指定重排方式。"}
+          onChange={(next) => onChange({ renderMode: next || "auto" })}
+        />
+        <p className="credential-dialog-note">
+          {isRprEngine
+            ? "精准排版引擎不使用文本框收缩参数，以下 4 项将被忽略。"
+            : "微调译文框相对原框的内边距收缩；留默认即可，数值越大框越紧。"}
+        </p>
         <div className="render-shrink-grid">
           {([
             ["innerBboxShrinkX", "文本框水平收缩"], ["innerBboxShrinkY", "文本框垂直收缩"],
             ["innerBboxDenseShrinkX", "密集文本框水平收缩"], ["innerBboxDenseShrinkY", "密集文本框垂直收缩"],
-          ] as const).map(([key, label]) => <NumberField key={key} label={label} value={value[key]} onChange={(next) => onChange({ [key]: next })} />)}
+          ] as const).map(([key, label]) => (
+            <NumberField
+              key={key}
+              label={label}
+              disabled={isRprEngine}
+              value={value[key]}
+              onChange={(next) => onChange({ [key]: next })}
+            />
+          ))}
         </div>
-        {value.engine === "rpr_fit" ? <SelectField label="精准排版正文字重" value={value.rprFontWeight}
+        {isRprEngine ? <SelectField label="精准排版正文字重" value={value.rprFontWeight}
           choices={[[300, "300 细体"], [400, "400 常规"]]} onChange={(weight) => onChange({ rprFontWeight: Number(weight) })} /> : null}
       </SettingDisclosure>
     </SettingSection> : null}

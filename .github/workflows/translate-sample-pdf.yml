@@ -52,7 +52,7 @@ run-name: >-
       model:
         description: "OpenAI-compatible model name"
         required: true
-        default: "deepseek-v4-flash"
+        default: "deepseek-flash"
         type: string
       base_url:
         description: "OpenAI-compatible API base URL"

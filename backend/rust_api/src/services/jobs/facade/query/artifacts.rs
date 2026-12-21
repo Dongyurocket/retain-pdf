@@ -4,7 +4,7 @@ use crate::services::jobs::downloads::{registered_artifact_download, FileDownloa
 use super::super::JobsFacade;
 
 impl<'a> JobsFacade<'a> {
-    pub fn registered_artifact_download(
+    pub async fn registered_artifact_download(
         &self,
         job_id: &str,
         artifact_key: &str,
@@ -12,6 +12,6 @@ impl<'a> JobsFacade<'a> {
         ocr_only: bool,
     ) -> Result<FileDownload, AppError> {
         let job = self.load_supported_job_snapshot(job_id, ocr_only)?;
-        registered_artifact_download(&self.query, &job, artifact_key, include_job_dir)
+        registered_artifact_download(&self.query, &job, artifact_key, include_job_dir).await
     }
 }

@@ -156,7 +156,7 @@ class TranslationContinuationFastPathTests(unittest.TestCase):
             "protocol_shell_repeated",
         )
 
-    def test_continuation_group_prefers_structured_member_route(self):
+    def test_continuation_group_uses_plain_text_route_instead_of_double_json(self):
         module = _load_module(
             "services.translation.llm.shared.orchestration.fallbacks",
             REPO_SCRIPTS_ROOT / "services" / "translation" / "llm" / "shared" / "orchestration" / "fallbacks.py",
@@ -182,22 +182,18 @@ class TranslationContinuationFastPathTests(unittest.TestCase):
         with mock.patch.object(
             module,
             "translate_continuation_group_members",
+            side_effect=AssertionError("blind-guess group JSON double-output route should not run"),
+        ) as group_mock, mock.patch.object(
+            module,
+            "translate_single_item_plain_text",
             return_value={
                 "__cg__:cg-010-001": {
                     "decision": "translate",
                     "translated_text": "这句话开始并继续。",
                     "final_status": "translated",
-                    "member_translations": [
-                        {"item_id": "p010-b001", "translated_text": "这句话开始"},
-                        {"item_id": "p010-b002", "translated_text": "并继续。"},
-                    ],
                 }
             },
-        ) as group_mock, mock.patch.object(
-            module,
-            "translate_single_item_plain_text",
-            side_effect=AssertionError("legacy route should not run"),
-        ):
+        ) as plain_mock:
             result = module.translate_single_item_plain_text_with_retries(
                 item,
                 api_key="",
@@ -209,11 +205,10 @@ class TranslationContinuationFastPathTests(unittest.TestCase):
             )
 
         payload = result["__cg__:cg-010-001"]
-        group_mock.assert_called_once()
+        group_mock.assert_not_called()
+        plain_mock.assert_called_once()
         self.assertEqual(payload["translated_text"], "这句话开始并继续。")
-        self.assertEqual(payload["member_translations"][0]["item_id"], "p010-b001")
-        self.assertEqual(payload["translation_diagnostics"]["route_path"], ["block_level", "continuation_group_members"])
-        self.assertEqual(payload["translation_diagnostics"]["output_mode_path"], ["json", "member_translations"])
+        self.assertEqual(payload["translation_diagnostics"]["output_mode_path"], ["plain_text"])
 
     def test_direct_typst_continuation_group_protocol_shell_is_salvaged(self):
         module = _load_module(

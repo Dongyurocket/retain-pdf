@@ -6,7 +6,7 @@ import fitz
 
 from foundation.config import fonts
 from foundation.config import runtime
-from services.rendering.legacy.pdf_compress import compress_pdf_images_only
+from services.rendering.source.compression.pdf_copy import compress_pdf_images_only
 from services.rendering.source.dev_overlay.text_draw import apply_translated_items_to_page
 from services.rendering.document.pdf_ops import save_optimized_pdf
 from services.rendering.document.pdf_ops import strip_page_links

@@ -19,5 +19,5 @@ the same task, document-library, glossary, artifact, and reader endpoints as
 the desktop UI, so both clients operate on the same local data.
 
 - Provider credentials remain in `secrets/retainpdf-mcp.json`; they are used only when MCP creates a job or sends a reader AI request.
-- Do not copy desktop credentials into source-controlled files.
+- Do not copy desktop credentials into source-controlled files, and never pass `safe:v1:` encrypted values from desktop `desktop-config.json` as API tokens (Rust API rejects them with HTTP 400 `encrypted_credential_rejected`). Local clients can discover server-injected credential readiness via `GET /api/v1/capabilities` (`desktop_credentials`) and use allowlisted `credential_ref` (`env:RETAIN_*`) when calling the HTTP API directly (see [ADR-0008](../doc/adr/0008-credential-redaction-and-allowlisted-credential-ref.md)).
 - The MCP command used by Proma is configured in each workspace's `mcp.json`.

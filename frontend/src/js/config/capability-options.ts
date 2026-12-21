@@ -3,7 +3,7 @@ export const RENDER_DEFAULTS = {
   engine: "typst", renderMode: "auto", sourceCleanupStrategy: "pikepdf_text_strip",
   typstFontFamily: "Source Han Serif SC", fontUnifyMode: "role_min",
   bodyFontSizeFactor: 0.95, bodyLeadingFactor: 1.08, pdfCompressDpi: 0,
-  compileWorkers: 0, tocMode: "reflow", symbolReplace: true, rprFontWeight: 300,
+  tocMode: "reflow", symbolReplace: true, rprFontWeight: 300,
   innerBboxShrinkX: 0, innerBboxShrinkY: 0, innerBboxDenseShrinkX: 0, innerBboxDenseShrinkY: 0,
 };
 
@@ -11,7 +11,7 @@ export const RENDER_FIELD_ALIASES = {
   engine: "engine", renderMode: "render_mode", sourceCleanupStrategy: "source_cleanup_strategy",
   typstFontFamily: "typst_font_family", fontUnifyMode: "font_unify_mode",
   bodyFontSizeFactor: "body_font_size_factor", bodyLeadingFactor: "body_leading_factor",
-  pdfCompressDpi: "pdf_compress_dpi", compileWorkers: "compile_workers",
+  pdfCompressDpi: "pdf_compress_dpi",
   tocMode: "toc_mode", symbolReplace: "symbol_replace", rprFontWeight: "rpr_font_weight",
   innerBboxShrinkX: "inner_bbox_shrink_x", innerBboxShrinkY: "inner_bbox_shrink_y",
   innerBboxDenseShrinkX: "inner_bbox_dense_shrink_x", innerBboxDenseShrinkY: "inner_bbox_dense_shrink_y",
@@ -19,7 +19,7 @@ export const RENDER_FIELD_ALIASES = {
 
 const CHOICES = {
   engine: ["typst", "rpr_fit"], renderMode: ["auto", "overlay", "typst", "typst_visual", "dual"],
-  sourceCleanupStrategy: ["pikepdf_text_strip", "typst_fill", "bbox_text_strip", "legacy", "redact_restore_formulas"], fontUnifyMode: ["role_min", "off"],
+  sourceCleanupStrategy: ["pikepdf_text_strip", "typst_fill"], fontUnifyMode: ["role_min", "off"],
   tocMode: ["reflow", "replace"], rprFontWeight: [300, 400],
 };
 
@@ -42,7 +42,7 @@ export function normalizeRenderConfig(value: unknown = {}, withDefaults = false)
       const number = Number(raw);
       const positive = key === "bodyFontSizeFactor" || key === "bodyLeadingFactor";
       if (Number.isFinite(number) && (positive ? number > 0 : number >= 0)) {
-        result[key] = key === "compileWorkers" || key === "pdfCompressDpi" ? Math.floor(number) : number;
+        result[key] = key === "pdfCompressDpi" ? Math.floor(number) : number;
       }
     }
   }
@@ -60,7 +60,7 @@ export function normalizeTranslationOptions(value: unknown = {}): Record<string,
   const result = { ...source };
   const choices = {
     engine: ["classic", "agent"], agent_structure: ["section", "page"],
-    tables: ["off", "agent"], toc: ["off", "agent"], toc_context: ["off", "rules", "model"],
+    tables: ["off", "agent"], toc: ["off", "agent"], toc_context: ["off", "model"],
     repair_profile: ["fast", "quality"],
   };
   for (const [key, allowed] of Object.entries(choices)) {

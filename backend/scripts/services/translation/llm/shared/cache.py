@@ -11,9 +11,12 @@ from pathlib import Path
 from foundation.shared.prompt_loader import load_prompt
 from foundation.config import paths
 
+from services.pipeline_shared.direct_typst_math import has_balanced_unescaped_dollars
 from services.translation.core.payload.parts.result_entries import with_sanitized_translation
 from services.translation.llm.shared.provider_runtime import extract_single_item_translation_text
+from services.translation.llm.shared.provider_runtime import get_active_llm_config
 from services.translation.llm.shared.provider_runtime import normalize_base_url
+from services.translation.llm.shared.stage_options import get_active_repair_profile
 
 
 # Cache writes need no process-wide lock: each writer uses a pid+thread-unique
@@ -72,7 +75,26 @@ def _strategy_signature(item: dict) -> str:
 
 
 def _has_balanced_inline_math_delimiters(text: str) -> bool:
-    return len(UNESCAPED_INLINE_DOLLAR_RE.findall(text or "")) % 2 == 0
+    return has_balanced_unescaped_dollars(text or "")
+
+
+def _neighbor_context_digest(item: dict) -> str:
+    before = str(item.get("translation_context_before") or item.get("continuation_prev_text") or "").strip()
+    after = str(item.get("translation_context_after") or item.get("continuation_next_text") or "").strip()
+    if not before and not after:
+        return ""
+    raw = f"{before}\n---\n{after}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _item_text_flow(item: dict) -> str:
+    metadata = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+    flow = str(item.get("text_flow") or metadata.get("text_flow") or "").strip().lower()
+    if flow:
+        return flow
+    if item.get("preserve_line_structure") or metadata.get("preserve_line_structure"):
+        return "lines"
+    return ""
 
 
 def cache_key_for_item(
@@ -84,7 +106,34 @@ def cache_key_for_item(
     mode: str = "fast",
     target_lang: str = "zh-CN",
     target_language_name: str = "简体中文",
+    math_mode: str | None = None,
+    temperature: float | None = None,
+    top_p: float | None = None,
+    reasoning_effort: str | None = None,
+    repair_profile: str | None = None,
 ) -> str:
+    active_config = get_active_llm_config()
+    resolved_math_mode = str(
+        (math_mode if math_mode is not None else item.get("math_mode", "")) or ""
+    ).strip()
+    resolved_temperature = (
+        temperature
+        if temperature is not None
+        else (active_config.temperature if active_config is not None else None)
+    )
+    resolved_top_p = (
+        top_p
+        if top_p is not None
+        else (active_config.top_p if active_config is not None else None)
+    )
+    resolved_reasoning_effort = str(
+        reasoning_effort
+        if reasoning_effort is not None
+        else (active_config.reasoning_effort if active_config is not None else "")
+    ).strip().lower()
+    resolved_repair_profile = str(
+        repair_profile if repair_profile is not None else get_active_repair_profile()
+    ).strip().lower()
     payload = {
         "model": model.strip(),
         "base_url": normalize_base_url(base_url),
@@ -92,6 +141,13 @@ def cache_key_for_item(
         "mode": mode.strip() or "fast",
         "target_lang": (target_lang or "zh-CN").strip() or "zh-CN",
         "target_language_name": (target_language_name or "简体中文").strip() or "简体中文",
+        "math_mode": resolved_math_mode,
+        "temperature": resolved_temperature,
+        "top_p": resolved_top_p,
+        "reasoning_effort": resolved_reasoning_effort,
+        "neighbor_context_digest": _neighbor_context_digest(item),
+        "text_flow": _item_text_flow(item),
+        "repair_profile": resolved_repair_profile,
         "prompt_hash": _prompt_hash(mode=mode),
         "translation_protocol_version": TRANSLATION_PROTOCOL_VERSION,
         "translation_policy_version": TRANSLATION_POLICY_VERSION,
@@ -167,8 +223,8 @@ def _prune_expired_cache_entries_once() -> None:
         return
 
 
-def _sanitize_cached_translation_text(text: str) -> tuple[str, bool]:
-    sanitized, metadata = with_sanitized_translation(str(text or "").strip(), {})
+def _sanitize_cached_translation_text(text: str, *, source_text: str = "") -> tuple[str, bool]:
+    sanitized, metadata = with_sanitized_translation(str(text or "").strip(), {}, source_text=source_text)
     return sanitized, bool(metadata)
 
 
@@ -205,7 +261,7 @@ def load_cached_translation(
     decision = str(payload.get("decision", "translate") or "translate").strip() or "translate"
     raw_translated_text = str(payload.get("translated_text", "") or "").strip()
     translated_text = extract_single_item_translation_text(raw_translated_text, str(item.get("item_id", "") or ""))
-    translated_text, sanitized = _sanitize_cached_translation_text(translated_text)
+    translated_text, sanitized = _sanitize_cached_translation_text(translated_text, source_text=_unit_source_text(item))
     if str(item.get("math_mode", "") or "").strip() == "direct_typst" and translated_text and not _has_balanced_inline_math_delimiters(translated_text):
         return {}
     if translated_text != raw_translated_text or sanitized:
@@ -240,7 +296,7 @@ def store_cached_translation(
     decision = str(translation_result.get("decision", "translate") or "translate").strip() or "translate"
     translated_text = str(translation_result.get("translated_text", "") or "").strip()
     translated_text = extract_single_item_translation_text(translated_text, str(item.get("item_id", "") or ""))
-    translated_text, _sanitized = _sanitize_cached_translation_text(translated_text)
+    translated_text, _sanitized = _sanitize_cached_translation_text(translated_text, source_text=_unit_source_text(item))
     if not translated_text and decision != "keep_origin":
         return
     cache_key = cache_key_for_item(

@@ -67,7 +67,7 @@ def test_translate_batch_wrapper_appends_relevant_job_memory_to_domain_guidance(
 
 
 def test_translate_items_plain_text_sends_only_matched_glossary_entries_to_prompt() -> None:
-    captured: dict[str, str] = {}
+    captured: dict[str, object] = {}
     batch = [
         _item(
             "a",
@@ -90,6 +90,7 @@ def test_translate_items_plain_text_sends_only_matched_glossary_entries_to_promp
 
     def _translate_batch_once(batch_arg, **kwargs):
         captured["domain_guidance"] = kwargs["domain_guidance"]
+        captured["batch"] = batch_arg
         return {
             item["item_id"]: {
                 "decision": "translate",
@@ -114,10 +115,17 @@ def test_translate_items_plain_text_sends_only_matched_glossary_entries_to_promp
     )
 
     assert result["a"]["translated_text"] == "已翻译"
-    assert '"source": "SCF"' in captured["domain_guidance"]
-    assert '"target": "自洽场"' in captured["domain_guidance"]
-    assert "DFTB" not in captured["domain_guidance"]
-    assert '"source": "Hartree-Fock"' not in captured["domain_guidance"]
+    # Matched glossary terms stay on the user side (_scoped_terms_guidance) to protect prefix cache,
+    # rather than mutating the system-side domain_guidance per batch.
+    assert '"source": "SCF"' not in str(captured["domain_guidance"])
+    scoped_items = {item["item_id"]: item for item in captured["batch"]}  # type: ignore[index]
+    item_a_terms = str(scoped_items["a"].get("_scoped_terms_guidance", ""))
+    item_b_terms = str(scoped_items["b"].get("_scoped_terms_guidance", ""))
+    assert '"source": "SCF"' in item_a_terms
+    assert '"target": "自洽场"' in item_a_terms
+    assert "DFTB" not in item_a_terms
+    assert '"source": "Hartree-Fock"' not in item_a_terms
+    assert '"source": "Hartree-Fock"' not in item_b_terms
     assert result["a"]["translation_diagnostics"]["term_scope"]["glossary_sources"] == ["SCF"]
     assert result["b"]["translation_diagnostics"]["term_scope"]["glossary_sources"] == ["Hartree-Fock"]
 

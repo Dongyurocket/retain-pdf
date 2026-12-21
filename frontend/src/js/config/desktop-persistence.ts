@@ -34,14 +34,16 @@ function normalizeDesktopPersistedConfig(payload: any = {}, fallback: any = {}) 
   };
   // A partial IPC response must not replace browser shadow values with
   // defaults manufactured for fields that were never sent.
-  const presentBrowserFields = (value) => Object.fromEntries(
+  // Keep browserConfig.translationOptions (camelCase task params) isolated from
+  // runtimeSource.translationOptions, which may mirror snake_case engine options.
+  const presentBrowserFields = (value, { includeTranslationOptions = true } = {}) => Object.fromEntries(
     Object.entries(desktopRuntimeToBrowserConfig(value))
-      .filter(([key]) => Object.hasOwn(value, key)),
+      .filter(([key]) => Object.hasOwn(value, key) && (includeTranslationOptions || key !== "translationOptions")),
   );
   const browserConfig = normalizeBrowserStoredConfig({
     ...presentBrowserFields(base),
     ...(isObject(base.browserConfig) ? base.browserConfig : {}),
-    ...presentBrowserFields(runtimeSource),
+    ...presentBrowserFields(runtimeSource, { includeTranslationOptions: false }),
     ...presentBrowserFields(source),
     ...(isObject(source.browserConfig) ? source.browserConfig : {}),
   });
@@ -93,12 +95,12 @@ async function saveDesktopPersistedConfig(partial: any = {}) {
       ...(isObject(partial.runtimeConfig) ? partial.runtimeConfig : {}),
     },
   });
-  // Advanced settings live in developerConfig. Mirror explicitly saved sections
-  // into the browser/runtime shadow so desktop reload and web use the same values.
-  for (const key of ["renderConfig", "translationOptions"]) {
-    if (partial.developerConfig && Object.hasOwn(partial.developerConfig, key)) {
-      merged.browserConfig[key] = { ...partial.developerConfig[key] };
-    }
+  // Advanced render settings live in developerConfig. Mirror renderConfig into
+  // the browser/runtime shadow for reload/web parity, but never overwrite
+  // browserConfig.translationOptions (camelCase task params) with
+  // developerConfig.translationOptions (snake_case engine/Agent options).
+  if (partial.developerConfig && Object.hasOwn(partial.developerConfig, "renderConfig")) {
+    merged.browserConfig.renderConfig = { ...partial.developerConfig.renderConfig };
   }
   const savePayload = {
     aiAskConfig: merged.browserConfig.aiAskConfig,

@@ -36,6 +36,7 @@ const {
 } = require("./src/main/runtime-ports");
 const { stopStaleBackendOnPort } = require("./src/main/stale-backend-cleanup");
 
+const appRoot = __dirname;
 const desktopLogger = createDesktopLogger(app);
 const {
   appendDesktopLog,
@@ -46,7 +47,7 @@ const {
   setDesktopLogPath,
 } = desktopLogger;
 const backendStartupDiagnostics = createBackendStartupDiagnostics({ getDesktopLogPath });
-const backendRuntime = createBackendRuntime(app, { appRoot: __dirname });
+const backendRuntime = createBackendRuntime(app, { appRoot });
 const {
   bundledPythonImportPaths,
   preparePythonRuntime,
@@ -538,15 +539,16 @@ async function startBundledBackend() {
 
   // retainpdf-ai：与 Rust 同生命周期；LLM key 由前端按请求传入。
   // 端口全部不可用时跳过启动，避免在注定绑不上的端口上空等就绪超时。
-  if (aiResolution.port !== null) {
-    await startRetainpdfAiService({
-      aiServicePort,
-      reuse: aiServiceReuse,
-      aiServiceRoot,
-      env,
-      pythonCommand: pythonRuntime.command,
-    });
-  }
+  // 与 rust_api 并行等待端口就绪，缩短冷启动时间。
+  const aiReadyPromise = aiResolution.port !== null
+    ? startRetainpdfAiService({
+        aiServicePort,
+        reuse: aiServiceReuse,
+        aiServiceRoot,
+        env,
+        pythonCommand: pythonRuntime.command,
+      })
+    : Promise.resolve();
 
   let waitingProgress = 58;
   const waitingTimer = setInterval(() => {
@@ -559,8 +561,14 @@ async function startBundledBackend() {
   }, 500);
   const backendReadyTimeoutMs = app.isPackaged ? 90000 : 30000;
   logDesktop(`[desktop] waiting for backend port ${apiPort} timeoutMs=${backendReadyTimeoutMs}`);
-  await backendStartupDiagnostics.waitForBackendReady("127.0.0.1", apiPort, backendReadyTimeoutMs);
-  clearInterval(waitingTimer);
+  try {
+    await Promise.all([
+      backendStartupDiagnostics.waitForBackendReady("127.0.0.1", apiPort, backendReadyTimeoutMs),
+      aiReadyPromise,
+    ]);
+  } finally {
+    clearInterval(waitingTimer);
+  }
   logDesktop(`[desktop] backend ready on port ${apiPort}`);
   writeRuntimePorts(getRuntimePortsPath(), {
     apiPort,

@@ -5,22 +5,24 @@ import { fileURLToPath } from "url";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const desktopRoot = path.resolve(__dirname, "..");
+const repoRoot = path.resolve(desktopRoot, "..");
+const repoFrontendRoot = path.join(repoRoot, "frontend");
 const frontendRoot = path.join(desktopRoot, "app", "frontend");
 
 function fail(message) {
   throw new Error(message);
 }
 
-function assertExists(relativePath) {
-  const fullPath = path.join(frontendRoot, relativePath);
+function assertExists(relativePath, root = frontendRoot) {
+  const fullPath = path.join(root, relativePath);
   if (!fs.existsSync(fullPath)) {
     fail(`Missing desktop frontend artifact: ${fullPath}`);
   }
   return fullPath;
 }
 
-function readFile(relativePath) {
-  return fs.readFileSync(assertExists(relativePath), "utf8");
+function readFile(relativePath, root = frontendRoot) {
+  return fs.readFileSync(assertExists(relativePath, root), "utf8");
 }
 
 function collectFiles(root, extensions) {
@@ -57,13 +59,28 @@ assertExists("dist/detail.bundle.js");
 assertExists("styles.css");
 assertExists("dist/css/home.css");
 assertExists("dist/css/reader.css");
+assertExists("dist/css/detail.css");
 
-// Source modules still shipped for desktop rewrites / smoke (TypeScript after cutover)
-assertExists("src/js/runtime/vendor-url.ts");
-assertExists("src/js/reader/pdf-document.ts");
-assertExists("src/js/features/upload/pdf-page-count.ts");
-assertExists("src/js/desktop/index.ts");
-assertExists("src/js/reader/ai/config.ts");
+// Static runtime assets referenced by HTML/JS/CSS
+assertExists("src/assets/RetainPDF-logo.svg");
+assertExists("src/assets/animations/ocr_Lottie.json");
+assertExists("src/assets/icons/instruments/instrument-flask.svg");
+assertExists("decor/jiangnan/manifest.json");
+assertExists("decor/mojia/manifest.json");
+
+// Ensure development sources and tests are excluded from the packaged desktop frontend
+for (const excludedPath of ["tests", "src/js", "src/pages", "src/partials", "scripts"]) {
+  if (fs.existsSync(path.join(frontendRoot, excludedPath))) {
+    fail(`Desktop frontend bundle must not include development path: ${excludedPath}`);
+  }
+}
+
+// Source module invariants checked against the repository frontend source tree
+assertExists("src/js/runtime/vendor-url.ts", repoFrontendRoot);
+assertExists("src/js/reader/pdf-document.ts", repoFrontendRoot);
+assertExists("src/js/features/upload/pdf-page-count.ts", repoFrontendRoot);
+assertExists("src/js/desktop/index.ts", repoFrontendRoot);
+assertExists("src/js/reader/ai/config.ts", repoFrontendRoot);
 
 // Vendor copies used by packaged file:// loads
 assertExists("vendor/pdfjs-dist/build/pdf.mjs");
@@ -81,6 +98,9 @@ if (!runtimeConfig.includes('xApiKey: "retain-pdf-desktop"')) {
 }
 if (!runtimeConfig.includes('modelApiKey: ""')) {
   fail("Desktop runtime-config.js must ship empty modelApiKey (keys live in settings)");
+}
+if (!runtimeConfig.includes('model: "deepseek-flash"') || runtimeConfig.includes("deepseek-v4-flash")) {
+  fail('Desktop runtime-config.js must use default model "deepseek-flash"');
 }
 if (fs.existsSync(path.join(frontendRoot, "runtime-config.local.js"))) {
   fail("Desktop frontend must not include runtime-config.local.js");
@@ -102,18 +122,18 @@ if (indexHtml.includes("runtime-config.local.js")) {
   fail("Desktop index.html still references runtime-config.local.js");
 }
 
-const uploadPdfPageCount = readFile("src/js/features/upload/pdf-page-count.ts");
+const uploadPdfPageCount = readFile("src/js/features/upload/pdf-page-count.ts", repoFrontendRoot);
 if (!uploadPdfPageCount.includes("runtime/vendor-url")) {
   fail("Desktop upload/pdf-page-count.ts is missing runtime vendor resolver");
 }
 
-const readerPdfDocument = readFile("src/js/reader/pdf-document.ts");
+const readerPdfDocument = readFile("src/js/reader/pdf-document.ts", repoFrontendRoot);
 if (!readerPdfDocument.includes("runtime/vendor-url")) {
   fail("Desktop reader/pdf-document.ts is missing runtime vendor resolver");
 }
 
 // AI key gate: settings-only (not runtime secret fallback)
-const readerAiConfig = readFile("src/js/reader/ai/config.ts");
+const readerAiConfig = readFile("src/js/reader/ai/config.ts", repoFrontendRoot);
 if (!readerAiConfig.includes("readSettingsModelApiKey")) {
   fail("Desktop reader AI config missing settings-only model key helper");
 }

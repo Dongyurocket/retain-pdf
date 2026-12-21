@@ -73,15 +73,17 @@ services/jobs -> job_runner -> worker_command / ocr_provider / db facade
 - `process_runner.rs`
   只保留 worker 执行 orchestrator：启动、收集执行结果、分派 timeout/completion。
 - `process_runner/startup.rs`
-  worker 启动、pid 持久化、启动前 cancel 检查。
+  worker 启动、pid 持久化、启动前（写 `Running` 前）cancel 复核与防复活短路。
 - `process_runner/execution.rs`
   等待进程、收集 stdout/stderr、区分 completed/timed out。
 - `process_runner/completion.rs`
   完成态分类、shutdown noise 判定、终态应用。
 - `process_runner/completion_pipeline.rs`
-  完成后的总收口：挂载 stdout/stderr、校验 worker output contract、应用完成态、失败 AI 诊断。
+  完成后的总收口：挂载 stdout/stderr、校验 worker output contract、应用完成态、未译块警告与主日志终态落盘、失败 AI 诊断。
 - `process_runner/timeout_support.rs`
-  timeout 失败落态。
+  长文档默认超时自适应缩放（`book`/`translate` 超过 40 页按 `min(pages * 45, 14400)` 放宽）与 timeout 失败落态。
+- `cancel_registry.rs`
+  统一取消注册表与终态落盘辅助（`is_job_canceled` 合查内存注册表与 DB 含父任务 ID、`mark_job_canceled`）。启动期滞留 `running` / `queued` 孤立任务回收位于 `app/state_recovery.rs`。
 - `process_runner/io_support.rs`
   stdout/stderr 消费。
 - `process_runner/result_support.rs`
@@ -243,8 +245,8 @@ services/jobs -> job_runner -> worker_command / ocr_provider / db facade
 
 作用：
 
-- 根据 worker command 判断 worker 类型。
-- 校验 worker 成功退出后必须存在的产物。
+- 根据 worker command 判断 worker 类型（跳过 `-u` 等 Python 标志并识别 Console 入口含 `.exe` 后缀）。
+- 校验 worker 成功退出后必须存在的产物（normalize / translate / render）。
 
 规则：
 

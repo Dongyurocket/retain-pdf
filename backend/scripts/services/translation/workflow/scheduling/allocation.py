@@ -72,9 +72,9 @@ def adaptive_floor_limit(workers: int) -> int:
 
 def adaptive_initial_limit(workers: int) -> int:
     worker_count = max(1, int(workers))
-    if worker_count <= 32:
+    if worker_count <= 16:
         return worker_count
-    return min(worker_count, 32)
+    return min(worker_count, 16)
 
 
 def provider_adaptive_initial_limit(*, workers: int, provider_family: str = "") -> int:

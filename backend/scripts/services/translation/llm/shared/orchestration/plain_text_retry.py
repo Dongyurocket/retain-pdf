@@ -10,6 +10,7 @@ from services.translation.llm.validation.errors import MathDelimiterError
 from services.translation.llm.validation.errors import PlaceholderInventoryError
 from services.translation.llm.validation.errors import SuspiciousKeepOriginError
 from services.translation.llm.validation.errors import TranslationProtocolError
+from services.translation.llm.validation.errors import TruncatedTranslationError
 from services.translation.llm.validation.errors import UnexpectedPlaceholderError
 from services.translation.llm.placeholder_transform import has_formula_placeholders
 from services.translation.llm.shared.control_context import TranslationControlContext
@@ -30,12 +31,14 @@ _PLAIN_VALIDATION_ERRORS = (
     EnglishResidueError,
     MathDelimiterError,
     TranslationProtocolError,
+    TruncatedTranslationError,
 )
 _RAW_FALLBACK_ERRORS = (
     EmptyTranslationError,
     EnglishResidueError,
     MathDelimiterError,
     TranslationProtocolError,
+    TruncatedTranslationError,
 )
 _PARSE_ERRORS = (ValueError, KeyError, json.JSONDecodeError)
 

@@ -37,10 +37,10 @@ test("Paddle V4 options preserve numbers, false and omissions through Web storag
     assert.equal(invalid[key], undefined);
 });
 
-test("MinerU advanced options retain scalar types at top level", () => {
+test("MinerU advanced options retain scalar types at top level and drop removed extra_formats", () => {
   const result = ocr("mineru", { is_ocr: true, poll_interval: 5, poll_timeout: 1800, extra_formats: "docx,html" });
   assert.equal(result.is_ocr, true); assert.equal(result.poll_interval, 5);
-  assert.equal(result.poll_timeout, 1800); assert.equal(result.extra_formats, "docx,html");
+  assert.equal(result.poll_timeout, 1800); assert.equal(result.extra_formats, undefined);
   assert.equal(result.no_cache, undefined); assert.equal(result.cache_tolerance, undefined);
 });
 

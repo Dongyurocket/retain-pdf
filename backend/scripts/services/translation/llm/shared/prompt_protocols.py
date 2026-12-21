@@ -145,6 +145,7 @@ def direct_typst_batch_user_prompt(
         lines.append(f"原文 {item.item_id}:")
         lines.append(item.source_for_prompt())
         _append_math_delimiter_damage_hint(lines, item)
+        _append_scoped_terms_guidance(lines, item)
         _append_text_flow_guidance(lines, item)
         if item.style_hint:
             lines.append(f"风格提示：{item.style_hint}")
@@ -162,9 +163,6 @@ def direct_typst_single_user_prompt(
 ) -> str:
     lines: list[str] = [
         render_prompt("translation_task_plain_text.txt", **_prompt_context(target_language_name=target_language_name)),
-        "",
-        "下面是一段待翻译正文。",
-        f"你只输出最终{_target_language_name(target_language_name)}译文正文，不要输出编号、决策字段、结构化数据、标签、代码块或解释。",
         "",
         "【当前原文开始】",
         item.source_for_prompt(),
@@ -190,13 +188,11 @@ def plain_text_single_user_prompt(
     lines: list[str] = [
         render_prompt("translation_task_plain_text.txt", **_prompt_context(target_language_name=target_language_name)),
         "",
-        "下面是一段待翻译正文。",
-        f"只输出这一段的最终{_target_language_name(target_language_name)}译文正文，不要输出编号、决策字段、结构化数据、标签、代码块或解释。",
-        "",
         "【当前原文开始】",
         item.source_for_prompt(),
         "【当前原文结束】",
     ]
+    _append_scoped_terms_guidance(lines, item)
     _append_text_flow_guidance(lines, item)
     if item.style_hint:
         lines.append(f"风格提示：{item.style_hint}")
@@ -216,6 +212,9 @@ def batch_json_user_prompt(
     for item in batch:
         group_id = item.continuation_group
         item_payload = item.as_batch_payload()
+        terms_guidance = _scoped_terms_guidance(item)
+        if terms_guidance:
+            item_payload["terms_note"] = terms_guidance
         if group_id:
             group = groups.setdefault(group_id, {"group_id": group_id, "item_ids": [], "combined_source_text": []})
             group["item_ids"].append(item.item_id)

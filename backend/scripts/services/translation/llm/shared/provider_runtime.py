@@ -4,10 +4,14 @@ from __future__ import annotations
 
 from services.translation.llm.providers.deepseek.client import (
     active_llm_config_scope,
+    attempts_from_max_retries,
     get_active_llm_config,
     set_active_llm_config,
+    strip_think_blocks,
 )
 from services.translation.llm.shared.provider_registry import resolve_active_provider_runtime
+from services.translation.llm.shared.stage_options import ACTIVE_REPAIR_PROFILE
+from services.translation.llm.shared.stage_options import get_active_repair_profile
 from services.translation.llm.shared.response_parsing import extract_json_text
 from services.translation.llm.shared.response_parsing import extract_single_item_translation_text
 from services.translation.llm.shared.response_parsing import unwrap_translation_shell
@@ -39,6 +43,7 @@ translate_single_item_with_decision = _RUNTIME.translate_single_item_with_decisi
 __all__ = [
     "ACTIVE_PROVIDER",
     "ACTIVE_PROVIDER_FAMILY",
+    "ACTIVE_REPAIR_PROFILE",
     "DEFAULT_API_KEY_ENV",
     "DEFAULT_BASE_URL",
     "DEFAULT_MODEL",
@@ -60,7 +65,10 @@ __all__ = [
     "translate_single_item_tagged_text",
     "translate_single_item_with_decision",
     "active_llm_config_scope",
+    "attempts_from_max_retries",
     "get_active_llm_config",
+    "get_active_repair_profile",
     "set_active_llm_config",
+    "strip_think_blocks",
     "unwrap_translation_shell",
 ]

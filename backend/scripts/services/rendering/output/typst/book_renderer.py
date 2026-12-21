@@ -41,7 +41,7 @@ from services.pipeline_shared.events import emit_render_page_progress
 
 
 _BACKGROUND_SANITIZE_ALL_THRESHOLD = 64
-_BACKGROUND_CLEANUP_CACHE_VERSION = 2
+_BACKGROUND_CLEANUP_CACHE_VERSION = 3
 TypstRepairRequestFn = Callable[..., str]
 
 
@@ -213,6 +213,7 @@ def _compile_render_page_subset(
     font_family: str,
     font_paths: list[Path] | None,
     work_dir: Path,
+    precleaned_background_page_indices: frozenset[int] | None = None,
 ) -> None:
     subset_specs = [page_specs[index] for index in page_indices]
     compile_typst_render_pages_pdf(
@@ -222,6 +223,7 @@ def _compile_render_page_subset(
         font_family=font_family,
         font_paths=font_paths,
         work_dir=work_dir,
+        precleaned_background_page_indices=precleaned_background_page_indices,
     )
 
 
@@ -232,6 +234,7 @@ def _locate_bad_render_page_indices(
     font_family: str,
     font_paths: list[Path] | None,
     work_dir: Path,
+    precleaned_background_page_indices: frozenset[int] | None = None,
 ) -> list[int]:
     bad_indices: list[int] = []
     probe_counter = 0
@@ -250,6 +253,7 @@ def _locate_bad_render_page_indices(
                 font_family=font_family,
                 font_paths=font_paths,
                 work_dir=work_dir,
+                precleaned_background_page_indices=precleaned_background_page_indices,
             )
             return
         except RuntimeError:
@@ -286,6 +290,7 @@ def _compile_render_pages_pdf_resilient(
     work_dir: Path,
     precomputed_colors_by_item_id: dict[str, dict[str, tuple[float, float, float]]] | None = None,
     visual_profile_path: Path | None = None,
+    precleaned_background_page_indices: frozenset[int] | None = None,
     request_chat_content_fn: TypstRepairRequestFn | None = None,
 ) -> tuple[Path, dict[str, object]]:
     diagnostics: dict[str, object] = {
@@ -310,6 +315,7 @@ def _compile_render_pages_pdf_resilient(
             font_family=font_family,
             font_paths=font_paths,
             work_dir=work_dir,
+            precleaned_background_page_indices=precleaned_background_page_indices,
         )
         diagnostics["background_first_compile_elapsed_seconds"] = time.perf_counter() - compile_started
         emit_render_compile_progress(
@@ -338,6 +344,7 @@ def _compile_render_pages_pdf_resilient(
             font_family=font_family,
             font_paths=font_paths,
             work_dir=work_dir,
+            precleaned_background_page_indices=precleaned_background_page_indices,
         )
         diagnostics["background_bad_page_indices"] = list(failed_page_indices)
         diagnostics["background_bad_page_count"] = len(failed_page_indices)
@@ -401,6 +408,7 @@ def _compile_render_pages_pdf_resilient(
             font_family=font_family,
             font_paths=font_paths,
             work_dir=work_dir,
+            precleaned_background_page_indices=precleaned_background_page_indices,
         )
         diagnostics["background_sanitized_compile_elapsed_seconds"] = (
             time.perf_counter() - sanitized_compile_started
@@ -708,6 +716,7 @@ def build_book_typst_background_pdf(
         except Exception as exc:
             diagnostics["background_source_cleanup_cache_store_error"] = f"{type(exc).__name__}: {exc}"
     diagnostics["background_source_cleanup_elapsed_seconds"] = time.perf_counter() - cleanup_started
+    precleaned_background_pages = frozenset(translated_pages) | frozenset(source_text_precleaned_page_indices)
     background_pdf, compile_diagnostics = _compile_render_pages_pdf_resilient(
         source_pdf_path=source_pdf_path,
         color_sample_pdf_path=color_sample_pdf_path,
@@ -722,6 +731,7 @@ def build_book_typst_background_pdf(
         work_dir=work_dir,
         precomputed_colors_by_item_id=precomputed_colors_by_item_id,
         visual_profile_path=visual_profile_path,
+        precleaned_background_page_indices=precleaned_background_pages,
         request_chat_content_fn=request_chat_content_fn,
     )
     diagnostics.update(compile_diagnostics)

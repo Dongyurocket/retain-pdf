@@ -27,7 +27,7 @@ pub(crate) fn bundle_download(
     )
 }
 
-pub(crate) fn registered_artifact_download(
+pub(crate) async fn registered_artifact_download(
     deps: &QueryJobsDeps<'_>,
     job: &JobSnapshot,
     artifact_key: &str,
@@ -61,7 +61,7 @@ pub(crate) fn registered_artifact_download(
             artifact_key,
             ARTIFACT_KEY_SOURCE_PDF | ARTIFACT_KEY_TRANSLATED_PDF
         ) {
-        linearized_pdf_or_original(deps, job, &path, artifact_key)?
+        linearized_pdf_or_original(deps, job, &path, artifact_key).await?
     } else {
         path
     };

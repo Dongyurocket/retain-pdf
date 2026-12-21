@@ -118,6 +118,16 @@ fn merge_json(mut base: Value, patch: Value) -> Result<Value, AppError> {
         ));
     };
     for (key, value) in patch_object {
+        if key == "options" {
+            if let (Some(Value::Object(base_opts)), Value::Object(patch_opts)) =
+                (base_object.get_mut(key), value)
+            {
+                for (opt_key, opt_val) in patch_opts {
+                    base_opts.insert(opt_key.clone(), opt_val.clone());
+                }
+                continue;
+            }
+        }
         base_object.insert(key.clone(), value.clone());
     }
     Ok(base)

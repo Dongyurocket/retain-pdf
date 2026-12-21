@@ -48,6 +48,7 @@ from services.translation.artifacts.item_summary import raw_excerpt_from_diagnos
 from services.translation.llm.shared.provider_runtime import DEFAULT_BASE_URL
 from services.translation.llm.shared.provider_runtime import get_api_key
 from services.translation.llm.shared.provider_runtime import active_llm_config_scope
+from services.translation.llm.shared.provider_runtime import attempts_from_max_retries
 from services.translation.llm.shared.provider_runtime import normalize_base_url
 from services.translation.llm.shared.provider_runtime import request_chat_content
 from services.translation.services.terms import parse_glossary_json
@@ -414,7 +415,7 @@ def main() -> None:
             temperature=getattr(args, "temperature", None),
             top_p=getattr(args, "top_p", None),
             timeout=getattr(args, "timeout_seconds", None),
-            max_attempts=getattr(args, "max_retries", None),
+            max_attempts=attempts_from_max_retries(getattr(args, "max_retries", None)),
             reasoning_effort=getattr(args, "reasoning_effort", ""),
             extra_body=translation_options_extra_body(getattr(args, "options", None)),
         ):
@@ -471,38 +472,9 @@ def main() -> None:
                 f"blocks_repaired={geometry_migration.get('blocks_repaired', 0)}",
                 flush=True,
             )
-        translation_context = result.get("translation_context")
-        target_language_name = str(
-            getattr(translation_context, "target_language_name", "") or "简体中文"
-        )
-        with active_llm_config_scope(
-            url=getattr(args, "url", ""),
-            temperature=getattr(args, "temperature", None),
-            top_p=getattr(args, "top_p", None),
-            timeout=getattr(args, "timeout_seconds", None),
-            max_attempts=getattr(args, "max_retries", None),
-            reasoning_effort=getattr(args, "reasoning_effort", ""),
-            extra_body=translation_options_extra_body(getattr(args, "options", None)),
-        ):
-            with translation_run_diagnostics_scope(result.get("translation_run_diagnostics")):
-                export_retry_summary = retry_blocking_untranslated_items_once(
-                    result.get("translated_pages_map", {}),
-                    api_key=api_key,
-                    model=args.model,
-                    base_url=args.base_url,
-                    workers=args.workers,
-                    translations_dir=translations_dir,
-                    target_language_name=target_language_name,
-                )
-        if export_retry_summary.get("blocking_before", 0):
-            print(
-                "translation export retry: "
-                f"before={export_retry_summary['blocking_before']} "
-                f"attempted={export_retry_summary['attempted_items']} "
-                f"recovered={export_retry_summary['recovered_items']} "
-                f"remaining={export_retry_summary['blocking_after']}",
-                flush=True,
-            )
+        # translate_book_pipeline already ran run_final_untranslated_recovery_stage
+        # with the configured repair_profile budget; do not re-run an unbounded second pass here.
+        export_retry_summary: dict[str, int] = {}
         elapsed = time.perf_counter() - started
         diagnostics_path = job_dirs.artifacts_dir / "translation_diagnostics.json"
         diagnostics_summary = write_translation_diagnostics(

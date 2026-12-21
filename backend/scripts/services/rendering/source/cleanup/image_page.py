@@ -4,9 +4,11 @@ from collections.abc import Callable
 
 import fitz
 
+from services.rendering.source.background.detect import page_has_large_background_image
 from services.rendering.source.background.fill import apply_prepared_background_covers
 from services.rendering.source.background.fill import draw_white_covers
 from services.rendering.source.background.fill import prepare_background_covers
+from services.rendering.source.background.scan_inpaint import inpaint_scanned_page_rects
 from services.rendering.source.cleanup.diagnostics import new_redaction_diagnostics
 from services.rendering.source.cleanup.layer_items import bbox_text_strip_rects
 from services.rendering.source.cleanup.layer_items import visual_cover_rects
@@ -33,10 +35,23 @@ def apply_image_page_redaction(
     diagnostics["cover_rects"] = len(rects)
     diagnostics["route"] = "image_page_redaction"
     diagnostics["strategy"] = "text_layer_only"
-    prepared_covers = prepare_covers(page, rects)
-    remove_text(page, rects)
-    apply_covers(page, prepared_covers)
-    draw_covers(page, cover_rects)
+    if (
+        prepare_covers is prepare_background_covers
+        and apply_covers is apply_prepared_background_covers
+        and draw_covers is draw_white_covers
+        and page_has_large_background_image(page)
+    ):
+        all_rects = list(rects) + list(cover_rects)
+        remove_text(page, rects)
+        inpainted = inpaint_scanned_page_rects(page, all_rects)
+        diagnostics["scan_inpaint_rects"] = inpainted
+        if inpainted == 0 and all_rects:
+            draw_covers(page, all_rects)
+    else:
+        prepared_covers = prepare_covers(page, rects)
+        remove_text(page, rects)
+        apply_covers(page, prepared_covers)
+        draw_covers(page, cover_rects)
     diagnostics["cover_rects"] = len(rects) + len(cover_rects)
     diagnostics["uses_pymupdf_redaction"] = bool(rects)
     diagnostics["legacy_pdf_write_reason"] = "image_page_text_layer_cleanup" if rects else ""

@@ -21,7 +21,7 @@ fn document_source_pdf_path(upload: &crate::models::domain::UploadRecord) -> Pat
     PathBuf::from(&upload.stored_path)
 }
 
-fn ensure_document_image(
+async fn ensure_document_image(
     deps: &LibraryDeps<'_>,
     document_id: &str,
     source_pdf: &std::path::Path,
@@ -36,6 +36,7 @@ fn ensure_document_image(
         source_pdf,
         kind,
     )
+    .await
 }
 
 pub fn document_source_pdf(
@@ -56,13 +57,13 @@ pub fn document_source_pdf(
     })
 }
 
-pub fn document_cover(
+pub async fn document_cover(
     deps: &LibraryDeps<'_>,
     document_id: &str,
 ) -> Result<DocumentFileDownload, AppError> {
     let (_document, upload) = require_document_upload(deps, document_id)?;
     let source_pdf = document_source_pdf_path(&upload);
-    let path = ensure_document_image(deps, document_id, &source_pdf, BookImageKind::Cover)?;
+    let path = ensure_document_image(deps, document_id, &source_pdf, BookImageKind::Cover).await?;
     Ok(DocumentFileDownload {
         path,
         content_type: "image/jpeg",
@@ -70,13 +71,14 @@ pub fn document_cover(
     })
 }
 
-pub fn document_thumbnail(
+pub async fn document_thumbnail(
     deps: &LibraryDeps<'_>,
     document_id: &str,
 ) -> Result<DocumentFileDownload, AppError> {
     let (_document, upload) = require_document_upload(deps, document_id)?;
     let source_pdf = document_source_pdf_path(&upload);
-    let path = ensure_document_image(deps, document_id, &source_pdf, BookImageKind::Thumbnail)?;
+    let path =
+        ensure_document_image(deps, document_id, &source_pdf, BookImageKind::Thumbnail).await?;
     Ok(DocumentFileDownload {
         path,
         content_type: "image/jpeg",

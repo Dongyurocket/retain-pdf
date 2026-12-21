@@ -92,7 +92,7 @@ async fn translate_bundle_route_returns_async_job_submission_json() {
     );
     body.extend_from_slice(
         format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"mineru_token\"\r\n\r\nmineru-token\r\n"
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"paddle_token\"\r\n\r\npaddle-token\r\n"
         )
         .as_bytes(),
     );

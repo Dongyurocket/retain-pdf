@@ -189,9 +189,9 @@
 
 - spec 只保存阶段输入、参数和 job 引用，不再把 Python 内部实现细节暴露给 Rust
 - `job.job_root` 是路径推导锚点；各阶段内部通过 `job_dirs.py` 派生 `source/ocr/translated/rendered/artifacts/logs`
-- 密钥不明文写入 spec
+- 密钥不明文写入 spec，仅传递白名单 `credential_ref`（详见 [ADR-0008](../../doc/adr/0008-credential-redaction-and-allowlisted-credential-ref.md)）
   - 翻译 key 通过 `credential_ref=env:RETAIN_TRANSLATION_API_KEY`
-  - 如果 provider 是 `mineru`，对应 token 通过 `credential_ref=env:RETAIN_MINERU_API_TOKEN`
+  - OCR token 通过对应 Provider 声明的环境变量（`env:RETAIN_PADDLE_API_TOKEN`、`env:RETAIN_MINERU_API_TOKEN` 等）
   - 运行时由 Rust 注入环境变量，Python 通过 `stage_specs.resolve_credential_ref(...)` 读取
 - Rust 主工作流和本地 book/translate 入口都已切到 spec-only
   - `run_normalize_ocr.py`

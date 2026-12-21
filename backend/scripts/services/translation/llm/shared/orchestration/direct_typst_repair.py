@@ -30,20 +30,21 @@ def build_direct_typst_repair_messages(
     system_prompt = load_prompt("translation_typst_repair.txt")
     if domain_guidance.strip():
         system_prompt = f"{system_prompt}\n\n文档术语和风格约束：\n{domain_guidance.strip()}"
-    user_prompt = "\n".join(
-        [
-            "原文：",
-            _source_text(item),
-            "",
-            "当前译文：",
-            str(broken_translation or "").strip(),
-            "",
-            "校验错误：",
-            str(error_message or "").strip(),
-            "",
-            "请只输出修复后的译文正文：",
-        ]
-    ).strip()
+    user_lines = [
+        "原文：",
+        _source_text(item),
+        "",
+        "当前译文：",
+        str(broken_translation or "").strip(),
+        "",
+        "校验错误：",
+        str(error_message or "").strip(),
+    ]
+    scoped_terms = str(item.get("_scoped_terms_guidance", "") or "").strip()
+    if scoped_terms:
+        user_lines.extend(["", f"术语要求：\n{scoped_terms}"])
+    user_lines.extend(["", "请只输出修复后的译文正文："])
+    user_prompt = "\n".join(user_lines).strip()
     return [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": user_prompt},
@@ -74,7 +75,7 @@ def try_repair_direct_typst_math_delimiters(
             item,
             broken_translation=broken_translation,
             error_message=str(exc),
-            domain_guidance=getattr(context, "merged_guidance", "") or "",
+            domain_guidance=getattr(context, "prompt_system_guidance", "") or "",
         ),
         api_key=api_key,
         model=model,

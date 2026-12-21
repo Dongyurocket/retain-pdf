@@ -53,7 +53,7 @@ run_translate_only.py --spec <job_root>/specs/translate.spec.json
       "review": true,
       "repair_profile": "fast"
     },
-    "model": "deepseek-v4-flash",
+    "model": "deepseek-flash",
     "base_url": "https://api.deepseek.com/v1",
     "credential_ref": "env:RETAIN_TRANSLATION_API_KEY"
   }

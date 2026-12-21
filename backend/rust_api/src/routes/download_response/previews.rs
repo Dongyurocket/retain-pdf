@@ -15,7 +15,9 @@ pub async fn page_preview_response(
     page: u32,
     query: &PagePreviewQuery,
 ) -> Result<Response, AppError> {
-    let download = jobs_facade_ref(deps).page_preview_download(job_id, page, query)?;
+    let download = jobs_facade_ref(deps)
+        .page_preview_download(job_id, page, query)
+        .await?;
     let etag = file_etag(&download.path);
     let mut response = file_download_response(download, headers).await?;
     response.headers_mut().insert(

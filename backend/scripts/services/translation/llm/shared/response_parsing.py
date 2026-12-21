@@ -12,7 +12,15 @@ _TAGGED_ITEM_BLOCK_RE = re.compile(
     re.DOTALL,
 )
 _PROTOCOL_SHELL_HINT_RE = re.compile(
-    r"(translated_text|translations|item_id|decision|```json|<<<ITEM)",
+    r'(?:'
+    r'["“]translated_text["”]\s*[:：]'
+    r'|["“]translations["”]\s*[:：]'
+    r'|["“]item_id["”]\s*[:：]'
+    r'|["“]decision["”]\s*[:：]'
+    r'|```(?:json)?\b'
+    r'|<<<ITEM\b'
+    r'|<<<END>>>'
+    r')',
     re.IGNORECASE,
 )
 

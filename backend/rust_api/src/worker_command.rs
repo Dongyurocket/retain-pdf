@@ -104,6 +104,7 @@ mod tests {
     fn build_request(workflow: WorkflowKind) -> ResolvedJobSpec {
         let mut input = CreateJobInput::default();
         input.workflow = workflow;
+        input.ocr.provider = "mineru".to_string();
         input.ocr.mineru_token = "mineru-token-test".to_string();
         input.translation.api_key = "sk-test".to_string();
         input.translation.model = "deepseek-v4-flash".to_string();
@@ -274,6 +275,28 @@ mod tests {
             &job_paths,
             Path::new("document.v1.json"),
             source_pdf,
+            None,
+        );
+        let translate_spec = read_spec_from_command(&translate);
+        assert_eq!(translate_spec["params"]["options"]["bypass_cache"], true);
+    }
+
+    #[test]
+    fn translate_stage_spec_preserves_bypass_cache_even_when_ocr_no_cache_is_false() {
+        let config = test_config();
+        let mut request = build_request(WorkflowKind::Translate);
+        request.ocr.no_cache = false;
+        request
+            .translation
+            .options
+            .insert("bypass_cache".to_string(), serde_json::Value::Bool(true));
+        let job_paths = build_paths(config.as_ref());
+        let translate = translate_command(
+            config.as_ref(),
+            &request,
+            &job_paths,
+            Path::new("document.v1.json"),
+            Path::new("source.pdf"),
             None,
         );
         let translate_spec = read_spec_from_command(&translate);

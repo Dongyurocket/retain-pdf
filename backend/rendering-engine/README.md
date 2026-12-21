@@ -5,7 +5,7 @@
 
 | 文件 | 作用 |
 | --- | --- |
-| `engine/` | 引擎源码最小集合（`bin/rpr-retain.js`、`bin/rpr-fit.js`、`bin/rpr-table.js`（表格排版：表格译文按原表的框重排，渲染的 `render/output/tables` 用）、`bin/rpr-math-check.js`（公式检查服务，backend/math 的 retainpdf_math 用它判断译文公式能不能渲染）、`src/`、`data/fonts`（宽度表与后备字体；思源宋体用本仓库 `resources/fonts` 那份，`sync.sh` 不复制）、`package.json`、`LICENSE`）与 `COMMIT` |
+| `engine/` | 引擎源码最小集合（`bin/rpr-retain.js`、`bin/rpr-fit.js`、`bin/rpr-table.js`（表格排版：表格译文按原表的框重排）、`bin/rpr-math-check.js`（公式检查服务，供译文公式可渲染性校验使用）、`src/`、`data/fonts`（宽度表与后备字体；思源宋体用本仓库 `backend/fonts` 那份，`sync.sh` 不复制）、`package.json`、`LICENSE`）与 `COMMIT` |
 | `package.json` / `package-lock.json` | 运行时 npm 依赖：`mathjax-full`（锁 3.2.1，公式）与 `fontkit`（锁 2.0.4，引擎直接写 PDF 时嵌入、整形字体） |
 | `UPSTREAM` | 来源仓库、ref、提交号、同步时间 |
 | `sync.sh` | 从引擎仓库指定提交重新复制 `engine/` |
@@ -32,11 +32,11 @@ backend/rendering-engine/sync.sh <ref> <引擎仓库路径>
 
 ## Python 侧怎么找它
 
-见 `backend/pipeline/retainpdf_pipeline/render/output/rpr/engine_cli.py`：
+见 `backend/scripts/services/rendering/output/rpr/engine_cli.py`：
 
 - 引擎目录：`RETAIN_RPR_ENGINE_DIR`，未设置时用仓库里的本目录；
 - Node：`RETAINPDF_NODE_BIN`（桌面端指向 Electron 本体，配 `ELECTRON_RUN_AS_NODE=1`）→ PATH 里的 `node`；
-- 字体：目录与 Typst 路线相同（`RETAIN_PDF_TYPST_FONT_DIRS` 等，含 `resources/fonts` 的思源宋体），用 `--font-path` 传给引擎；引擎再找自带的 `data/fonts/fallback`（Typst 内置的那几个后备字体，授权见其 NOTICE）。
+- 字体：目录与 Typst 路线相同（`RETAIN_PDF_TYPST_FONT_DIRS` 等，含 `backend/fonts` 的思源宋体），用 `--font-path` 传给引擎；引擎再找自带的 `data/fonts/fallback`（Typst 内置的那几个后备字体，授权见其 NOTICE）。
 - 输出：默认 `--output pdf`（引擎直接写 PDF）；`RETAIN_RPR_ENGINE_OUTPUT=typst` 改用引擎的 Typst 输出（需要 `TYPST_BIN` → PATH），只用于对照。
 
 Docker 构建与下述运行时归档都会删掉 `mathjax-full` 中不用的 `es5/`、`ts/`、`components/`。
@@ -73,7 +73,7 @@ node engine/bin/rpr-fit.js --input in.json --out-dir DIR [--output pdf|typst] [-
 看、比对或手改它之后重画：
 
 ```bash
-node engine/bin/rpr-layout-pdf.js --layout <out>/layout.json --out /tmp/overlay.pdf --font-path resources/fonts
+node engine/bin/rpr-layout-pdf.js --layout <out>/layout.json --out /tmp/overlay.pdf --font-path backend/fonts
 ```
 
 没改过的文件重画出逐字节相同的 PDF。重画的是叠加层；要看成品，把它叠回底图（rpr_fit 的

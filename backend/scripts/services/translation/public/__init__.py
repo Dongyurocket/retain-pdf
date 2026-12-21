@@ -12,6 +12,7 @@ from importlib import import_module
 
 _EXPORTS = {
     "active_llm_config_scope": ("services.translation.llm.shared.provider_runtime", "active_llm_config_scope"),
+    "attempts_from_max_retries": ("services.translation.llm.shared.provider_runtime", "attempts_from_max_retries"),
     "translation_options_extra_body": ("services.translation.llm.shared.stage_options", "translation_options_extra_body"),
     "write_translation_debug_index": ("services.translation.artifacts", "write_translation_debug_index"),
     "write_translation_diagnostics": ("services.translation.artifacts", "write_translation_diagnostics"),

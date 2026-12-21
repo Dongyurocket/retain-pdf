@@ -8,7 +8,7 @@ set -eu
 : "${FRONT_PADDLE_API_URL:=}"
 : "${FRONT_MINERU_TOKEN:=}"
 : "${FRONT_MODEL_API_KEY:=}"
-: "${FRONT_MODEL:=deepseek-v4-flash}"
+: "${FRONT_MODEL:=deepseek-flash}"
 : "${FRONT_BASE_URL:=https://api.deepseek.com/v1}"
 
 # The frontend always loads runtime-config.local.js first.

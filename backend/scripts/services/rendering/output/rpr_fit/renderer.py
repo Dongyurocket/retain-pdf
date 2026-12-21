@@ -38,6 +38,8 @@ from services.rendering.document.pikepdf_overlay import overlay_pdf_pages_with_p
 from services.rendering.layout.inline_content.mode_router import build_item_render_markdown
 from services.rendering.layout.payload.render_item import seed_render_fields
 from services.rendering.layout.title_source_size import title_source_font_size_pt
+from services.rendering.layout.typography.cover_geometry import clamp_cover_bbox_to_obstacles
+from services.rendering.layout.typography.geometry import cover_bbox
 from services.rendering.output.rpr.engine_cli import RprEngineFailed
 from services.rendering.output.rpr.engine_cli import RprEngineRuntime
 from services.rendering.output.rpr.engine_cli import run_engine
@@ -47,8 +49,9 @@ from services.rendering.output.rpr_fit.reader_layout import save_reader_layout
 from services.rendering.output.rpr_fit.report import build_rpr_fit_fit_report_payload
 from services.rendering.output.rpr_fit.report import record_fit_report_payload
 from services.rendering.output.rpr_fit.toc_entries import toc_entry_layout_document
-from services.rendering.output.typst.block_renderer import sanitize_typst_markdown_for_compile
 from services.rendering.output.typst.book_support import prepare_background_work_dir
+from services.rendering.source.background.fill import estimate_page_background_rgb
+from services.rendering.visual_profile.contracts import VISUAL_PROFILE_ALGORITHM_VERSION
 from services.pipeline_shared.events import emit_render_compile_progress
 
 RPR_FIT_INPUT_SCHEMA = "rpr_fit_input_v1"
@@ -89,11 +92,16 @@ def _engine_text_and_lines(item: dict) -> tuple[str, bool]:
     render_text = str(probe.get("render_protected_text") or "")
     if not render_text.strip():
         return "", False
-    markdown = build_item_render_markdown(probe, render_text, list(probe.get("render_formula_map") or []))
+    markdown = build_item_render_markdown(
+        probe,
+        render_text,
+        list(probe.get("render_formula_map") or []),
+        preserve_full_latex=True,
+    )
     # seed_render_fields 判定「逐行排」（目录、列表、术语表……）时写的是 _render_preserve_line_breaks；
     # 以前这里读 preserve_line_breaks（译文条目里没有这个字段），目录整块被压成一段（#133）。
     preserve = bool(probe.get("_render_preserve_line_breaks"))
-    return markdown_to_engine_text(sanitize_typst_markdown_for_compile(markdown), preserve_line_breaks=preserve), preserve
+    return markdown_to_engine_text(markdown, preserve_line_breaks=preserve), preserve
 
 
 def _joins_with_space(left: str, right: str) -> bool:
@@ -246,6 +254,160 @@ def _keep_reader_layout(
     return {"kept": True, **saved}
 
 
+def _extract_drawing_obstacle_rects(page_drawings: dict | None) -> list[list[float]]:
+    if not isinstance(page_drawings, dict):
+        return []
+    rects: list[list[float]] = []
+    for drawing in page_drawings.get("drawings") or []:
+        if not isinstance(drawing, dict):
+            continue
+        bbox = drawing.get("rect") or drawing.get("bbox")
+        if isinstance(bbox, (list, tuple)) and len(bbox) == 4:
+            x0, y0, x1, y1 = (float(v) for v in bbox)
+            if x1 > x0 or y1 > y0:
+                rects.append([x0, y0, max(x1, x0 + 0.5), max(y1, y0 + 0.5)])
+    return rects
+
+
+def _prepare_rpr_fit_visual_profile(
+    *,
+    engine_dir: Path,
+    document_path: Path,
+    translated_pages: dict[int, list[dict]],
+    page_indices: list[int],
+    visual_profile_path: Path | None,
+    drawings: dict[str, dict],
+    anchor_pdf_path: Path,
+) -> Path | None:
+    """Ensure rpr_fit receives obstacle/formula-clamped cover boxes and page paper background anchors."""
+    raw_profile: dict = {}
+    if visual_profile_path is not None and Path(visual_profile_path).is_file():
+        try:
+            loaded = json.loads(Path(visual_profile_path).read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                raw_profile = loaded
+        except Exception:
+            raw_profile = {}
+    try:
+        normalized_doc = json.loads(Path(document_path).read_text(encoding="utf-8"))
+    except Exception:
+        normalized_doc = {}
+    doc_pages_by_index = {
+        int(page.get("page_index", -1)): page
+        for page in normalized_doc.get("pages") or []
+        if isinstance(page, dict)
+    }
+
+    existing_pages = raw_profile.get("pages")
+    pages_payload: dict[str, dict] = {}
+    if isinstance(existing_pages, dict):
+        for key, value in existing_pages.items():
+            if isinstance(value, dict):
+                pages_payload[str(key)] = json.loads(json.dumps(value))
+    elif isinstance(existing_pages, list):
+        for entry in existing_pages:
+            if isinstance(entry, dict) and entry.get("page_index") is not None:
+                pages_payload[str(int(entry["page_index"]))] = json.loads(json.dumps(entry))
+
+    anchor_doc = None
+    try:
+        if Path(anchor_pdf_path).is_file():
+            anchor_doc = fitz.open(anchor_pdf_path)
+    except Exception:
+        anchor_doc = None
+
+    try:
+        for page_index in page_indices:
+            page_key = str(page_index)
+            page_entry = pages_payload.get(page_key)
+            if not isinstance(page_entry, dict):
+                page_entry = {"page_index": page_index, "items": {}}
+            page_bg = page_entry.get("background_rgb")
+            if (
+                anchor_doc is not None
+                and 0 <= page_index < len(anchor_doc)
+                and (not isinstance(page_bg, (list, tuple)) or len(page_bg) < 3 or tuple(float(v) for v in page_bg[:3]) == (1.0, 1.0, 1.0))
+            ):
+                estimated = estimate_page_background_rgb(anchor_doc[page_index])
+                page_bg = [round(estimated[0], 4), round(estimated[1], 4), round(estimated[2], 4)]
+                page_entry["background_rgb"] = page_bg
+            elif not isinstance(page_bg, (list, tuple)) or len(page_bg) < 3:
+                page_bg = [1.0, 1.0, 1.0]
+                page_entry["background_rgb"] = page_bg
+
+            doc_page = doc_pages_by_index.get(page_index) or {}
+            doc_blocks = doc_page.get("blocks") or []
+            translated_ids = {
+                str(item.get("item_id") or "")
+                for item in translated_pages.get(page_index) or []
+                if isinstance(item, dict) and str(item.get("translated_text") or "").strip()
+            }
+            obstacles: list[list[float]] = _extract_drawing_obstacle_rects(drawings.get(page_key))
+            for block in doc_blocks:
+                if not isinstance(block, dict):
+                    continue
+                bbox = block.get("bbox")
+                if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+                    continue
+                block_id = str(block.get("block_id") or "")
+                if block.get("type") != "text" or (block_id and block_id not in translated_ids):
+                    x0, y0, x1, y1 = (float(v) for v in bbox)
+                    if x1 > x0 and y1 > y0:
+                        obstacles.append([x0, y0, x1, y1])
+
+            items_map = page_entry.get("items")
+            if not isinstance(items_map, dict):
+                items_map = {}
+                page_entry["items"] = items_map
+
+            for item in translated_pages.get(page_index) or []:
+                if not isinstance(item, dict):
+                    continue
+                item_id = str(item.get("item_id") or "")
+                raw_bbox = item.get("bbox")
+                if not item_id or not isinstance(raw_bbox, (list, tuple)) or len(raw_bbox) != 4:
+                    continue
+                existing_item = items_map.get(item_id)
+                if isinstance(existing_item, dict):
+                    existing_bbox = existing_item.get("bbox")
+                    if isinstance(existing_bbox, (list, tuple)) and len(existing_bbox) == 4:
+                        clamped = clamp_cover_bbox_to_obstacles(
+                            [float(v) for v in raw_bbox],
+                            [float(v) for v in existing_bbox],
+                            obstacles,
+                        )
+                        existing_item["bbox"] = clamped
+                    if not existing_item.get("background_rgb"):
+                        existing_item["background_rgb"] = list(page_bg)
+                else:
+                    clamped_cover = cover_bbox(item, obstacle_rects=obstacles)
+                    items_map[item_id] = {
+                        "item_id": item_id,
+                        "page_index": page_index,
+                        "bbox": clamped_cover,
+                        "bbox_space": "page_pt",
+                        "bbox_source": "clamped_cover_bbox",
+                        "source_item_kind": str(item.get("block_type") or "text"),
+                        "background_rgb": list(page_bg),
+                        "text_rgb": [0.0, 0.0, 0.0],
+                        "confidence": 0.5,
+                        "method": "page_anchor_clamped",
+                    }
+            pages_payload[page_key] = page_entry
+    finally:
+        if anchor_doc is not None:
+            anchor_doc.close()
+
+    enriched = {
+        "schema": raw_profile.get("schema") or "visual_profile_v1",
+        "algorithm": raw_profile.get("algorithm") or VISUAL_PROFILE_ALGORITHM_VERSION,
+        "pages": pages_payload,
+    }
+    out_path = engine_dir / "rpr-fit-visual-profile.json"
+    out_path.write_text(json.dumps(enriched, ensure_ascii=False), encoding="utf-8")
+    return out_path
+
+
 def build_book_rpr_fit_pdf(
     *,
     mode: str,
@@ -300,13 +462,24 @@ def build_book_rpr_fit_pdf(
             Path(document_path), translated_pages, engine_dir
         )
     diagnostics["rpr_fit_toc_last_line_entries"] = toc_last_line_entries
+    effective_visual_profile_path = _prepare_rpr_fit_visual_profile(
+        engine_dir=engine_dir,
+        document_path=engine_document_path,
+        translated_pages=translated_pages,
+        page_indices=page_indices,
+        visual_profile_path=visual_profile_path,
+        drawings=drawings,
+        anchor_pdf_path=Path(original_pdf_path)
+        if original_pdf_path is not None and Path(original_pdf_path).is_file()
+        else source_pdf_path,
+    )
     payload = {
         "schema": RPR_FIT_INPUT_SCHEMA,
         "font": {"family": font_family},
         "document_path": str(Path(engine_document_path).resolve()),
         "translations_path": "translations.json",
-        "visual_profile_path": str(Path(visual_profile_path).resolve())
-        if visual_profile_path is not None and Path(visual_profile_path).is_file()
+        "visual_profile_path": str(effective_visual_profile_path.resolve())
+        if effective_visual_profile_path is not None and effective_visual_profile_path.is_file()
         else None,
         "drawings_path": "drawings.json",
         "pages": page_indices,

@@ -205,7 +205,7 @@ def test_typst_overlay_can_use_block_cover_fill_as_fallback() -> None:
     source = build_typst_overlay_source(200.0, 300.0, translated_items)
 
     assert "rect(" in source
-    assert "width: 110.000pt" in source
+    assert "width: 112.200pt" in source
     assert "fill: rgb(255, 255, 255)" in source
 
 

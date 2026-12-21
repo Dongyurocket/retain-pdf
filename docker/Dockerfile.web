@@ -17,21 +17,24 @@ FROM nginx:1.27-alpine
 
 RUN apk add --no-cache bash gettext
 
-COPY --from=frontend-builder /app/frontend/ /usr/share/nginx/html/
+# Publish only runtime HTML shells, built bundles/CSS, vendor modules, and static assets.
+# Never expose frontend/src TS/TSX source files or frontend/tests to Nginx.
+COPY --from=frontend-builder /app/frontend/index.html /usr/share/nginx/html/index.html
+COPY --from=frontend-builder /app/frontend/detail.html /usr/share/nginx/html/detail.html
+COPY --from=frontend-builder /app/frontend/reader.html /usr/share/nginx/html/reader.html
+COPY --from=frontend-builder /app/frontend/styles.css /usr/share/nginx/html/styles.css
+COPY --from=frontend-builder /app/frontend/runtime-config.js /usr/share/nginx/html/runtime-config.js
+COPY --from=frontend-builder /app/frontend/runtime-config.local.js /usr/share/nginx/html/runtime-config.local.js
+COPY --from=frontend-builder /app/frontend/dist/ /usr/share/nginx/html/dist/
+COPY --from=frontend-builder /app/frontend/decor/ /usr/share/nginx/html/decor/
+COPY --from=frontend-builder /app/frontend/vendor/ /usr/share/nginx/html/vendor/
+COPY --from=frontend-builder /app/frontend/src/assets/ /usr/share/nginx/html/src/assets/
+
 COPY docker/nginx.conf.template /etc/nginx/templates/default.conf.template
 COPY docker/nginx-mjs.types.conf /etc/nginx/conf.d/mjs.types.conf
 COPY docker/entrypoint-web.sh /docker-entrypoint.d/99-runtime-config.sh
 
-RUN rm -rf \
-  /usr/share/nginx/html/node_modules \
-  /usr/share/nginx/html/.ipynb_checkpoints \
-  /usr/share/nginx/html/src/.ipynb_checkpoints && \
-  rm -f \
-  /usr/share/nginx/html/package.json \
-  /usr/share/nginx/html/package-lock.json \
-  /usr/share/nginx/html/tailwind.config.js \
-  /usr/share/nginx/html/.gitignore
-
-RUN chmod +x /docker-entrypoint.d/99-runtime-config.sh
+RUN find /usr/share/nginx/html/decor -name "ASSETS.md" -delete && \
+  chmod +x /docker-entrypoint.d/99-runtime-config.sh
 
 EXPOSE 80

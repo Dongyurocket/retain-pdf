@@ -3,7 +3,7 @@ use tracing::warn;
 
 use crate::config::AppConfig;
 use crate::db::Db;
-use crate::job_events::persist_job_with_resources;
+use crate::job_events::{persist_job_with_resources, repair_trailing_jsonl};
 use crate::job_runner::{terminate_job_process_tree_blocking, worker_process_exists};
 use crate::models::domain::{now_iso, JobFailureInfo, JobStatusKind};
 
@@ -135,6 +135,19 @@ pub(super) fn reconcile_stale_running_jobs(config: &AppConfig, db: &Db) -> Resul
                     raw_diagnostic: None,
                     ai_diagnostic: None,
                 }));
+                let events_jsonl_path = config
+                    .output_root
+                    .join(&job.job_id)
+                    .join("logs")
+                    .join("events.jsonl");
+                if let Err(error) = repair_trailing_jsonl(&events_jsonl_path) {
+                    warn!(
+                        job_id = %job.job_id,
+                        path = %events_jsonl_path.display(),
+                        error = %error,
+                        "startup failed to repair trailing events.jsonl for stale job"
+                    );
+                }
                 persist_job_with_resources(db, &config.data_root, &config.output_root, &job)?;
             }
             Err(error) => {

@@ -281,32 +281,38 @@ Python worker 通过 stdout 回传运行线索。
 - 新增 Rust 侧需要消费的 worker 产物时，优先走 stdout label contract
 - 不要让 route/service 层直接猜 Python 输出目录
 
-## 7. timeout / cancel contract
+## 7. timeout / cancel / recovery contract
 
-### 7.1 cancel
+### 7.1 cancel 与启动恢复
 
-当前 cancel 分两层：
+当前 cancel 与恢复机制：
 
-- cancel registry
-- process termination
+- cancel registry 与统一状态转换：`cancel_registry.rs` 的 `is_job_canceled`（合查内存注册表与 DB 状态，含父任务 ID）和 `mark_job_canceled`
+- process termination：`worker_process.rs` 终止整棵进程树
+- 启动恢复：`src/app/state_recovery.rs`
 
 模块：
 
 - [cancel_registry.rs](./src/job_runner/cancel_registry.rs)
 - [worker_process.rs](./src/job_runner/worker_process.rs)
+- [state_recovery.rs](./src/app/state_recovery.rs)
 
 语义：
 
-- job 被标记 cancel 后，runner 会尽量终止进程树
-- `normalizing` 阶段允许有限继续，以便收尾
+- 父任务取消会通过 `parent_job_id` / `extra_cancel_job_ids` 传播到 OCR 子任务与 `execute_process_job`；`translation_flow` 在 OCR 完成后、`startup.rs` 写入 `Running` 前以及 `wait_for_runtime_assets` 返回后均会复核取消状态，防止已取消任务复活。
+- `cancel_submission` 返回落库后的真实任务状态（若任务在竞态窗口内已终态完成，清理 cancel registry 且不伪造为 `canceled`）；`stage_view.rs` 将已取消任务的前置已完成阶段保留为 `completed`，其余投影为 `pending` 而非 `failed`。
+- `normalizing` 阶段允许有限继续，以便收尾。
+- 服务启动时 `state_recovery.rs` 会同步回收滞留的 `running`（终止仍存活的孤儿进程树）与 `queued` 孤立任务，标为可重试失败（`worker_orphaned_after_restart` / `worker_process_missing`）。
 
 ### 7.2 timeout
 
 语义：
 
-- timeout 秒数来自 `request_payload.runtime.timeout_seconds`
-- 超时后 runner 负责 kill worker
-- 然后把 job 标为 `failed`
+- timeout 秒数来自 `request_payload.runtime.timeout_seconds`（默认 `1800` 秒），并由 `timeout_support.rs` 的 `effective_worker_timeout_secs` 计算生效值：
+  - 若旧请求误把前端单次 LLM 超时（`60..=300` 秒）复制到 `runtime.timeout_seconds`，先回退默认 `1800` 秒；
+  - `book` / `translate` 工作流在默认 `1800` 秒且源 PDF 超过 40 页时，自动放宽至 `min(page_count * 45, 14400)` 秒；
+  - 其余显式自定义进程超时原样保留。
+- 超时后 runner 负责 kill worker，并把 job 标为 `failed`。
 
 当前 detail：
 
@@ -357,7 +363,7 @@ Python worker 通过 stdout 回传运行线索。
 - `stage_contract.rs` 决定跨 stage 是否可以继续：
   - OCR -> translate 需要 `source_pdf`、`normalized_document_json`
   - translate -> render 需要 `source_pdf`、`translations_dir`、`translation-manifest.json`
-- `process_contract.rs` 决定 Python worker 成功退出后是否真的成功：
+- `process_contract.rs` 决定 Python worker 成功退出后是否真的成功（`WorkerContract::from_command` 会跳过 `-u` 等 Python 标志并识别 Console 入口含 `.exe` 后缀）：
   - normalize worker 需要 `normalized_document_json`、`normalization_report_json`
   - translate worker 需要 `translations_dir`、`translation-manifest.json`、`summary`
   - render worker 需要 `output_pdf`、`summary`
@@ -375,7 +381,7 @@ Python worker 通过 stdout 回传运行线索。
 
 新增 stage 字段时，先改：
 
-- `commands/stage_specs.rs`
+- `worker_command/stage_specs.rs`
 
 不要先改 route 参数。
 
@@ -383,7 +389,7 @@ Python worker 通过 stdout 回传运行线索。
 
 新增 worker 入口时，先改：
 
-- `commands/entrypoints.rs`
+- `worker_command/entrypoints.rs`
 
 不要在 `process_runner` 里拼临时命令。
 
@@ -412,8 +418,8 @@ Python worker 通过 stdout 回传运行线索。
 
 顺序：
 
-1. `commands/stage_specs.rs`
-2. `commands/entrypoints.rs`
+1. `worker_command/stage_specs.rs`
+2. `worker_command/entrypoints.rs`
 3. 对应 flow 模块
 4. `stdout_parser`
 5. `runtime_state`

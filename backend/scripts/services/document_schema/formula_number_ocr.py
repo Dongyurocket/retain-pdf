@@ -257,6 +257,52 @@ def _overlaps(left: list[float], right: list[float]) -> bool:
     return min(left[2], right[2]) > max(left[0], right[0]) and min(left[3], right[3]) > max(left[1], right[1])
 
 
+def _page_has_scan_background_image(pdf_page) -> bool:
+    try:
+        page_rect = pdf_page.rect
+        page_area = max(float(page_rect.width) * float(page_rect.height), 1.0)
+        page_width = max(float(page_rect.width), 1.0)
+        infos = list(pdf_page.get_image_info(hashes=False, xrefs=False))
+    except Exception:
+        return False
+    wide_bands: list[tuple[float, float, float, float]] = []
+    for info in infos:
+        bbox = info.get("bbox")
+        if not bbox or len(bbox) != 4:
+            continue
+        x0 = max(float(page_rect.x0), float(bbox[0]))
+        y0 = max(float(page_rect.y0), float(bbox[1]))
+        x1 = min(float(page_rect.x1), float(bbox[2]))
+        y1 = min(float(page_rect.y1), float(bbox[3]))
+        if x1 <= x0 or y1 <= y0:
+            continue
+        if ((x1 - x0) * (y1 - y0)) / page_area >= 0.75:
+            return True
+        if (x1 - x0) / page_width >= 0.60:
+            wide_bands.append((x0, y0, x1, y1))
+    if len(wide_bands) < 8:
+        return False
+    wide_bands.sort(key=lambda rect: (round(rect[1], 3), round(rect[0], 3)))
+    merged: list[list[float]] = []
+    for x0, y0, x1, y1 in wide_bands:
+        if merged and y0 <= merged[-1][3] + 1.0:
+            merged[-1][0] = min(merged[-1][0], x0)
+            merged[-1][2] = max(merged[-1][2], x1)
+            merged[-1][3] = max(merged[-1][3], y1)
+        else:
+            merged.append([x0, y0, x1, y1])
+    covered = sum(max(0.0, rect[2] - rect[0]) * max(0.0, rect[3] - rect[1]) for rect in merged)
+    return (covered / page_area) >= 0.65
+
+
+def _page_allows_ocr_crop(pdf_page) -> bool:
+    if not pdf_page.get_text("words"):
+        return True
+    # Allow pseudo_editable_scan pages (scanned page image with a hidden/rough OCR text layer)
+    # to recover formula numbers that the embedded text layer missed.
+    return _page_has_scan_background_image(pdf_page)
+
+
 def attach_formula_numbers_from_page_images(
     document: dict,
     pdf,
@@ -277,7 +323,7 @@ def attach_formula_numbers_from_page_images(
         if not pending:
             continue
         pdf_page = pdf[page_index]
-        if pdf_page.get_text("words"):
+        if not _page_allows_ocr_crop(pdf_page):
             continue
         if "skipped" in stats:
             stats["pages"] += 1

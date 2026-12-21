@@ -12,6 +12,7 @@ from foundation.shared.job_dirs import job_dirs_from_explicit_args
 from foundation.shared.stage_specs import NormalizeStageSpec
 from services.document_schema.version import DOCUMENT_SCHEMA_REPORT_FILE_NAME
 from services.document_schema.adapters import adapt_path_to_document_v1_with_report
+from services.document_schema.overlap_dedup import deduplicate_overlapping_duplicate_blocks
 from services.document_schema.validator import build_validation_report
 from services.document_schema.reporting import build_normalization_summary
 from services.ocr_provider.paddle_normalize import mapped_paddle_payload
@@ -104,6 +105,7 @@ def main() -> None:
         normalized_document,
         source_pdf_path=source_pdf_path,
     )
+    normalized_document = deduplicate_overlapping_duplicate_blocks(normalized_document)
     normalization_report = _refresh_report_for_final_document(normalization_report, normalized_document)
     save_json(normalized_json_path, normalized_document, compact=True)
     save_json(normalized_report_json_path, normalization_report)

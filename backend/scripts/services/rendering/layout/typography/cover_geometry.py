@@ -18,7 +18,45 @@ COVER_FORMULA_NEARBY_Y_SCALE = 0.35
 COVER_FORMULA_NEARBY_X_SCALE = 0.75
 
 
-def expanded_cover_bbox(item: dict, bbox: list[float]) -> list[float]:
+COVER_OBSTACLE_CLEARANCE_PT = 0.5
+
+
+def clamp_cover_bbox_to_obstacles(
+    bbox: list[float],
+    cover: list[float],
+    obstacle_rects: list[list[float]] | None,
+    *,
+    clearance_pt: float = COVER_OBSTACLE_CLEARANCE_PT,
+) -> list[float]:
+    if len(bbox) != 4 or len(cover) != 4 or not obstacle_rects:
+        return cover
+    x0, y0, x1, y1 = (float(value) for value in bbox)
+    cx0, cy0, cx1, cy1 = (float(value) for value in cover)
+    for obstacle in obstacle_rects:
+        if not isinstance(obstacle, (list, tuple)) or len(obstacle) != 4:
+            continue
+        ox0, oy0, ox1, oy1 = (float(value) for value in obstacle)
+        if ox1 <= ox0 or oy1 <= oy0:
+            continue
+        if min(cy1, oy1) > max(cy0, oy0):
+            if ox1 <= x0 + 0.5 and ox1 + clearance_pt > cx0:
+                cx0 = min(x0, max(cx0, ox1 + clearance_pt))
+            if ox0 >= x1 - 0.5 and ox0 - clearance_pt < cx1:
+                cx1 = max(x1, min(cx1, ox0 - clearance_pt))
+        if min(cx1, ox1) > max(cx0, ox0):
+            if oy1 <= y0 + 0.5 and oy1 + clearance_pt > cy0:
+                cy0 = min(y0, max(cy0, oy1 + clearance_pt))
+            if oy0 >= y1 - 0.5 and oy0 - clearance_pt < cy1:
+                cy1 = max(y1, min(cy1, oy0 - clearance_pt))
+    return [round(cx0, 3), round(cy0, 3), round(cx1, 3), round(cy1, 3)]
+
+
+def expanded_cover_bbox(
+    item: dict,
+    bbox: list[float],
+    *,
+    obstacle_rects: list[list[float]] | None = None,
+) -> list[float]:
     if len(bbox) != 4:
         return bbox
     x0, y0, x1, y1 = (float(value) for value in bbox)
@@ -33,12 +71,14 @@ def expanded_cover_bbox(item: dict, bbox: list[float]) -> list[float]:
     if _has_formula_pressure(item):
         expand_x *= COVER_FORMULA_NEARBY_X_SCALE
         expand_y *= COVER_FORMULA_NEARBY_Y_SCALE
-    return [
+    expanded = [
         round(x0 - expand_x, 3),
         round(y0 - expand_y, 3),
         round(x1 + expand_x, 3),
         round(y1 + expand_y, 3),
     ]
+    effective_obstacles = obstacle_rects if obstacle_rects is not None else item.get("_cover_obstacle_rects")
+    return clamp_cover_bbox_to_obstacles(bbox, expanded, effective_obstacles)
 
 
 def _expand_policy(item: dict) -> tuple[float, float]:
@@ -78,4 +118,4 @@ def _has_formula_pressure(item: dict) -> bool:
     return "$" in text or "\\frac" in text or "\\sqrt" in text
 
 
-__all__ = ["expanded_cover_bbox"]
+__all__ = ["clamp_cover_bbox_to_obstacles", "expanded_cover_bbox"]

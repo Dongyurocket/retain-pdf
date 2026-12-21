@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -56,12 +57,18 @@ class AskResult:
     rounds: int = 0
 
 
+class AskCancelledError(Exception):
+    """客户端断开或请求取消时中止当前问答循环与上游流式请求。"""
+
+
 ChatFn = Callable[[list[dict[str, Any]], list[dict[str, Any]]], dict[str, Any]]
 
 
 def assemble_streaming_message(
     lines: Iterable[str | bytes],
     on_delta: Callable[[str], None] | None = None,
+    *,
+    cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
     """把 DeepSeek 流式 SSE 组装成与非流式同构的 message dict。
 
@@ -90,6 +97,8 @@ def assemble_streaming_message(
         pending_flushed = True
 
     for raw in lines:
+        if cancel_event is not None and cancel_event.is_set():
+            raise AskCancelledError("client disconnected")
         line = raw.decode("utf-8") if isinstance(raw, bytes) else raw
         line = line.strip()
         if not line or not line.startswith("data:"):
@@ -174,6 +183,7 @@ def build_deepseek_chat_fn(
     client: httpx.Client | None = None,
     *,
     on_delta: Callable[[str], None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> ChatFn:
     http = client or httpx.Client(timeout=settings.llm_timeout_s)
     url = settings.llm_url or f"{settings.llm_base_url}/chat/completions"
@@ -189,6 +199,8 @@ def build_deepseek_chat_fn(
     headers = {"Authorization": f"Bearer {api_key}"}
 
     def chat(messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> dict[str, Any]:
+        if cancel_event is not None and cancel_event.is_set():
+            raise AskCancelledError("client disconnected")
         body: dict[str, Any] = {
             "model": settings.llm_model,
             "messages": messages,
@@ -211,7 +223,11 @@ def build_deepseek_chat_fn(
                 except Exception:
                     detail = ""
                 raise _friendly_llm_error(response.status_code, detail)
-            return assemble_streaming_message(response.iter_lines(), on_delta)
+            return assemble_streaming_message(
+                response.iter_lines(),
+                on_delta,
+                cancel_event=cancel_event,
+            )
 
     return chat
 
@@ -237,7 +253,11 @@ class RetrievalAgent:
         on_event: Callable[[dict[str, Any]], None] | None = None,
         chat_fn: ChatFn | None = None,
         history: list[dict[str, str]] | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> AskResult:
+        def _check_cancelled() -> None:
+            if cancel_event is not None and cancel_event.is_set():
+                raise AskCancelledError("client disconnected")
         # chat_fn 覆盖:按请求携带的 LLM key 构造的临时应答器;缺省用启动期的
         emit = on_event or (lambda event: None)
         chat = chat_fn or self._chat
@@ -276,7 +296,9 @@ class RetrievalAgent:
         tool_specs = _tool_specs_for_scope(self._registry, scoped_document_id)
 
         for round_index in range(1, self._max_tool_rounds + 1):
+            _check_cancelled()
             message = chat(messages, tool_specs)
+            _check_cancelled()
             tool_calls = message.get("tool_calls") or []
             if not tool_calls:
                 answer = _sanitize_answer_text(
@@ -296,6 +318,7 @@ class RetrievalAgent:
                 }
             )
             for call in tool_calls:
+                _check_cancelled()
                 name = call.get("function", {}).get("name", "")
                 # 整本会话硬挡跨库工具
                 if scoped_document_id and name == "list_documents":
@@ -350,6 +373,7 @@ class RetrievalAgent:
         # 必须用请求级 chat（chat_fn or self._chat）：env 不配 key、前端按请求
         # 传 key 的部署形态下 self._chat 是 _missing_key——跑满工具轮的问题
         # 会在收尾轮误报"缺少 LLM API Key"（审计 A1）。
+        _check_cancelled()
         message = chat(messages, [])
         answer = _sanitize_answer_text(str(message.get("content") or "").strip(), citations)
         return AskResult(

@@ -77,15 +77,19 @@ Docker 中 `docker/delivery/docker/auth.local.json` 的 `api_keys` 必须和 `do
 - `RUST_API_MAX_RUNNING_JOBS`：最大并发任务数。
 - `RUST_API_MINERU_MAX_BYTES` / `RUST_API_MINERU_MAX_PAGES`：默认 209715200 字节 / 600 页。
 - `RUST_API_PADDLE_MAX_BYTES` / `RUST_API_PADDLE_MAX_PAGES`：默认 104857600 字节 / 999 页；符合条件的 Paddle 本地上传可自动分片，豁免整文件字节限制。
-- `RETAIN_PDF_RUNTIME_ASSETS=download`：显式允许按清单下载缺失字体 / Typst；未开启时不因能力查询、启动或渲染等待发起下载。
+- `RETAIN_PDF_RUNTIME_ASSETS=download`：显式允许按清单下载缺失核心资产（字体 / Typst）；未开启时不因能力查询、启动或渲染等待发起下载。
+- `RETAIN_PDF_OPTIONAL_ASSETS=on_demand`：允许通过 `POST /api/v1/runtime-assets/download` 按需手动安装可选运行资产（`rpr_fit`、`scan_ocr`）；桌面端 `backend-env.js` 默认设为 `on_demand`。
+- `RETAIN_PDF_SCAN_OCR_ARCHIVE_URL`：可选，覆盖 `scan_ocr` 离线归档下载地址（默认使用 `backend/config/runtime_assets.json` 中当前平台的校验清单）。
+- `RETAIN_PADDLE_API_TOKEN` / `RETAIN_MINERU_API_TOKEN` / `RETAIN_TRANSLATION_API_KEY`：供白名单 `credential_ref`（`env:...`）及脱敏任务重试解析的运行时凭证环境变量；桌面端由 `desktop-config.js` 自动注入内置后端。
+- `RETAIN_TRANSLATION_SSE_READER=legacy`：可选回滚开关，仅在排障时将翻译流式读取切回旧行切分器（默认使用 UTF-8 原始字节帧读取器）。
 
-### v5.0.0 设置与生效范围
+### 运行能力、资产与设置生效范围
 
-客户端先查询 `GET /api/v1/capabilities` 取得 `rpr_fit`、扫描 OCR 依赖、Provider 生效限额和运行资产状态。字体 / Typst 资产通过 `/runtime-assets` 查询，只有 `downloads_enabled=true` 时才允许 `/runtime-assets/download` 触发后台下载。
+客户端先查询 `GET /api/v1/capabilities` 取得 `desktop_credentials`（脱敏凭证就绪摘要）、`rpr_fit`、扫描 OCR 依赖与诊断原因、Provider 生效限额和运行资产状态。核心资产（字体 / Typst）由 `downloads_enabled` 控制，可选资产（`rpr_fit`、`scan_ocr`）由 `asset.downloadable` 控制并通过 `/runtime-assets/download` 按 `asset_ids` 触发后台安装。
 
 「渲染与排版」中的 `toc_mode`、`symbol_replace`、`rpr_font_weight` 支持每任务覆写，缺省继承 `RETAIN_TOC_MODE`、`RETAIN_SYMBOL_REPLACE`、`RETAIN_RPR_PDF_FONT_WEIGHT`；`translation.options.repair_profile` 缺省继承 `RETAIN_TRANSLATION_REPAIR_PROFILE`。这些请求参数可在新任务或阶段重试生效。
 
-「运行与存储」的六项桌面设置保存后需要重启本地服务：信任环境代理、DeepSeek 流式、允许私网 Provider、最大并发任务、派生缓存天数、翻译相关缓存 TTL。它们保存在桌面配置顶层，通过固定环境变量白名单注入；Web 不显示桌面控件，`restart_backend` 只重启本实例持有的服务，不能重启复用的外部后端。完整范围见 [前端设置说明](../frontend/README.md)。
+「运行与存储」的六项桌面设置保存后需要重启本地服务：信任环境代理、翻译流式传输、允许本地/私网服务、最大并发任务、派生缓存天数、翻译与 Agent 缓存保留天数（TTL）。它们保存在桌面配置顶层，通过固定环境变量白名单注入；Web 不显示桌面控件，`restart_backend` 只重启本实例持有的服务，不能重启复用的外部后端。桌面凭证在 `desktop-config.json` 中经 Electron `safeStorage` 加密存盘，变更时若自有后端空闲则自动热重启使其生效（详见 [前端设置说明](../frontend/README.md) 与 [ADR-0008](../../adr/0008-credential-redaction-and-allowlisted-credential-ref.md)）。
 
 首页和阅读器问答使用 Rust `/api/v1/ai/ask` 代理；独立 AI 模型与 Full URL 可按请求覆盖，`force_compress` 控制本轮记忆压缩。详见 [Reader AI API](./reader-ai-chat.md)。
 

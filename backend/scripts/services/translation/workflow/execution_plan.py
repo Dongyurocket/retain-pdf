@@ -8,12 +8,15 @@ from typing import TYPE_CHECKING
 from services.translation.artifacts import TranslationRunDiagnostics
 from services.translation.artifacts import classify_provider_family
 from services.translation.llm.shared.control_context import TranslationControlContext
+from services.translation.core.ocr.json_extractor import extract_text_items
 from services.translation.core.ocr.json_extractor import get_page_count
 from services.translation.core.ocr.json_extractor import load_ocr_json_with_migration_report
 from services.translation.services.policy import TranslationPolicyConfig
 from services.translation.services.policy import build_book_translation_policy_config
 from services.translation.services.context.session_context import build_translation_context_from_policy
+from services.translation.services.terms import AbbreviationEntry
 from services.translation.services.terms import GlossaryEntry
+from services.translation.services.terms import extract_abbreviation_entries_from_texts
 from services.translation.services.terms import normalize_glossary_entries
 from services.translation.workflow.scheduling.allocation import adaptive_floor_limit
 from services.translation.workflow.scheduling.allocation import prefix_cache_warmup_enabled
@@ -43,6 +46,16 @@ class TranslationExecutionPlan:
     geometry_migration_report: dict = field(default_factory=dict)
 
 
+def _extract_document_abbreviations(data: dict, page_indices: range) -> list[AbbreviationEntry]:
+    texts: list[str] = []
+    for page_idx in page_indices:
+        for item in extract_text_items(data, page_idx=page_idx):
+            text = str(item.text or "").strip()
+            if text:
+                texts.append(text)
+    return extract_abbreviation_entries_from_texts(texts)
+
+
 def build_translation_execution_plan(request: TranslationExecutionRequest) -> TranslationExecutionPlan:
     data, geometry_migration_report = load_ocr_json_with_migration_report(request.source_json_path)
     page_count = get_page_count(data)
@@ -50,6 +63,9 @@ def build_translation_execution_plan(request: TranslationExecutionRequest) -> Tr
         raise RuntimeError("No pages found in OCR JSON.")
 
     start, stop = resolve_page_range(page_count, request.start_page, request.end_page)
+    options = request.options if isinstance(request.options, dict) else {}
+    engine = str(options.get("engine", "classic") or "classic").strip().lower()
+    is_agent_engine = engine == "agent"
     policy_config = build_book_translation_policy_config(
         data=data,
         mode=request.mode,
@@ -62,6 +78,7 @@ def build_translation_execution_plan(request: TranslationExecutionRequest) -> Tr
         output_dir=request.output_dir,
         rule_profile_name=request.rule_profile_name,
         custom_rules_text=request.custom_rules_text,
+        enable_domain_inference=False if is_agent_engine else None,
         force_full_reprocess=request.force_full_reprocess,
     )
     if policy_config.domain_context.get("domain") or policy_config.domain_context.get("translation_guidance"):
@@ -72,7 +89,6 @@ def build_translation_execution_plan(request: TranslationExecutionRequest) -> Tr
     print(f"rule profile: {policy_config.rule_profile_name}", flush=True)
 
     glossary_entries = normalize_glossary_entries(request.glossary_entries or [])
-    options = request.options if isinstance(request.options, dict) else {}
     fixed_translations: dict[str, str] = {}
     agent_book_terms: list[GlossaryEntry] = []
     agent_summary: dict = {}
@@ -101,13 +117,16 @@ def build_translation_execution_plan(request: TranslationExecutionRequest) -> Tr
             _LOG.warning("toc-agent setup failed; continuing with classic translation (%s: %s)", type(error).__name__, error)
             agent_summary = {"mode": "agent", "status": "failed", "error": type(error).__name__}
 
+    page_indices = range(start, stop + 1)
     context_glossary_entries = normalize_glossary_entries([*glossary_entries, *agent_book_terms])
+    abbreviation_entries = [] if is_agent_engine else _extract_document_abbreviations(data, page_indices)
     translation_context = build_translation_context_from_policy(
         policy_config,
         glossary_entries=context_glossary_entries,
+        abbreviation_entries=abbreviation_entries,
         model=request.model,
         base_url=request.base_url,
-        context_mode=request.context_mode,
+        context_mode="off" if is_agent_engine else request.context_mode,
         glossary_mode=request.glossary_mode,
         memory_mode=request.memory_mode,
         force_full_reprocess=request.force_full_reprocess,

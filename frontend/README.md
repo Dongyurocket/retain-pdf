@@ -1,6 +1,6 @@
 # RetainPDF 前端（生产主站）
 
-`frontend/` 是当前生产前端与 Windows 桌面端 bundle 输入目录（三页静态 SPA：`index` / `detail` / `reader`，esbuild + Tailwind 4）。仓库根目录的 `frontend-react/` 是独立 Vite 迁移区（端口 40002），不替代本目录。
+`frontend/` 是当前生产前端与 Windows 桌面端 bundle 输入目录（三页静态 SPA：`index` / `detail` / `reader`，esbuild + Tailwind 4）。
 
 ## 常用命令与桌面同步
 

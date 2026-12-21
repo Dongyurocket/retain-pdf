@@ -58,25 +58,27 @@ def handle_repeated_math_delimiter_error(
     sentence_level_fallback_fn,
     repair_math_delimiters_fn,
     validate_batch_result_fn,
+    skip_math_repair: bool = False,
 ) -> tuple[dict[str, dict[str, str]], Exception]:
-    repaired = try_math_delimiter_repair(
-        item,
-        exc=last_error,
-        api_key=api_key,
-        model=model,
-        base_url=base_url,
-        request_label=request_label,
-        context=context,
-        diagnostics=diagnostics,
-        route_path=route_prefix + ["plain_text_raw", "typst_repair"],
-        allow_transport_tail_defer=allow_transport_tail_defer,
-        repair_math_delimiters_fn=repair_math_delimiters_fn,
-        validate_batch_result_fn=validate_batch_result_fn,
-        success_message="direct_typst raw math delimiter repaired successfully",
-        failure_message="direct_typst raw math delimiter repair failed",
-    )
-    if repaired is not None:
-        return repaired, last_error
+    if not skip_math_repair:
+        repaired = try_math_delimiter_repair(
+            item,
+            exc=last_error,
+            api_key=api_key,
+            model=model,
+            base_url=base_url,
+            request_label=request_label,
+            context=context,
+            diagnostics=diagnostics,
+            route_path=route_prefix + ["plain_text_raw", "typst_repair"],
+            allow_transport_tail_defer=allow_transport_tail_defer,
+            repair_math_delimiters_fn=repair_math_delimiters_fn,
+            validate_batch_result_fn=validate_batch_result_fn,
+            success_message="direct_typst raw math delimiter repaired successfully",
+            failure_message="direct_typst raw math delimiter repair failed",
+        )
+        if repaired is not None:
+            return repaired, last_error
     if should_force_translate_body_text(item) and sentence_level_fallback_allowed(item):
         return sentence_level_fallback_or_terminal_failure(
             item,
@@ -187,6 +189,7 @@ def handle_raw_validation_failure(
     sentence_level_fallback_fn,
     repair_math_delimiters_fn,
     validate_batch_result_fn,
+    skip_math_repair: bool = False,
 ) -> tuple[dict[str, dict[str, str]] | None, Exception]:
     last_error = raw_exc
     if request_label:
@@ -219,6 +222,7 @@ def handle_raw_validation_failure(
             sentence_level_fallback_fn=sentence_level_fallback_fn,
             repair_math_delimiters_fn=repair_math_delimiters_fn,
             validate_batch_result_fn=validate_batch_result_fn,
+            skip_math_repair=skip_math_repair,
         )
     if is_named_validation_exception(last_error, "TranslationProtocolError"):
         return handle_repeated_protocol_shell_error(
@@ -286,5 +290,42 @@ def handle_raw_validation_failure(
             route_path=route_prefix + ["failed"],
             degradation_reason="empty_translation_repeated",
             error_code="EMPTY_TRANSLATION",
+        ), last_error
+    if is_named_validation_exception(last_error, "TruncatedTranslationError"):
+        if should_force_translate_body_text(item) and sentence_level_fallback_allowed(item):
+            return sentence_level_fallback_or_terminal_failure(
+                item,
+                api_key=api_key,
+                model=model,
+                base_url=base_url,
+                request_label=request_label,
+                context=context,
+                diagnostics=diagnostics,
+                route_path=route_prefix + ["validation", "sentence_level", "failed"],
+                translate_plain=translate_plain,
+                translate_unstructured=translate_unstructured,
+                sentence_level_fallback_fn=sentence_level_fallback_fn,
+                keep_origin_on_failure_fn=lambda fallback_item, *, context, route_path, **_kwargs: _direct_typst_validation_failure_payload(
+                    fallback_item,
+                    context=context,
+                    route_path=route_path,
+                    degradation_reason="truncated_translation_repeated",
+                    error_code="TRUNCATED_TRANSLATION",
+                ),
+            ), last_error
+        return _direct_typst_validation_failure_payload(
+            item,
+            context=context,
+            route_path=route_prefix + ["failed"],
+            degradation_reason="truncated_translation_repeated",
+            error_code="TRUNCATED_TRANSLATION",
+        ), last_error
+    if is_named_validation_exception(last_error, "PlaceholderInventoryError", "UnexpectedPlaceholderError"):
+        return _direct_typst_validation_failure_payload(
+            item,
+            context=context,
+            route_path=route_prefix + ["failed"],
+            degradation_reason="placeholder_validation_failed",
+            error_code=type(last_error).__name__.upper(),
         ), last_error
     return None, last_error

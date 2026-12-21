@@ -11,17 +11,17 @@ export interface CredentialDialogValues {
   modelBaseUrl: string;
   modelName: string;
   modelUrl: string;
-  mathMode: string;
+  mathMode?: string;
   temperature: string;
   topP: string;
   timeoutSeconds: string;
   maxRetries: string;
   reasoningEffort: string;
-  translationMode: string;
+  translationMode?: string;
   workers: string;
-  contextMode: string;
-  glossaryMode: string;
-  customRulesText: string;
+  contextMode?: string;
+  glossaryMode?: string;
+  customRulesText?: string;
 }
 
 export interface CredentialDialogElementsLike {
@@ -154,17 +154,17 @@ export function readCredentialDialogValues({
     modelBaseUrl: modelBaseUrlInput?.value?.trim() || "",
     modelName: modelNameInput?.value?.trim() || "",
     modelUrl: modelUrlInput?.value?.trim() || "",
-    mathMode: mathModeSelect?.value || "direct_typst",
+    mathMode: mathModeSelect ? (mathModeSelect.value || "direct_typst") : undefined,
     temperature: temperatureSelect?.value ?? "0.2",
     topP: topPSelect?.value ?? "1.0",
     timeoutSeconds: timeoutSelect?.value ?? "120",
     maxRetries: maxRetriesSelect?.value ?? "2",
     reasoningEffort: reasoningEffortSelect?.value || "auto",
-    translationMode: translationModeSelect?.value || "sci",
+    translationMode: translationModeSelect ? (translationModeSelect.value || "sci") : undefined,
     workers: workersSelect?.value ?? "0",
-    contextMode: contextModeSelect?.value || "needed",
-    glossaryMode: glossaryModeSelect?.value || "matched",
-    customRulesText: customRulesInput?.value || "",
+    contextMode: contextModeSelect ? (contextModeSelect.value || "needed") : undefined,
+    glossaryMode: glossaryModeSelect ? (glossaryModeSelect.value || "matched") : undefined,
+    customRulesText: customRulesInput ? (customRulesInput.value ?? "") : undefined,
   };
 }
 
@@ -174,6 +174,29 @@ export function buildBrowserCredentialConfig({
   // defaultModelApiKey 保留参数兼容调用方，但不再静默写入设置（密钥只认对话框/用户输入）
   defaultModelApiKey: _defaultModelApiKey,
 }: BuildBrowserCredentialConfigOptions) {
+  const translationOptions: Record<string, unknown> = {
+    temperature: parseFloat(values.temperature || "0.2"),
+    topP: parseFloat(values.topP || "1.0"),
+    timeoutSeconds: parseInt(values.timeoutSeconds || "120", 10),
+    maxRetries: parseInt(values.maxRetries || "2", 10),
+    reasoningEffort: values.reasoningEffort || "auto",
+    workers: parseInt(values.workers || "0", 10),
+  };
+  if (values.translationMode !== undefined) {
+    translationOptions.translationMode = values.translationMode || "sci";
+  }
+  if (values.mathMode !== undefined) {
+    translationOptions.mathMode = values.mathMode || "direct_typst";
+  }
+  if (values.contextMode !== undefined) {
+    translationOptions.contextMode = values.contextMode || "needed";
+  }
+  if (values.glossaryMode !== undefined) {
+    translationOptions.glossaryMode = values.glossaryMode || "matched";
+  }
+  if (values.customRulesText !== undefined) {
+    translationOptions.customRulesText = values.customRulesText;
+  }
   return {
     ocrProvider: currentOcrProvider(),
     paddleToken: values.paddleToken,
@@ -183,19 +206,7 @@ export function buildBrowserCredentialConfig({
     model: values.modelName,
     baseUrl: values.modelBaseUrl,
     url: values.modelUrl,
-    translationOptions: {
-      temperature: parseFloat(values.temperature || "0.2"),
-      topP: parseFloat(values.topP || "1.0"),
-      timeoutSeconds: parseInt(values.timeoutSeconds || "120", 10),
-      maxRetries: parseInt(values.maxRetries || "2", 10),
-      reasoningEffort: values.reasoningEffort || "auto",
-      translationMode: values.translationMode || "sci",
-      mathMode: values.mathMode || "direct_typst",
-      workers: parseInt(values.workers || "0", 10),
-      contextMode: values.contextMode || "needed",
-      glossaryMode: values.glossaryMode || "matched",
-      customRulesText: values.customRulesText || "",
-    },
+    translationOptions,
   };
 }
 
@@ -203,23 +214,34 @@ export function buildTaskOptionsFromDialogValues({
   values,
   defaultModelBaseUrl,
 }: BuildTaskOptionsFromDialogValuesOptions) {
-  return {
+  const options: Record<string, unknown> = {
     model: values.modelName,
     baseUrl: values.modelBaseUrl || defaultModelBaseUrl?.() || "",
     url: values.modelUrl || "",
-    mathMode: values.mathMode,
     temperature: parseFloat(values.temperature || "0.2"),
     topP: parseFloat(values.topP || "1.0"),
     timeoutSeconds: parseInt(values.timeoutSeconds || "120", 10),
     translationTimeoutSeconds: parseInt(values.timeoutSeconds || "120", 10),
     maxRetries: parseInt(values.maxRetries || "2", 10),
     reasoningEffort: values.reasoningEffort || "auto",
-    translationMode: values.translationMode || "sci",
     workers: parseInt(values.workers || "0", 10),
-    contextMode: values.contextMode || "needed",
-    glossaryMode: values.glossaryMode || "matched",
-    customRulesText: values.customRulesText || "",
   };
+  if (values.mathMode !== undefined) {
+    options.mathMode = values.mathMode;
+  }
+  if (values.translationMode !== undefined) {
+    options.translationMode = values.translationMode || "sci";
+  }
+  if (values.contextMode !== undefined) {
+    options.contextMode = values.contextMode || "needed";
+  }
+  if (values.glossaryMode !== undefined) {
+    options.glossaryMode = values.glossaryMode || "matched";
+  }
+  if (values.customRulesText !== undefined) {
+    options.customRulesText = values.customRulesText;
+  }
+  return options;
 }
 
 /** 按 provider 取对话框里的 OCR token（缺省按 paddle 兼容旧调用）。 */

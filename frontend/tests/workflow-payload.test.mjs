@@ -85,10 +85,10 @@ test("buildTranslationPayload falls back to developer glossary id", () => {
   assert.equal(payload.skip_title_translation, true);
 });
 
-test("workflow normalization preserves task options and separates timeout defaults", () => {
+test("workflow normalization preserves task options, drops legacy precise mode and separates timeout defaults", () => {
   const saved = developerConfig({
     url: "https://proxy.example/chat/completions", temperature: 0, topP: 0.9,
-    maxRetries: 0, reasoningEffort: "high", translationMode: "precise",
+    maxRetries: 0, reasoningEffort: "high", translationMode: "fast",
     contextMode: "none", glossaryMode: "none", customRulesText: "保留公式",
     workers: 0, translationOptions: { engine: "agent" },
     renderConfig: { source_cleanup_strategy: "typst_fill" },
@@ -101,12 +101,15 @@ test("workflow normalization preserves task options and separates timeout defaul
   assert.equal(payload.translation.top_p, 0.9);
   assert.equal(payload.translation.max_retries, 0);
   assert.equal(payload.translation.reasoning_effort, "high");
-  assert.equal(payload.translation.mode, "precise");
+  assert.equal(payload.translation.mode, "fast");
   assert.equal(payload.translation.context_mode, "off");
   assert.equal(payload.translation.glossary_mode, "off");
   assert.equal(payload.translation.custom_rules_text, saved.customRulesText);
   assert.deepEqual(payload.translation.options, { engine: "agent" });
   assert.equal(payload.render.source_cleanup_strategy, "typst_fill");
+  // Legacy translationMode="precise" safely falls back to "sci".
+  const legacyPrecise = mountWorkflowHarness({ developerConfig: developerConfig({ translationMode: "precise" }) }).collectRunPayload();
+  assert.equal(legacyPrecise.translation.mode, "sci");
   const fresh = mountWorkflowHarness().collectRunPayload();
   assert.equal(fresh.translation.timeout_seconds, 120);
   assert.equal(fresh.runtime.timeout_seconds, 3600);
@@ -162,6 +165,20 @@ test("buildOcrPayload maps provider token field and paddle api url", () => {
   assert.equal(payload.model_version, constants.DEFAULT_MODEL_VERSION);
   assert.equal(payload.language, constants.DEFAULT_LANGUAGE);
   assert.equal(payload.page_ranges, "1-3");
+});
+
+test("buildOcrPayload leaves paddle_api_url empty when unconfigured instead of filling default official URL", () => {
+  const payload = buildOcrPayload({
+    pageRanges: "",
+    ocrProvider: "paddle",
+    ocrToken: "ocr-token",
+    ocrOptions: { paddle: { paddleApiUrl: "" } },
+    defaultPaddleApiUrl: () => "",
+    constants,
+  });
+
+  assert.equal(payload.paddle_api_url, "");
+  assert.notEqual(payload.paddle_api_url, "https://paddleocr.aistudio-app.com");
 });
 
 test("buildOcrPayload honors configured paddle options", () => {

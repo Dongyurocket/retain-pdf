@@ -193,6 +193,59 @@ def scale_point_list(value: list, scale_x: float, scale_y: float) -> list:
     return scaled
 
 
+def _scanned_page_indices_for_pdf(source_pdf_path: Path | None) -> set[int]:
+    if source_pdf_path is None or not Path(source_pdf_path).is_file():
+        return set()
+    try:
+        import fitz
+    except Exception:
+        return set()
+    scanned: set[int] = set()
+    try:
+        with fitz.open(source_pdf_path) as pdf:
+            for page_idx in range(len(pdf)):
+                page = pdf[page_idx]
+                if not page.get_text("words"):
+                    scanned.add(page_idx)
+                    continue
+                page_area = max(float(page.rect.width) * float(page.rect.height), 1.0)
+                page_width = max(float(page.rect.width), 1.0)
+                try:
+                    infos = list(page.get_image_info(hashes=False, xrefs=False))
+                except Exception:
+                    infos = []
+                wide_rects: list[fitz.Rect] = []
+                is_large = False
+                for info in infos:
+                    try:
+                        rect = fitz.Rect(info.get("bbox")) & page.rect
+                    except Exception:
+                        continue
+                    if rect.is_empty:
+                        continue
+                    area = max(0.0, rect.width) * max(0.0, rect.height)
+                    if area / page_area >= 0.75:
+                        is_large = True
+                        break
+                    if rect.width / page_width >= 0.60:
+                        wide_rects.append(rect)
+                if not is_large and len(wide_rects) >= 8:
+                    merged: list[fitz.Rect] = []
+                    for rect in sorted(wide_rects, key=lambda r: (round(r.y0, 3), round(r.x0, 3))):
+                        if merged and rect.y0 <= merged[-1].y1 + 1.0:
+                            merged[-1].include_rect(rect)
+                        else:
+                            merged.append(fitz.Rect(rect))
+                    covered = sum(max(0.0, r.width) * max(0.0, r.height) for r in merged)
+                    if covered / page_area >= 0.65:
+                        is_large = True
+                if is_large:
+                    scanned.add(page_idx)
+    except Exception:
+        return set()
+    return scanned
+
+
 def post_rescale_rebuild_paddle_text_geometry(
     document: dict,
     *,
@@ -200,7 +253,10 @@ def post_rescale_rebuild_paddle_text_geometry(
     tighten_text_bbox: TightenBBoxFn = tighten_paddle_text_bbox,
     source_pdf_path: Path | None = None,
 ) -> dict:
-    for page in document.get("pages", []) or []:
+    scanned_pages = _scanned_page_indices_for_pdf(source_pdf_path)
+    for page_order, page in enumerate(document.get("pages", []) or []):
+        page_index = int(page.get("page_index", page_order))
+        is_scanned_page = page_index in scanned_pages
         for block in page.get("blocks", []) or []:
             block_type = str(block.get("type", "") or "")
             sub_type = str(block.get("sub_type", "") or "")
@@ -218,16 +274,15 @@ def post_rescale_rebuild_paddle_text_geometry(
                 and str(line.get("bbox_precision", "") or "") == "provider_layout"
                 for line in block.get("lines", []) or []
             )
-            tightened_bbox = (
-                original_bbox
-                if has_provider_segment_bbox or has_provider_lines
-                else tighten_text_bbox(
+            if has_provider_segment_bbox or has_provider_lines or is_scanned_page:
+                tightened_bbox = original_bbox
+            else:
+                tightened_bbox = tighten_text_bbox(
                     bbox=original_bbox,
                     text=text,
                     block_type=block_type,
                     sub_type=sub_type,
                 )
-            )
             if tightened_bbox != original_bbox:
                 block["bbox"] = tightened_bbox
                 geometry = block.get("geometry")

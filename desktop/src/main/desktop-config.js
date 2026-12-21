@@ -406,10 +406,10 @@ function mergeDesktopConfig(currentConfig, payload = {}) {
   }
   if (typeof payload.developerConfig === "object" && payload.developerConfig !== null) {
     merged.developerConfig = { ...payload.developerConfig };
-    for (const key of ["renderConfig", "translationOptions"]) {
-      if (!hasOwn(payload, key) && hasOwn(payload.developerConfig, key)) {
-        merged[key] = { ...payload.developerConfig[key] };
-      }
+    // Keep renderConfig mirror compatibility, but never overwrite top-level
+    // camelCase task translationOptions with developerConfig's snake_case engine options.
+    if (!hasOwn(payload, "renderConfig") && hasOwn(payload.developerConfig, "renderConfig")) {
+      merged.renderConfig = { ...payload.developerConfig.renderConfig };
     }
   }
   if (hasOwn(payload, "firstRunCompleted")) {

@@ -6,7 +6,7 @@
 
 - Rust API 是参数契约入口，负责默认值、允许值和基础校验。
 - Python worker 只消费 Rust 写出的 stage spec，不再自己猜默认语义。
-- 新增渲染选项必须先更新这里、`API_SPEC.md`、Rust validation 和 stage spec 写入逻辑。
+- 新增渲染选项必须先更新这里、[渲染参数](../../doc/api/05-渲染/01-渲染参数.md)、Rust validation 和 stage spec 写入逻辑。
 
 ## 当前字段
 
@@ -78,9 +78,9 @@ Python 的 `pipeline_summary.json` 可以补充运行结果和诊断，但不应
 
 ## 能力与阶段覆写
 
-`GET /api/v1/capabilities` 返回 `render_engines.rpr_fit.available`，并按探测结果提供 `reason` 或 `node_version`。这是有正常鉴权、四秒子进程超时的离线探针，不安装依赖或触发资产下载。
+`GET /api/v1/capabilities` 返回 `render_engines.rpr_fit.available`，并按探测结果提供 `reason` 或 `node_version`。这是有正常鉴权、6 秒子进程超时的离线探针，不安装依赖或触发资产下载。
 
-创建任务、从文档翻译与 `retry-stage.overrides.render` 接收相同字段。原地重渲染发送 `stage="render"`、`create_new_job=false`，只提交修改项；与旧请求合并后校验，复用原 job 和译文。非法参数在替换旧 PDF 前拒绝。参见 [API 规格](./API_SPEC.md) 和 [渲染接入示例](../../doc/api/05-渲染/01-渲染参数.md)。
+创建任务、从文档翻译与 `retry-stage.overrides.render` 接收相同字段。原地重渲染发送 `stage="render"`、`create_new_job=false`，只提交修改项；与旧请求合并后校验，复用原 job 和译文。非法参数在替换旧 PDF 前拒绝。参见 [API 总入口](../../doc/core/api/index.md) 和 [渲染接入示例](../../doc/api/05-渲染/01-渲染参数.md)。
 
 ## 修改规则
 
@@ -89,7 +89,7 @@ Python 的 `pipeline_summary.json` 可以补充运行结果和诊断，但不应
 1. 更新 Rust `RenderInput` 默认值。
 2. 更新 Rust validation。
 3. 更新 stage spec 写入和 Python loader。
-4. 更新 `API_SPEC.md` 和本文档。
+4. 更新 [渲染参数](../../doc/api/05-渲染/01-渲染参数.md) 和本文档。
 5. 至少增加一个 Rust validation 测试或 stage spec 测试。
 
 不要让 Python 默默接受未知值并回退默认值。未知值应在 Rust API 层直接返回 `400`，这样前端问题能尽早暴露。

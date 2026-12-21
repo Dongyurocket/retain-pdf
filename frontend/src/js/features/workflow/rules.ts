@@ -64,7 +64,7 @@ export function buildDeveloperConfigWithDefaults({
     topP: boundedNumber(source.topP, 1, 0, 1),
     maxRetries: nonNegativeInteger(source.maxRetries, 2),
     reasoningEffort: choice(source.reasoningEffort, ["auto", "disabled", "low", "medium", "high"], "auto"),
-    translationMode: choice(source.translationMode, ["sci", "fast", "precise"], "sci"),
+    translationMode: choice(source.translationMode, ["sci", "fast"], "sci"),
     contextMode: normalizeControlMode(source.contextMode, "needed"),
     glossaryMode: normalizeControlMode(source.glossaryMode, "matched"),
     memoryMode: choice(source.memoryMode, ["matched", "broad", "off"], "matched"),

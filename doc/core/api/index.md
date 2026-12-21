@@ -22,12 +22,16 @@
 }
 ```
 
-错误响应：
+错误响应（结构化错误额外返回 `error` 对象，如误传 Electron `safe:v1:` 密文时返回 HTTP 400 / `code: 40000` / `error.code: "encrypted_credential_rejected"`）：
 
 ```json
 {
   "code": 40000,
-  "message": "invalid request"
+  "message": "Encrypted desktop credentials cannot be used as API credentials",
+  "error": {
+    "code": "encrypted_credential_rejected",
+    "details": { "reason": "encrypted_credential_rejected" }
+  }
 }
 ```
 
@@ -69,11 +73,23 @@
 
 ```json
 {
+  "supports_desktop_credential_ref": true,
+  "desktop_credentials": {
+    "has_paddle_token": true,
+    "has_mineru_token": false,
+    "has_translation_api_key": true,
+    "ocr_env_refs": {
+      "paddle": "env:RETAIN_PADDLE_API_TOKEN",
+      "mineru": "env:RETAIN_MINERU_API_TOKEN"
+    },
+    "translation_env_ref": "env:RETAIN_TRANSLATION_API_KEY"
+  },
   "render_engines": {
     "rpr_fit": { "available": true, "node_version": "22.8.0" }
   },
   "ocr": {
     "scan_ocr_installed": false,
+    "scan_ocr_reason": "",
     "providers": {
       "mineru": { "max_bytes": 209715200, "max_pages": 600, "supports_auto_chunking": false },
       "paddle": { "max_bytes": 104857600, "max_pages": 999, "supports_auto_chunking": true }
@@ -83,17 +99,17 @@
 }
 ```
 
+- `supports_desktop_credential_ref` / `desktop_credentials`：返回脱敏凭证就绪状态与允许的 `env:` 凭证引用名，严格不含明文密钥。
 - `rpr_fit.available=false` 时提供 `reason`；可用时提供 `node_version`。探针复用渲染运行时解析器，检查 rendering-engine、npm 依赖与 Node ≥22.8。
-- `scan_ocr_installed` 仅表示可发现 `rapidocr` 与 `onnxruntime`，不保证模型文件已下载。
-- `ocr.providers` 以当前 Provider 目录为键，限额来自生效配置；`0` 表示未配置限额，非内置 Provider 默认返回零限额且无自动分片。
-- Paddle 默认支持本地大文件自动分片，整文件字节限额可按请求条件豁免，页数限制仍生效。条件为 `book` / `translate` 本地上传、无选页、无自定义 Paddle API URL，且未选 `transport=official_cli`。前端按能力响应提示和校验，服务端作最终校验。
-- 探针只读、离线，子进程超时四秒；失败时返回不可用状态，并保留 Provider 限额与资产状态，不安装依赖或触发下载。
+- `scan_ocr_installed` 表示已按当前 Python ABI 发现 `rapidocr` 与 `onnxruntime`；不可用时 `scan_ocr_reason` 返回诊断原因（如 `python_abi_mismatch`）。
+- `ocr.providers` 以当前 Provider 目录为键，限额来自生效配置；`0` 表示未配置限额，非内置 Provider 默认返回零限额且无自动分片。Paddle 在 `book` / `translate` 本地上传、无选页、无自定义 Paddle API URL 且 `options.transport != "official_cli"` 时支持自动分片并豁免整文件字节限制（页数限制仍生效）。
+- 探针只读、离线，子进程超时 6 秒；失败时返回不可用状态，并保留 Provider 限额、凭证摘要与资产状态，不安装依赖或触发下载。
 
 运行资产独立接口：
 
 - `GET /api/v1/runtime-assets`：与 `capabilities.runtime_assets` 相同视图，含 `downloads_enabled` 和 `assets[]`。
-- `POST /api/v1/runtime-assets/download`：触发后台补齐，正常鉴权；只有服务端设置 `RETAIN_PDF_RUNTIME_ASSETS=download` 才允许下载。
-- 资产项含 `id`、`title`、`version`、`source`、`state`、`bytes_done`、`bytes_total`、`error`。状态为 `bundled` / `ready` / `missing` / `downloading` / `failed`。下载接口不接收客户端 URL 或文件路径。
+- `POST /api/v1/runtime-assets/download`：触发后台补齐，正常鉴权，可选请求体 `{"asset_ids": ["rpr_fit"]}`；省略请求体时补齐缺失的核心资产。
+- 资产项含 `id`、`title`、`version`、`optional`、`downloadable`、`source`、`state`、`bytes_done`、`bytes_total`、`error`（`state` 为 `bundled` / `ready` / `missing` / `downloading` / `failed`）。核心资产（`fonts`、`typst`）需 `RETAIN_PDF_RUNTIME_ASSETS=download`；可选资产（`rpr_fit`、`scan_ocr`）需 `RETAIN_PDF_OPTIONAL_ASSETS=on_demand`（桌面端默认启用）且显式请求。下载由服务端固定清单与校验控制，不接收客户端 URL 或路径。
 
 ## 3. 图书馆接口
 
@@ -213,11 +229,11 @@
   "translation": {
     "mode": "sci",
     "math_mode": "direct_typst",
-    "model": "deepseek-v4-flash",
+    "model": "deepseek-flash",
     "base_url": "https://api.deepseek.com/v1",
     "api_key": "sk-xxxx",
-    "batch_size": 8,
-    "workers": 50,
+    "batch_size": 1,
+    "workers": 0,
     "options": {
       "engine": "classic",
       "tables": "off",
@@ -249,260 +265,33 @@
 - `translate`：OCR -> Normalize -> Translate
 - `render`：基于已有任务 artifact 重跑渲染
 
-`translation.mode` 支持 `fast` / `sci` / `precise`，其中 `precise` 对可疑 OCR 块启用 LLM 分类；它与 `options.engine=classic|agent` 独立。`translation.url` 支持 Full URL，`base_url` 与 `url` 至少提供一个。完整选项见 [翻译参数](../../api/04-翻译/01-翻译参数.md)。
+跨层默认值已统一为 `ocr.provider="paddle"`、`render.render_mode="auto"`、`translation.mode="sci"`、`translation.batch_size=1`、`body_font_size_factor=0.95`、`body_leading_factor=1.08`。`translation.workers=0`（自动）按目标地址解析：官方 `api.deepseek.com` 为 `64`，公网第三方/中转站为 `16`，本地/私网地址为 `4`。`translation.reasoning_effort` 经白名单校验（`auto`/`disabled`/`none`/`low`/`medium`/`high`），`disabled` 在翻译客户端按模型族映射而非直发非法字面量。5 项死配置/负收益项（`classify_batch_size`、`translation.mode="precise"`、`toc_context="rules"`、MinerU `extra_formats`、`compile_workers`）已从前端 UI 退场，仅保留 API 向后兼容。`translation.mode` 默认为 `sci`（开启领域推断），与 `options.engine=classic|agent` 独立。`translation.url` 支持 Full URL，`base_url` 与 `url` 至少提供一个。`ocr.credential_ref` 与 `translation.credential_ref` 支持白名单 `env:` 凭证引用（如 `env:RETAIN_PADDLE_API_TOKEN`、`env:RETAIN_MINERU_API_TOKEN`、`env:RETAIN_TRANSLATION_API_KEY`），服务端解析后不会在 `jobs.db` 落盘明文密钥，并拒绝传入 `safe:v1:` 桌面密文。`runtime.timeout_seconds` 默认 `1800`，对超过 40 页的 `book` / `translate` 任务按 `min(page_count * 45, 14400)` 自动放宽。完整选项见 [翻译参数](../../api/04-翻译/01-翻译参数.md)。
 
 `render.engine=typst|rpr_fit` 与 `render_mode` 分开配置，清理策略支持 `typst_fill`。`toc_mode`、`symbol_replace`、`rpr_font_weight` 缺省分别继承 worker 的 `RETAIN_TOC_MODE`、`RETAIN_SYMBOL_REPLACE`、`RETAIN_RPR_PDF_FONT_WEIGHT`，无环境覆盖时为 `reflow` / `true` / `300`；显式 `false` 保留。详见 [渲染参数](../../api/05-渲染/01-渲染参数.md) 与 [权威契约](../../../backend/rust_api/RENDER_OPTIONS_CONTRACT.md)。
 
-阶段恢复：
+任务取消与阶段恢复：
 
-- `POST /api/v1/jobs/{job_id}/rerun`
-- `GET /api/v1/jobs/{job_id}/stage-actions`
-- `POST /api/v1/jobs/{job_id}/retry-stage`
-- `GET /api/v1/jobs/{job_id}/resume-plan`
-- `POST /api/v1/jobs/{job_id}/resume`
-- 有 `translations_dir + source_pdf` 时，复用原 `job_id` 原地重渲染并替换渲染产物
-- 只有 `normalized_document_json + source_pdf` 时，创建新的 `book` 恢复任务
-- `workflow=translate` + `source.artifact_job_id`：复用 OCR checkpoint
-- `workflow=book` + `source.artifact_job_id`：复用 OCR checkpoint 后继续翻译并渲染
-- `workflow=render` + `source.artifact_job_id`：复用翻译产物后只重跑渲染
+- `POST /api/v1/jobs/{job_id}/cancel`：请求取消排队或运行中的任务，并向 OCR 子任务传播取消；返回落库后的真实任务状态（若任务在竞态窗口内已进入终态，不伪造为 `canceled`）。
+- `POST /api/v1/jobs/{job_id}/rerun` / `POST /api/v1/jobs/{job_id}/resume` / `GET /api/v1/jobs/{job_id}/resume-plan`：按可复用产物从断点恢复；有 `translations_dir + source_pdf` 时复用原 `job_id` 原地重渲染（备份上一版 PDF 为 `*.previous.pdf`），仅有 `normalized_document_json + source_pdf` 时创建新的 `book` 恢复任务。
+- `GET /api/v1/jobs/{job_id}/stage-actions` / `POST /api/v1/jobs/{job_id}/retry-stage`：主动按阶段重试。`stage="render"` + `create_new_job=false` + `overrides.render` 执行原地重渲染；`stage="translate"` 支持传 `bypass_cache=true`（或 `overrides.translation.options.bypass_cache=true`）跳过旧翻译缓存；`stage="ocr"` + `create_new_job=true` + `force_full_reprocess=true` 执行彻底重跑（强制 `ocr.no_cache=true` 与 `translation.options.bypass_cache=true`，恢复原始选页范围 `original_page_ranges`），支持 `mode="from_stage"`（按原任务快照）与 `mode="current_settings"`（传入完整 `overrides.{ocr,translation,render}` 按当前设置重跑）。完整请求示例见 [stage-actions](../../api/06-阶段操作/01-stage-actions.md) 与 [retry-stage](../../api/06-阶段操作/02-retry-stage.md)。
+- 复用已有产物新建任务：`workflow=translate|book|render` 配合 `source.artifact_job_id`。
 
-`/resume` 当前复用 `/rerun` 的恢复执行契约；`/resume-plan` 用于前端先展示“会从哪里恢复、会复用哪些产物、会重跑哪些阶段”。
-
-主动阶段重试：
-
-`GET /api/v1/jobs/{job_id}/stage-actions`
-
-返回每个阶段当前是否能主动重跑。前端按钮优先读这个接口，不要自己猜可重试阶段。
-
-```json
-{
-  "job_id": "job-id",
-  "stages": [
-    {
-      "stage": "translation",
-      "label": "重试翻译",
-      "can_retry": true,
-      "disabled_reason": "",
-      "will_reuse": ["source_pdf", "ocr_result"],
-      "will_rerun": ["translation", "render"],
-      "danger": false,
-      "action": {
-        "method": "POST",
-        "url": "/api/v1/jobs/job-id/retry-stage",
-        "body": {
-          "stage": "translation",
-          "mode": "from_stage",
-          "create_new_job": true
-        }
-      }
-    }
-  ]
-}
-```
-
-`POST /api/v1/jobs/{job_id}/retry-stage`
-
-```json
-{
-  "stage": "render",
-  "mode": "from_stage",
-  "create_new_job": true,
-  "overrides": {
-    "render": {
-      "compile_workers": 8
-    }
-  }
-}
-```
-
-返回新任务或原地任务的 `job_id`。前端拿到响应后直接按返回的 `job_id`
-进入 `GET /jobs/{job_id}` 和 `GET /jobs/{job_id}/events` 轮询。
-
-已有译文只调排版时，发送 `stage="render"`、`create_new_job=false` 和变更的 `overrides.render` 字段；与原任务参数合并校验后原地替换渲染产物。OCR / 翻译重试仍创建新任务。
-
-## 6. 任务查询与事件
+## 6. 任务查询、事件与诊断
 
 任务查询：
 
 - `GET /api/v1/jobs?limit=20&offset=0&status=&workflow=&provider=`
-- `GET /api/v1/jobs/{job_id}`
+- `GET /api/v1/jobs/{job_id}`：返回任务快照（核心字段：`job_id`、`workflow`、`status`、`display_stage`、`stage`、`stage_detail`、`progress`、`stage_snapshot`、`background_snapshots`、`stages`、`timestamps`、`request_payload`、`actions`、`artifacts`、`artifacts_display`、`book_summary`、`contracts`、`ocr_job`、`runtime`、`failure`、`failure_diagnostic`、`normalization_summary`、`glossary_summary`、`invocation`、`log_tail`）。
 
-详情重点字段：
+事件流：
 
-- `job_id`
-- `workflow`
-- `status`
-- `stage`
-- `stage_detail`
-- `progress`
-- `timestamps`
-- `request_payload`
-- `actions`
-- `artifacts`
-- `artifacts_display`
-- `book_summary`
-- `contracts`
-- `ocr_job`
-- `runtime`
-- `failure`
-- `failure_diagnostic`
-- `normalization_summary`
-- `glossary_summary`
-- `invocation`
-- `log_tail`
+- `GET /api/v1/jobs/{job_id}/events?limit=200&offset=0`（主任务事件流会合并 OCR 子任务页进度，完成后保留历史事件）。
+- 前端稳定读取规则：主状态读 `display_stage`（`ocr` / `translation` / `render`）且仅消费 `lane="main"`（`background` / `artifact` / `diagnostic` 不覆盖主状态卡）；子阶段读 `substage`；进度条读 `progress.{unit,current,total,percent}`；排序优先 `seq`；`stage` 为后端内部阶段名，`message` / `stage_detail` 仅作展示文案。完整事件与子阶段枚举见 [事件总览](../../api/02-进度事件/01-事件总览.md)、[display_stage 与 lane](../../api/02-进度事件/02-display-stage与lane.md) 和 [阶段事件与失败协议](../rust_api/11-%E9%98%B6%E6%AE%B5%E4%BA%8B%E4%BB%B6%E4%B8%8E%E5%A4%B1%E8%B4%A5%E5%8D%8F%E8%AE%AE.md)。
 
-事件：
+失败诊断与断点恢复计划：
 
-`GET /api/v1/jobs/{job_id}/events?limit=200&offset=0`
-
-前端应消费的稳定字段：
-
-- `stage`
-- `substage`
-- `lane`
-- `stage_detail`
-- `event_type`
-- `raw_event_type`
-- `progress`
-- `message`
-- `payload`
-
-其中：
-
-- `stage`：公共展示阶段，当前只按 `ocr` / `translation` / `render` / `done` 理解。
-- `substage`：机器可读子阶段。
-- `lane`：事件所属通道，主状态卡只消费 `main`。
-- `progress`：唯一推荐进度对象。
-- `message`：只给人看，前端不要靠它判断阶段。
-
-`stage` 枚举：
-
-- `ocr`
-- `translation`
-- `render`
-- `done`
-
-`substage` 是机器可读子阶段，例如：
-
-- `ocr_processing`
-- `translation_batches`
-- `translation_tail_retry`
-- `continuation_review`
-- `page_policies`
-- `domain_inference`
-- `garbled_repair`
-- `agent_repair`
-- `final_untranslated_recovery`
-- `render_prepare`
-- `render_prewarm`
-- `render_pages`
-- `render_compile`
-
-`lane` 可为：
-
-- `main`：主状态卡可展示。
-- `background`：后台预热或缓存构建，不应覆盖主状态。
-- `artifact`：产物发布。
-- `diagnostic`：诊断信息。
-
-`event_type` 可为：
-
-- `progress`
-- `artifact`
-- `terminal`
-- `error`
-- `diagnostic`
-
-`progress` 对象：
-
-```json
-{
-  "unit": "page",
-  "current": 37,
-  "total": 142,
-  "percent": 26.056338028169012
-}
-```
-
-`progress_unit` 可为：
-
-- `page`
-- `batch`
-- `step`
-- `percent`
-- `none`
-
-兼容说明：
-
-- API 输出中的 `progress_current` / `progress_total` / `progress_unit` 是内部兼容字段，默认不序列化；前端优先读 `progress`。
-- `message` 只给人看，前端不要靠它判断阶段。
-- Python 原始事件里的 `user_stage` 不作为公共 API 字段暴露；排障时看 `payload.raw_user_stage`。
-
-主任务事件流会合并 OCR 子任务页进度。任务完成后仍保留历史事件。
-
-前端接入最小规则：
-
-1. 状态卡阶段只认 `stage`。
-2. 子阶段卡片只认 `substage`。
-3. 进度条只认 `progress.unit/current/total/percent`。
-4. 后台预热、缓存、并行渲染准备类事件如果 `lane != "main"`，不能覆盖主状态卡。
-5. 事件排序优先读 `seq`，没有 `seq` 时再用 `created_at`。
-
-失败诊断：
-
-`GET /api/v1/jobs/{job_id}/diagnostics`
-
-返回稳定字段：
-
-```json
-{
-  "failed_stage": "translation",
-  "failed_substage": "continuation_review",
-  "summary": "翻译阶段超时",
-  "detail": "provider timed out",
-  "suggestion": "从断点恢复任务",
-  "retryable": true,
-  "resume_available": true,
-  "render_diagnostics": {
-    "typst_cover_fallback_pages": {
-      "count": 2,
-      "head": [2, 5],
-      "tail": []
-    },
-    "typst_cover_fallback_items": {
-      "count": 3,
-      "head": ["p002-b002", "p005-b004", "p005-b007"],
-      "tail": []
-    }
-  }
-}
-```
-
-`render_diagnostics` 是可选字段，只在 `artifacts/pipeline_summary.json`
-包含渲染诊断时返回。它用于排查物理删除失败后哪些页或 block
-走了 Typst 白底兜底，不表示任务失败。
-
-断点恢复计划：
-
-`GET /api/v1/jobs/{job_id}/resume-plan`
-
-```json
-{
-  "can_resume": true,
-  "job_id": "job-id",
-  "from_stage": "render",
-  "resume_workflow": "render",
-  "reuses_artifacts": ["source_pdf", "translations_dir", "normalized_document_json"],
-  "reruns_stages": ["rendering"],
-  "reason": null
-}
-```
-
-执行恢复：
-
-`POST /api/v1/jobs/{job_id}/resume`
-
-响应同 `POST /api/v1/jobs/{job_id}/rerun`，返回 `JobSubmissionView`。
+- `GET /api/v1/jobs/{job_id}/diagnostics`：返回结构化失败摘要（`failed_stage`、`failed_substage`、`summary`、`detail`、`suggestion`、`retryable`、`resume_available`）以及可选 `render_diagnostics`（记录物理删字失败后走 Typst 白底兜底的页与 block，不表示任务失败）。详见 [失败结构](../../api/08-调试诊断/01-失败结构.md)。
+- `GET /api/v1/jobs/{job_id}/resume-plan` / `POST /api/v1/jobs/{job_id}/resume`：查询可复用的阶段与产物并触发断点恢复。
 
 ## 7. 产物与下载
 
@@ -664,105 +453,14 @@ PDF 元数据：
 
 ## 10. 术语表接口
 
-- `POST /api/v1/glossaries/parse-csv`
-- `POST /api/v1/glossaries`
-- `GET /api/v1/glossaries`
-- `GET /api/v1/glossaries/{glossary_id}`
-- `PUT /api/v1/glossaries/{glossary_id}`
-- `DELETE /api/v1/glossaries/{glossary_id}`
+- `POST /api/v1/glossaries/parse-csv` / `POST /api/v1/glossaries/parse-xlsx` / `POST /api/v1/glossaries/import`
+- `POST /api/v1/glossaries` / `GET /api/v1/glossaries`
+- `GET /api/v1/glossaries/{glossary_id}` / `PUT /api/v1/glossaries/{glossary_id}` / `DELETE /api/v1/glossaries/{glossary_id}`
+- `GET /api/v1/glossaries/{glossary_id}/export.csv`
 
-术语表用于前端做“自定义词汇表”：
+支持 `level`（`preserve` 强制保留原文 / `canonical` 强制固定译法 / `preferred` 软性偏好）与 `match_mode`（`exact` / `case_insensitive` / `regex`）；任务提交时通过 `translation.glossary_id` 引用命名术语表或通过 `translation.glossary_entries` 传内联条目。完整条目字段、CSV 中英文表头别名与请求示例见 [术语表](../../api/04-翻译/03-术语表.md)。
 
-- 不翻译，保留原文：`level=preserve`
-- 专业词汇固定译法：`level=canonical`
-- 软性偏好译法：`level=preferred`
-
-表格行字段：
-
-```json
-{
-  "source": "Hartree-Fock",
-  "target": "Hartree-Fock",
-  "level": "preserve",
-  "match_mode": "case_insensitive",
-  "context": "",
-  "note": "方法名，保留英文"
-}
-```
-
-字段说明：
-
-- `source`：原文词条，必填。
-- `target`：目标译文。`level=preserve` 时可为空，后端会自动设为 `source`。
-- `level`：
-  - `preserve`：强制保留，不翻译。
-  - `canonical`：强制使用固定译法。
-  - `preferred`：提示模型优先这样翻译，不保证强制命中。
-- `match_mode`：
-  - `exact`：默认精确匹配。
-  - `case_insensitive`：忽略大小写。
-  - `regex`：正则匹配。
-- `context`：可选，只在附近上下文包含该词时生效。
-- `note`：备注，只给前端和 prompt 说明用。
-
-创建术语表：
-
-```http
-POST /api/v1/glossaries
-```
-
-```json
-{
-  "name": "量子化学术语",
-  "entries": [
-    {
-      "source": "Hartree-Fock",
-      "target": "",
-      "level": "preserve",
-      "match_mode": "case_insensitive",
-      "note": "保留英文"
-    },
-    {
-      "source": "density functional theory",
-      "target": "密度泛函理论",
-      "level": "canonical",
-      "match_mode": "case_insensitive",
-      "note": "固定专业译法"
-    }
-  ]
-}
-```
-
-更新术语表：
-
-```http
-PUT /api/v1/glossaries/{glossary_id}
-```
-
-请求体同创建接口。后端按整个 `entries` 数组替换。
-
-CSV 解析：
-
-```http
-POST /api/v1/glossaries/parse-csv
-```
-
-```json
-{
-  "csv_text": "原词,译文,类型,匹配模式,备注\nHartree-Fock,,保留,忽略大小写,保留英文\nDFT,密度泛函理论,专业译法,忽略大小写,固定译法\n"
-}
-```
-
-CSV 表头支持英文和中文别名：
-
-- 原词：`source/src/term/original/原词/原文/术语`
-- 译文：`target/translation/translated/译文/翻译/目标译文`
-- 类型：`level/mode/action/类型/模式/动作`
-- 匹配模式：`match/match_mode/匹配/匹配模式`
-- 备注：`note/comment/备注/说明`
-- 上下文：`context/上下文/语境`
-
-任务提交时可通过 `translation.glossary_id` 引用命名术语表，也可通过 `translation.glossary_entries` 传 inline 条目。
+> 文档库、合集、全文检索、资产与 AI 会话等图书馆数据层路由（`/api/v1/documents/**`、`/api/v1/collections/**`、`/api/v1/search`、`/api/v1/assets/**`、`/api/v1/ai/conversations/**`）详见 [图书馆数据层 API](../frontend/frontend-library-api.md)。
 
 ## 11. Provider 校验
 
@@ -789,22 +487,7 @@ CSV 表头支持英文和中文别名：
 
 ## 13. 存储与所有权
 
-后端是书籍、PDF、产物和封面的唯一真源。前端不持久化真实文件。
-
-主要存储：
-
-- `DATA_ROOT/uploads/`：上传文件
-- `DATA_ROOT/jobs/{job_id}/`：任务工作目录
-- `DATA_ROOT/downloads/`：下载缓存
-- `DATA_ROOT/db/jobs.db`：SQLite 数据库
-
-SQLite 主要表：
-
-- `uploads`：源文件名、源 PDF 大小、页数
-- `jobs`：任务状态、阶段、进度、时间戳、请求/runtime 状态
-- `artifacts`：任务产物路径和缓存的书籍展示元数据
-- `job_artifact_entries`：规范化产物 manifest
-- `events`：完整历史进度流
+后端是书籍、PDF、产物和封面的唯一真源，前端不持久化真实文件。数据目录（`DATA_ROOT/{uploads,jobs,downloads,runtime-assets,db/jobs.db}`）、SQLite 表结构及凭证脱敏落盘边界详见 [存储结构](./storage.md)。
 
 ## 14. 专题文档
 

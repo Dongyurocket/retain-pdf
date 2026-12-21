@@ -30,7 +30,15 @@ pub fn persist_job_with_resources(
     let mut current = job.clone();
     restore_previous_output_on_failure(&mut current, data_root);
     current.sync_runtime_state();
-    db.save_job(&current)?;
+    let is_terminal = matches!(
+        current.status,
+        JobStatusKind::Succeeded | JobStatusKind::Failed | JobStatusKind::Canceled
+    );
+    if is_terminal {
+        db.save_job(&current)?;
+    } else {
+        db.save_job_runtime_progress(&current)?;
+    }
     emit_job_events_best_effort(db, data_root, output_root, previous.as_ref(), &current);
     Ok(())
 }
@@ -131,6 +139,47 @@ mod previous_output_tests {
         assert_eq!(
             success.artifacts.unwrap().output_pdf.as_deref(),
             Some("new.pdf")
+        );
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn persist_job_skips_artifact_entries_while_non_terminal_and_syncs_on_terminal() {
+        let root = std::env::temp_dir().join(format!(
+            "retainpdf-nonterminal-artifacts-{}",
+            fastrand::u64(..)
+        ));
+        let data_root = root.join("data");
+        let output_root = data_root.join("jobs");
+        let rendered_dir = output_root.join("job-nt").join("rendered");
+        fs::create_dir_all(&rendered_dir).unwrap();
+        let output_pdf = rendered_dir.join("out.pdf");
+        fs::write(&output_pdf, b"%PDF-1.7").unwrap();
+        let db = crate::db::Db::new(data_root.join("db").join("jobs.db"), data_root.clone());
+        db.init().unwrap();
+
+        let mut job = JobSnapshot::new("job-nt".into(), CreateJobInput::default(), Vec::new());
+        job.status = JobStatusKind::Running;
+        job.artifacts = Some(JobArtifacts {
+            job_root: Some(output_root.join("job-nt").to_string_lossy().into_owned()),
+            output_pdf: Some(output_pdf.to_string_lossy().into_owned()),
+            ..JobArtifacts::default()
+        });
+
+        super::persist_job_with_resources(&db, &data_root, &output_root, &job).unwrap();
+        assert!(
+            db.list_job_artifact_entries("job-nt").unwrap().is_empty(),
+            "non-terminal runtime persist must skip full artifact stat + table rewrite"
+        );
+
+        job.status = JobStatusKind::Succeeded;
+        super::persist_job_with_resources(&db, &data_root, &output_root, &job).unwrap();
+        let entries = db.list_job_artifact_entries("job-nt").unwrap();
+        assert!(
+            entries
+                .iter()
+                .any(|item| item.artifact_key == "translated_pdf"),
+            "terminal persist must sync job_artifact_entries"
         );
         fs::remove_dir_all(root).ok();
     }

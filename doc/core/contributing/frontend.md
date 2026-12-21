@@ -3,7 +3,6 @@
 ## 目录边界
 
 - `frontend/`：生产前端，index / reader / detail 三页 React SPA（`src/pages/`），esbuild + Tailwind 4 构建；也是桌面 bundle 的输入。
-- `frontend-react/`：新 React 前端迁移区，当前不直接替代 `frontend/`。
 - `desktop/`：Electron 桌面端打包。
 - `desktop/app/frontend/**`：桌面端实际读取的前端 bundle，不应该作为主要编辑入口。
 
@@ -15,15 +14,6 @@
 cd frontend
 python3 -m http.server 40001 --bind 0.0.0.0
 ```
-
-React 迁移区如需单独启动：
-
-```bash
-cd frontend-react
-npm run dev
-```
-
-默认端口：`40002`。该入口仍是迁移区，不直接替代生产 `frontend/`。
 
 默认端口：
 
@@ -45,8 +35,8 @@ npm --prefix desktop run verify-frontend-sync
 
 ## 改动规则
 
-- 设置中心 Tab 为 `api`、`translation`、`rendering`、`runtime`、`glossary`、`appearance`、`update`；保留既有 DOM ID、data 属性与 `forceMount + hidden` 契约。
-- 新参数应贯通持久化、桌面配置、新建任务、书架翻译和阶段重试；渲染表单仅提交差异 overrides，原地重渲染使用 `stage=render`、`create_new_job=false`；按当前翻译设置重试时显式覆盖当前翻译配置。
+- 设置中心 Tab 为 `api`、`translation`、`rendering`、`runtime`、`glossary`、`appearance`、`update`；保留既有 DOM ID、data 属性与 `forceMount + hidden` 契约。可选运行资产（`rpr_fit`、`scan_ocr`）的按需安装 UI 统一复用 `OptionalAssetInstallControl.tsx`。
+- 新参数应贯通持久化、桌面配置、新建任务、书架翻译和阶段重试；渲染表单仅提交差异 overrides，原地重渲染使用 `stage=render`、`create_new_job=false`；按当前翻译设置重试时显式覆盖当前翻译配置；状态卡彻底重跑双模式（`mode="current_settings"` / `"from_stage"`）均携带 `stage=ocr` 与 `force_full_reprocess=true` 并保留原始 `page_ranges`。
 - 引擎可用性和 OCR 限额优先读 `/api/v1/capabilities`，提交前检查实际使用的引擎；服务端负责最终校验。
 - 首页与阅读器收藏共同使用服务端 favorites CRUD；AI 问答走 `/api/v1/ai/ask`，新代码不消费已废弃的 `fetchReaderAiChat`。
 
@@ -54,7 +44,6 @@ npm --prefix desktop run verify-frontend-sync
 - UI 逻辑优先放到现有 feature/controller/view 模块，不要把新流程塞回一个大入口文件。
 - 新增下载、reader、状态卡、术语表能力时，确认桌面端 bundle 也能通过 `npm --prefix desktop run verify-frontend-sync`。
 - 前端需要新增 API 字段时，先确认后端是否有稳定 view/projection，不要让前端从内部 payload、raw artifact 或数据库字段里猜。
-- `frontend-react/` 的改动应明确是迁移区能力，除非 PR 目标就是切换生产入口。
 
 ## 常用检查
 

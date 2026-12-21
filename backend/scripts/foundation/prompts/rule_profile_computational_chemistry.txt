@@ -19,4 +19,3 @@ Computational chemistry rule profile:
 - Preserve figure/table references and numbering exactly as in the original text.
 - Translate parentheses content and inline explanations unless they are code or identifiers.
 - Do not interpret, optimize, or rewrite input templates; treat them as immutable blocks.
-- If a segment cannot be confidently interpreted, mark it as [possibly inaccurate] rather than guessing.

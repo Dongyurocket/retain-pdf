@@ -161,7 +161,7 @@ def review_translation_item(
         return TranslationQualityReport(issues=issues, reviewed_item_count=1)
 
     issues.extend(_review_translated_text(item, item_id, source_text, translated_text))
-    if not is_direct_math_mode(item):
+    if not is_direct_math_mode(item) or placeholders(source_text) or placeholders(translated_text):
         issues.extend(review_placeholders(item_id, source_text, translated_text))
     issues.extend(_review_glossary_terms(item_id, source_text, translated_text, normalized_glossary))
     return TranslationQualityReport(issues=issues, reviewed_item_count=1)

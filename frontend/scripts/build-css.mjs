@@ -7,7 +7,7 @@
 //
 // 兼容：仍写一份 styles.css = home 的副本，避免外部脚本/文档旧路径立刻挂掉。
 
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -47,7 +47,7 @@ function runOne(entry, { watchMode = false } = {}) {
 }
 
 if (watch) {
-  // 并行 watch 三个入口
+  // 并行 watch 所有入口（禁止 spawnSync 阻塞后续入口）
   const kids = ENTRIES.map((entry) => {
     const args = [
       "tailwindcss",
@@ -58,25 +58,68 @@ if (watch) {
       "--watch",
     ];
     console.log(`[build-css:watch] ${entry.in} → ${entry.out}`);
-    return spawnSync("npx", args, {
+    return spawn("npx", args, {
       cwd: ROOT,
       stdio: "inherit",
       shell: process.platform === "win32",
     });
   });
-  process.exit(kids.some((k) => k.status !== 0) ? 1 : 0);
-}
 
-for (const entry of ENTRIES) {
-  runOne(entry);
-}
+  let shuttingDown = false;
+  const stopAll = (signal = "SIGTERM") => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    for (const kid of kids) {
+      if (kid.exitCode === null && !kid.killed) {
+        try {
+          kid.kill(signal);
+        } catch {
+          // ignore already-exited child
+        }
+      }
+    }
+  };
 
-// 兼容旧路径 styles.css（= 主页包）
-const homeOut = join(ROOT, "dist/css/home.css");
-const legacyOut = join(ROOT, "styles.css");
-if (existsSync(homeOut)) {
-  copyFileSync(homeOut, legacyOut);
-  console.log("[build-css] styles.css ← dist/css/home.css (compat)");
-}
+  process.on("SIGINT", () => {
+    stopAll("SIGINT");
+    process.exit(0);
+  });
+  process.on("SIGTERM", () => {
+    stopAll("SIGTERM");
+    process.exit(0);
+  });
 
-console.log("[build-css] done");
+  let remaining = kids.length;
+  let failed = false;
+  for (const kid of kids) {
+    kid.on("error", (err) => {
+      console.error(`[build-css:watch] failed to spawn watcher: ${err.message}`);
+      failed = true;
+      stopAll("SIGTERM");
+    });
+    kid.on("exit", (code) => {
+      if (code && code !== 0) {
+        failed = true;
+        stopAll("SIGTERM");
+      }
+      remaining -= 1;
+      if (remaining <= 0) {
+        process.exit(failed ? 1 : 0);
+      }
+    });
+  }
+} else {
+  for (const entry of ENTRIES) {
+    runOne(entry);
+  }
+
+  // 兼容旧路径 styles.css（= 主页包）
+  const homeOut = join(ROOT, "dist/css/home.css");
+  const legacyOut = join(ROOT, "styles.css");
+  if (existsSync(homeOut)) {
+    copyFileSync(homeOut, legacyOut);
+    console.log("[build-css] styles.css ← dist/css/home.css (compat)");
+  }
+
+  console.log("[build-css] done");
+}

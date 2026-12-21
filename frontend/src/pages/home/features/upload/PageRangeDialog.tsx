@@ -107,13 +107,14 @@ export function PageRangeDialog() {
                     ) : null}
                   </select>
                 </label>
-                <SelectField label="本次翻译模式" value={overrides.translationMode || ""} choices={[["", "沿用全局设置"], ["sci", "科技学术"], ["fast", "快速翻译"], ["precise", "精确翻译"]]}
+                <SelectField label="本次翻译模式" value={overrides.translationMode || ""} choices={[["", "沿用全局设置"], ["sci", "学术科技"], ["fast", "快速通用"]]}
                   onChange={(translationMode) => update({ translationMode: translationMode || undefined })} />
                 <SelectField label="本次排版引擎" value={overrides.renderConfig?.engine || ""} onChange={(engine) => update({ renderConfig: engine ? { engine } : {} })}>
                   <option value="">沿用全局设置</option><option value="typst">Typst</option>
                   <option value="rpr_fit" disabled={!rprAvailable}>精准排版引擎{rprAvailable ? "" : "（不可用）"}</option>
                 </SelectField>
-                {!rprAvailable || overrides.renderConfig?.engine === "rpr_fit" ? <p className="credential-dialog-note">{rprReason}</p> : null}
+                {!rprAvailable ? <p className="credential-dialog-note">{rprReason}</p> : null}
+                {rprAvailable && overrides.renderConfig?.engine === "rpr_fit" ? <p className="credential-dialog-note">精准排版引擎仅支持思源宋体，且不支持双语对照与指定页码范围（选页将自动回退 Typst）。</p> : null}
                 <SettingDisclosure title="高级任务选项">
                   <ToggleField label="仅翻译暂不渲染" value={overrides.workflow === "translate"} onChange={(translateOnly) => update({ workflow: translateOnly ? "translate" : undefined })} />
                 </SettingDisclosure>

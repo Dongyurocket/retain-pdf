@@ -12,9 +12,9 @@ PDF 保留排版翻译全栈项目（扫描/图片型 PDF、复杂行内公式�
 ## 常用命令（陷阱与入口）
 
 - **Rust API**：`cd backend/rust_api`，以绝对路径设 `RUST_API_DATA_ROOT`、`RUST_API_SCRIPTS_DIR` 后 `cargo run`；改动跑 `python backend/rust_api/scripts/check_architecture.py`。
-- **生产前端（`frontend/`）**：`npm --prefix frontend run build`（产出 `dist/css/{home,detail,reader,reader-legacy}.css` + JS + 版本戳；`styles.css` 仅兼容副本）、`typecheck`、`test`、`visual:check`。改 `frontend/src/**` 后执行 `npm --prefix desktop run sync-frontend` 与 `verify-frontend-sync`。`frontend-react/` 为独立迁移区，不替代 `frontend/`。
+- **生产前端（`frontend/`）**：`npm --prefix frontend run build`（产出 `dist/css/{home,detail,reader,reader-legacy}.css` + JS + 版本戳；`styles.css` 仅兼容副本）、`typecheck`、`test`、`visual:check`。改 `frontend/src/**` 后执行 `npm --prefix desktop run sync-frontend` 与 `verify-frontend-sync`。
 - **Python 测试**：先 `pip install -e backend/packages/retainpdf-core` 与 `-e backend/packages/retainpdf-devtools --no-build-isolation`，再跑 `python backend/python-tests/run_python_tests.py [路径]` 与 `python backend/scripts/devtools/check_pipeline_architecture.py`。
-- **桌面端测试**：`cd desktop && npm test`（未接 CI）。
+- **桌面端测试**：`cd desktop && npm test`（已接入 `desktop-frontend-sync` 与 `release-desktop` 工作流）。
 
 ## 核心架构红线
 

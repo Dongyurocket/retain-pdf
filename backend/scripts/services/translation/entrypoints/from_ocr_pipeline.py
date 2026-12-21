@@ -8,6 +8,7 @@ from types import SimpleNamespace
 sys.path.append(str(Path(__file__).resolve().parents[2]))
 
 from services.translation.llm.shared.provider_runtime import active_llm_config_scope
+from services.translation.llm.shared.provider_runtime import attempts_from_max_retries
 from services.translation.llm.shared.stage_options import translation_options_extra_body
 from foundation.config import layout
 from foundation.config.render_options import apply_worker_render_options
@@ -126,7 +127,8 @@ def main() -> None:
     with pipeline_event_writer_scope(event_writer), active_llm_config_scope(
         url=spec.translation.url, temperature=spec.translation.temperature,
         top_p=spec.translation.top_p, timeout=spec.translation.timeout_seconds,
-        max_attempts=spec.translation.max_retries, reasoning_effort=spec.translation.reasoning_effort,
+        max_attempts=attempts_from_max_retries(spec.translation.max_retries),
+        reasoning_effort=spec.translation.reasoning_effort,
         extra_body=translation_options_extra_body(spec.translation.options),
     ):
         emit_stage_transition(

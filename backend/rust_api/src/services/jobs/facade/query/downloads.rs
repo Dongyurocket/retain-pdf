@@ -9,14 +9,14 @@ use crate::services::jobs::downloads::{
 use super::super::JobsFacade;
 
 impl<'a> JobsFacade<'a> {
-    pub(crate) fn download_job_document(
+    pub(crate) async fn download_job_document(
         &self,
         job_id: &str,
         ocr_only: bool,
         kind: DocumentDownloadKind,
     ) -> Result<FileDownload, AppError> {
         let job = self.load_supported_job_snapshot(job_id, ocr_only)?;
-        document_download(&self.query, &job, kind)
+        document_download(&self.query, &job, kind).await
     }
 
     pub async fn markdown_document(&self, job_id: String) -> Result<MarkdownDownload, AppError> {
@@ -39,26 +39,26 @@ impl<'a> JobsFacade<'a> {
         markdown_image_download(&self.query, job_id, path)
     }
 
-    pub fn cover_download(&self, job_id: &str) -> Result<FileDownload, AppError> {
-        cover_download(&self.query, job_id)
+    pub async fn cover_download(&self, job_id: &str) -> Result<FileDownload, AppError> {
+        cover_download(&self.query, job_id).await
     }
 
-    pub fn thumbnail_download(&self, job_id: &str) -> Result<FileDownload, AppError> {
-        thumbnail_download(&self.query, job_id)
+    pub async fn thumbnail_download(&self, job_id: &str) -> Result<FileDownload, AppError> {
+        thumbnail_download(&self.query, job_id).await
     }
 
-    pub fn page_preview_download(
+    pub async fn page_preview_download(
         &self,
         job_id: &str,
         page: u32,
         query: &PagePreviewQuery,
     ) -> Result<FileDownload, AppError> {
-        page_preview_download(&self.query, job_id, page, query)
+        page_preview_download(&self.query, job_id, page, query).await
     }
 
     pub async fn side_by_side_pdf_download(&self, job_id: &str) -> Result<FileDownload, AppError> {
         let _guard = self.query.downloads_lock.lock().await;
-        side_by_side_pdf_download(&self.query, job_id)
+        side_by_side_pdf_download(&self.query, job_id).await
     }
 
     pub async fn bundle_download(&self, job_id: &str) -> Result<FileDownload, AppError> {

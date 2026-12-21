@@ -15,7 +15,30 @@ async fn main() -> anyhow::Result<()> {
 
 /// Resolve process termination to the graceful shutdown path so supervised
 /// children (ai service, workers) are terminated instead of orphaned.
-/// On Windows this covers Ctrl-C / Ctrl-Break / console Close.
+/// On Windows this covers Ctrl-C / Ctrl-Break / console Close; on Unix this
+/// also covers SIGTERM (e.g. Docker / systemd stop).
 async fn shutdown_signal() {
-    let _ = tokio::signal::ctrl_c().await;
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                let _ = signal.recv().await;
+            }
+            Err(_) => {
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
 }

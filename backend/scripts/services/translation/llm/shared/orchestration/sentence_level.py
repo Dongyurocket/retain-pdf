@@ -12,6 +12,7 @@ from services.translation.llm.validation.errors import PlaceholderInventoryError
 from services.translation.llm.validation.placeholder_tokens import placeholder_sequence
 from services.translation.llm.shared.orchestration.common import chunk_source_text_fallback
 from services.translation.llm.shared.orchestration.common import SENTENCE_SPLIT_RE
+from services.translation.llm.shared.orchestration.common import split_sentences
 from services.translation.llm.shared.orchestration.metadata import formula_route_diagnostics
 import services.translation.llm.shared.orchestration.terminal_payloads as terminal_payloads
 from services.translation.llm.shared.orchestration.metadata import restore_runtime_term_tokens
@@ -66,7 +67,7 @@ def sentence_level_fallback(
     translate_plain = translate_plain_fn or translate_single_item_plain_text
     translate_unstructured = translate_unstructured_fn or translate_single_item_plain_text_unstructured
     source_text = str(item.get("translation_unit_protected_source_text") or item.get("protected_source_text") or "")
-    sentences = [part.strip() for part in SENTENCE_SPLIT_RE.split(source_text) if part.strip()]
+    sentences = split_sentences(source_text)
     if len(sentences) <= 1:
         sentences = chunk_source_text_fallback(source_text)
     if len(sentences) <= 1:
@@ -112,13 +113,12 @@ def sentence_level_fallback(
                 model=model,
                 base_url=base_url,
                 request_label=f"{request_label} sent#{index + 1}" if request_label else "",
-                domain_guidance=context.merged_guidance,
+                domain_guidance=context.prompt_system_guidance,
                 mode=context.mode,
                 target_language_name=context.target_language_name,
                 diagnostics=diagnostics,
                 timeout_s=context.timeout_policy.plain_text_seconds,
             )
-            sentence_result = restore_runtime_term_tokens(sentence_result, item=item)
             translated = str(sentence_result.get(item["item_id"], {}).get("translated_text", "") or "").strip()
             if translated:
                 translated_parts.append(translated)
@@ -134,7 +134,7 @@ def sentence_level_fallback(
                     model=model,
                     base_url=base_url,
                     request_label=f"{request_label} sent#{index + 1} raw" if request_label else "",
-                    domain_guidance=context.merged_guidance,
+                    domain_guidance=context.prompt_system_guidance,
                     mode=context.mode,
                     target_language_name=context.target_language_name,
                     diagnostics=diagnostics,
@@ -225,7 +225,7 @@ def sentence_level_fallback(
         **formula_route_diagnostics(item, context=context),
     }
     validate_batch_result([item], {item["item_id"]: payload}, diagnostics=diagnostics)
-    return {item["item_id"]: payload}
+    return restore_runtime_term_tokens({item["item_id"]: payload}, item=item)
 
 
 def sentence_level_fallback_or_keep_origin(

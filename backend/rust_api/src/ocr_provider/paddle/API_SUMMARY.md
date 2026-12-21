@@ -150,23 +150,23 @@ Python 读取口：
 
 兼容归一化：
 
-- `paddleocr-vl`
-- `paddle-ocr-vl`
-- `paddleocr-vl-1.6`
-- `paddle-ocr-vl-1.6`
-- `paddleocr-vl-1.5`
-- `paddle-ocr-vl-1.5`
+- `paddleocr-vl` / `paddle-ocr-vl` → `PaddleOCR-VL-1.6`
+- `paddleocr-vl-1.6` / `paddle-ocr-vl-1.6` → `PaddleOCR-VL-1.6`
+- `paddleocr-vl-1.8` / `paddle-ocr-vl-1.8` → `PaddleOCR-VL-1.8`
+- `paddleocr-vl-1.5` / `paddle-ocr-vl-1.5` → `PaddleOCR-VL-1.5`
 
 ### `optionalPayload`
 
 当前代码会按模型名构造不同 payload：
 
-- `PaddleOCR-VL(-1.6/-1.5)` 走一套默认 rich-content 参数
-- `PP-StructureV3` 走另一套结构化参数
+- `PaddleOCR-VL-1.6` / `1.5`：基于共享 `backend/config/paddle_optional_payload.json`，跨页三项（`restructurePages`、`mergeTables`、`relevelTitles`）默认开启（`true`）
+- `PaddleOCR-VL-1.8`：跨页三项默认关闭（`false`），且支持 VL-1.8 专属参数（`useLayoutDeform` 默认 `false`、`layoutSplitFormula` 及变形阈值）；显式传入的布尔/数值选项始终保留
+- `PP-StructureV3`：走结构化参数分支
 
 对应实现：
 
-- [`build_optional_payload(...)`](../../../../scripts/services/ocr_provider/paddle_api.py)
+- Rust：[`paddle_payload.rs`](../../job_runner/ocr_flow/paddle_payload.rs)
+- Python：[`build_optional_payload(...)`](../../../../scripts/services/ocr_provider/paddle_api.py)
 
 ## 5. 错误口径
 
@@ -213,7 +213,7 @@ Rust 统一错误映射：
 - `workflow = book`
 - `ocr.provider = paddle`
 - `translation.base_url = https://api.deepseek.com/v1`
-- `translation.model = deepseek-v4-flash`
+- `translation.model = deepseek-flash`
 
 能跑通：
 

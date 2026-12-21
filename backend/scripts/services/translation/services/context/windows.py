@@ -50,16 +50,34 @@ def _context_source(item: dict) -> str:
     )
 
 
-def _trim_context(text: str, *, limit: int) -> str:
+def _trim_context(text: str, *, limit: int, from_end: bool = False) -> str:
     compact = sanitize_prompt_context_text(text)
     if len(compact) <= limit:
         return compact
+    if from_end:
+        keep = max(0, limit - 3)
+        return f"...{compact[-keep:].lstrip()}" if keep else "..."
     return f"{compact[: max(0, limit - 1)].rstrip()}..."
 
 
-def _join_context_items(items: list[dict], *, limit: int) -> str:
+def _join_context_items(items: list[dict], *, limit: int, from_end: bool = False) -> str:
     parts = [_context_source(item) for item in items if _context_source(item)]
-    return _trim_context(" / ".join(parts), limit=limit)
+    return _trim_context(" / ".join(parts), limit=limit, from_end=from_end)
+
+
+def _continuation_group_key(item: dict) -> str:
+    group_id = str(item.get("continuation_group", "") or "").strip()
+    if group_id:
+        return f"cg:{group_id}"
+    unit_id = str(item.get("translation_unit_id", "") or "").strip()
+    if unit_id.startswith("__cg__:"):
+        return unit_id
+    return ""
+
+
+def _same_continuation_group(left: dict, right: dict) -> bool:
+    left_key = _continuation_group_key(left)
+    return bool(left_key) and left_key == _continuation_group_key(right)
 
 
 def _is_context_candidate(item: dict) -> bool:
@@ -119,12 +137,27 @@ def build_translation_context_windows(
         index = index_by_identity.get(id(item))
         if index is None:
             continue
-        before_items = context_items[max(0, index - window_size) : index]
-        after_items = context_items[index + 1 : index + 1 + window_size]
+        before_items: list[dict] = []
+        cursor = index - 1
+        while cursor >= 0 and len(before_items) < window_size:
+            candidate = context_items[cursor]
+            if not _same_continuation_group(item, candidate):
+                before_items.append(candidate)
+            cursor -= 1
+        before_items.reverse()
+
+        after_items: list[dict] = []
+        cursor = index + 1
+        while cursor < len(context_items) and len(after_items) < window_size:
+            candidate = context_items[cursor]
+            if not _same_continuation_group(item, candidate):
+                after_items.append(candidate)
+            cursor += 1
+
         windows[item_id] = TranslationContextWindow(
             item_id=item_id,
-            before=_join_context_items(before_items, limit=text_limit),
-            after=_join_context_items(after_items, limit=text_limit),
+            before=_join_context_items(before_items, limit=text_limit, from_end=True),
+            after=_join_context_items(after_items, limit=text_limit, from_end=False),
         )
     return windows
 
@@ -143,10 +176,14 @@ def annotate_translation_context_windows(
     current block. Use mode="all" for the legacy behavior.
     """
 
-    windows = build_translation_context_windows(page_payloads, neighbors=neighbors, text_limit=text_limit)
     resolved_mode = str(mode or "needed").strip().lower()
     annotate_all = resolved_mode == "all"
     annotate_none = resolved_mode == "off"
+    windows = (
+        {}
+        if annotate_none
+        else build_translation_context_windows(page_payloads, neighbors=neighbors, text_limit=text_limit)
+    )
     annotated = 0
     flat_items = [
         item

@@ -300,6 +300,7 @@ def compile_typst_render_pages_pdf(
     font_paths: list[Path] | None = None,
     work_dir: Path | None = None,
     prebuilt_source_path: Path | None = None,
+    precleaned_background_page_indices: frozenset[int] | None = None,
 ) -> Path:
     work_dir = work_dir or TYPST_OVERLAY_DIR
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -314,6 +315,7 @@ def compile_typst_render_pages_pdf(
                 page_specs=page_specs,
                 work_dir=work_dir,
                 font_family=font_family,
+                precleaned_background_page_indices=precleaned_background_page_indices,
             ),
             encoding="utf-8",
         )

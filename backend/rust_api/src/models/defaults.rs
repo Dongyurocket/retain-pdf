@@ -5,7 +5,7 @@ pub(crate) fn default_math_mode() -> String {
     "direct_typst".to_string()
 }
 pub(crate) fn default_ocr_provider() -> String {
-    "mineru".to_string()
+    "paddle".to_string()
 }
 pub(crate) fn default_classify_batch_size() -> i64 {
     12
@@ -17,7 +17,7 @@ pub(crate) fn default_render_engine() -> String {
     "typst".to_string()
 }
 pub(crate) fn default_render_mode() -> String {
-    "typst".to_string()
+    "auto".to_string()
 }
 pub(crate) fn default_typst_font_family() -> String {
     "Source Han Serif SC".to_string()
@@ -29,9 +29,8 @@ pub(crate) fn default_end_page() -> i64 {
     -1
 }
 pub(crate) fn default_batch_size() -> i64 {
-    // 与 Python 引擎默认(TranslationExecutionRequest.batch_size=8)对齐;
-    // 1 会禁用批翻译队列,使每个文本块独立发起请求。
-    8
+    // 对齐单条直发默认配置，兼顾协议稳定性与前缀缓存命中率。
+    1
 }
 pub(crate) fn default_model_version() -> String {
     "vlm".to_string()

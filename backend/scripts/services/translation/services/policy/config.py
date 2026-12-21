@@ -101,7 +101,7 @@ def should_infer_domain_context(mode: str, source_pdf_path: Path | None) -> bool
     return mode == "sci" and source_pdf_path is not None
 
 
-def extract_ocr_preview_text(data: dict, max_pages: int = 2) -> str:
+def extract_ocr_preview_text(data: dict, max_pages: int = 2, *, max_chars: int = 4000) -> str:
     pages = get_pages(data)
     parts: list[str] = []
     for page_idx in range(min(max_pages, len(pages))):
@@ -109,7 +109,11 @@ def extract_ocr_preview_text(data: dict, max_pages: int = 2) -> str:
         page_texts = [item.text.strip() for item in items if item.text.strip()]
         if page_texts:
             parts.append(f"[Page {page_idx + 1}]\n" + "\n".join(page_texts))
-    return "\n\n".join(parts).strip()
+    joined = "\n\n".join(parts).strip()
+    limit = max(1, int(max_chars))
+    if len(joined) > limit:
+        return joined[:limit].rstrip()
+    return joined
 
 
 def build_translation_policy_config(

@@ -154,10 +154,13 @@ test("CredentialsDialog：常规入口走设置 API；setupMode 仍开独立首�
     "browser-credentials-tabs", "browser-credential-tab-api", "browser-credential-tab-task",
     "browser-credentials-save-btn", "browser-paddle-token", "browser-paddle-validate-btn",
     "browser-paddle-validation", "browser-api-key", "browser-deepseek-validate-btn",
-    "browser-deepseek-validation", "browser-deepseek-top-up-link", "browser-job-math-mode",
+    "browser-deepseek-validation", "browser-deepseek-top-up-link",
+    "browser-translation-workers", "browser-translation-timeout", "browser-translation-max-retries",
+    "browser-translation-reasoning-effort",
   ]) {
     assert.ok(byId(id), `契约 id 缺失：#${id}`);
   }
+  assert.equal(byId("browser-translation-custom-rules"), null, "API 设置中不再重复渲染自定义翻译规则输入框");
 
   assert.equal(byId("browser-credentials-save-btn").textContent, "保存并启动");
   assert.equal(byId("browser-credentials-tabs").classList.contains("hidden"), true);

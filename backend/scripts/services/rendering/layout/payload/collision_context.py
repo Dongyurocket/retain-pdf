@@ -6,6 +6,8 @@ from services.rendering.layout.payload.metrics import VERTICAL_COLLISION_GAP_PT
 
 
 VERTICAL_COLLISION_MIN_WIDTH_OVERLAP_RATIO = 0.6
+VERTICAL_COLLISION_OBSTACLE_MIN_WIDTH_OVERLAP_RATIO = 0.3
+VERTICAL_COLLISION_OBSTACLE_MIN_OVERLAP_PT = 12.0
 VERTICAL_COLLISION_SOURCE_GAP_TRIGGER_PT = 3.0
 VERTICAL_COLLISION_SAFETY_PAD_PT = 2.2
 VERTICAL_COLLISION_TIGHT_SOURCE_GAP_PT = 0.8
@@ -27,12 +29,44 @@ def collision_safety_pad_pt(payload: dict, source_gap: float) -> float:
     return safety_pad
 
 
-def adjacent_collision_context(current: dict, nxt: dict) -> AdjacentCollisionContext | None:
-    current_left, current_top, current_right, current_bottom = current["inner_bbox"]
-    next_left, next_top, next_right, _ = nxt["inner_bbox"]
-    overlap_width = max(0.0, min(current_right, next_right) - max(current_left, next_left))
-    min_width = max(1.0, min(current_right - current_left, next_right - next_left))
-    if overlap_width / min_width < VERTICAL_COLLISION_MIN_WIDTH_OVERLAP_RATIO:
+def boxes_share_column(
+    current_bbox: list[float],
+    other_bbox: list[float],
+    *,
+    min_overlap_ratio: float = VERTICAL_COLLISION_MIN_WIDTH_OVERLAP_RATIO,
+    min_overlap_pt: float = 0.0,
+) -> bool:
+    current_left, _current_top, current_right, _current_bottom = current_bbox
+    other_left, _other_top, other_right, _other_bottom = other_bbox
+    overlap_width = max(0.0, min(current_right, other_right) - max(current_left, other_left))
+    if overlap_width <= 0.0:
+        return False
+    min_width = max(1.0, min(current_right - current_left, other_right - other_left))
+    if overlap_width / min_width >= min_overlap_ratio:
+        return True
+    return min_overlap_pt > 0.0 and overlap_width >= min_overlap_pt
+
+
+def adjacent_collision_context_for_bbox(
+    current: dict,
+    next_bbox: list[float],
+    *,
+    min_overlap_ratio: float = VERTICAL_COLLISION_MIN_WIDTH_OVERLAP_RATIO,
+    min_overlap_pt: float = 0.0,
+) -> AdjacentCollisionContext | None:
+    current_bbox = current["inner_bbox"]
+    if not boxes_share_column(
+        current_bbox,
+        next_bbox,
+        min_overlap_ratio=min_overlap_ratio,
+        min_overlap_pt=min_overlap_pt,
+    ):
+        return None
+
+    current_top = float(current_bbox[1])
+    current_bottom = float(current_bbox[3])
+    next_top = float(next_bbox[1])
+    if next_top < current_top:
         return None
 
     source_gap = next_top - current_bottom
@@ -43,6 +77,10 @@ def adjacent_collision_context(current: dict, nxt: dict) -> AdjacentCollisionCon
     if max_height_pt <= 0:
         return None
     return AdjacentCollisionContext(max_height_pt=max_height_pt, source_gap_pt=source_gap)
+
+
+def adjacent_collision_context(current: dict, nxt: dict) -> AdjacentCollisionContext | None:
+    return adjacent_collision_context_for_bbox(current, nxt["inner_bbox"])
 
 
 def collision_fit_item(payload: dict) -> dict:

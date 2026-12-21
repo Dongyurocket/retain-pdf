@@ -341,11 +341,15 @@ def run_translation_batches_parallel(
             flush_state.flush_if_due(completed, label=f"flushed after completed batch {completed}/{total_batches}")
             print(f"book: completed batch {completed}/{total_batches} (+{len(drained)})", flush=True)
             if _should_drain_translation_tail_early(completed, total_batches):
+                remaining_main = max(0, total_batches - completed)
+                total_main_workers = sum(max(0, int(v or 0)) for v in queue_workers.values())
+                spare_workers = max(1, total_main_workers - min(total_main_workers, remaining_main))
+                early_workers = min(tail_retry_workers, spare_workers)
                 tail_stats = _drain_translation_tail_queue(
                     translation_context=translation_context,
                     result_applier=result_applier,
                     flush_state=flush_state,
-                    tail_workers=tail_retry_workers,
+                    tail_workers=early_workers,
                     update_total_batches=False,
                     label_prefix="early translation tail retry",
                 )

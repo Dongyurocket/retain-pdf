@@ -13,9 +13,12 @@ function syncOptionInputs(optionInputs: any = {}, ocrOptions: any = {}) {
         (node as HTMLElement).dataset.optionPresent = value === undefined ? "false" : "true";
       }
       if ((node as HTMLInputElement).type === "checkbox") {
-        const legacyDefault = providerId === "paddle" && saved.paddleModel !== "PaddleOCR-VL-1.8"
-          && ["restructure_pages", "merge_tables", "relevel_titles"].includes(key);
-        (node as HTMLInputElement).checked = value === undefined ? legacyDefault : Boolean(value);
+        const paddleDefault = providerId === "paddle" && (
+          (saved.paddleModel !== "PaddleOCR-VL-1.8"
+            && ["restructure_pages", "merge_tables", "relevel_titles"].includes(key))
+          || (saved.paddleModel === "PaddleOCR-VL-1.8" && key === "layout_split_formula")
+        );
+        (node as HTMLInputElement).checked = value === undefined ? paddleDefault : Boolean(value);
       } else if (value !== undefined) {
         (node as HTMLInputElement).value = `${value}`;
       }
@@ -98,7 +101,8 @@ export function syncCredentialDialogFields({
     reasoningEffortSelect.value = taskOptions.reasoningEffort || translationOpts.reasoningEffort || "auto";
   }
   if (translationModeSelect) {
-    translationModeSelect.value = taskOptions.translationMode || translationOpts.translationMode || "sci";
+    const mode = taskOptions.translationMode || translationOpts.translationMode || "sci";
+    translationModeSelect.value = mode === "fast" ? "fast" : "sci";
   }
   if (workersSelect) {
     const workers = taskOptions.workers ?? translationOpts.workers;
@@ -111,7 +115,10 @@ export function syncCredentialDialogFields({
     glossaryModeSelect.value = taskOptions.glossaryMode || translationOpts.glossaryMode || "matched";
   }
   if (customRulesInput) {
-    customRulesInput.value = taskOptions.customRulesText || translationOpts.customRulesText || "";
+    const customRules = taskOptions.customRulesText !== undefined
+      ? taskOptions.customRulesText
+      : translationOpts.customRulesText;
+    customRulesInput.value = typeof customRules === "string" ? customRules : "";
   }
   elementsPort.syncOcrProviderControls(normalizeOcrProvider(credentials.ocrProvider));
 }

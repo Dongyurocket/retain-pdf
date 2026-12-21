@@ -5,8 +5,8 @@ use std::sync::Arc;
 use tokio::sync::{RwLock, Semaphore};
 
 use crate::config::{
-    AppConfig, FailureAiDiagnosisRuntimeConfig, JobRunnerConfig, MineruRuntimeConfig,
-    PaddleRuntimeConfig, WorkerCommandRuntimeConfig, WorkerProcessRuntimeConfig,
+    AppConfig, FailureAiDiagnosisRuntimeConfig, MineruRuntimeConfig, PaddleRuntimeConfig,
+    WorkerCommandRuntimeConfig, WorkerProcessRuntimeConfig,
 };
 use crate::db::Db;
 
@@ -67,10 +67,6 @@ impl ProcessRuntimeDeps {
 
     pub(crate) fn failure_ai_diagnosis_runtime(&self) -> FailureAiDiagnosisRuntimeConfig<'_> {
         self.config.failure_ai_diagnosis_runtime()
-    }
-
-    pub(crate) fn job_runner_config(&self) -> &JobRunnerConfig {
-        &self.config.job_runner
     }
 
     pub(crate) fn mineru_runtime(&self) -> &MineruRuntimeConfig {

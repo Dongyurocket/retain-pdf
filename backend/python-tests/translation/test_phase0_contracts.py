@@ -135,7 +135,7 @@ def test_book_and_provider_workers_scope_llm_options_during_execution(monkeypatc
         active = get_active_llm_config()
         assert active.url == spec["translation"]["url"]
         assert active.temperature == 0.7 and active.top_p == 0.8
-        assert active.timeout == 180 and active.max_attempts == 3
+        assert active.timeout == 180 and active.max_attempts == 4
         assert active.reasoning_effort == "high"
         assert active.extra_body == {"presence_penalty": 0.5}
         assert kwargs["context_mode"] == "off"

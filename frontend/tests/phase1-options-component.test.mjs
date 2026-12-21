@@ -101,10 +101,21 @@ test("render panel disables unavailable rpr with a reason, saves all controls an
     assert.match(field("正文字号系数").closest("label").textContent, /默认 0\.95/);
     assert.equal(document.querySelectorAll(".render-shrink-grid input[type='number']").length, 4);
     assert.equal(probe.count(), 1, "同一面板的探针请求合并");
+    assert.equal(field("编译并发数"), null, "已移除无效的编译并发数控件");
+    assert.deepEqual(
+      [...field("渲染模式").options].map((option) => option.value),
+      ["auto", "dual", "overlay"],
+      "主渲染模式收敛为三档清晰选项",
+    );
+    assert.deepEqual(
+      [...field("指定重排模式").options].map((option) => option.value),
+      ["", "typst", "typst_visual"],
+      "typst/typst_visual 收进高级参数",
+    );
     select("渲染模式", "dual"); select("底本清理策略", "typst_fill");
     select("目录处理", "replace"); toggle("符号表原位替换");
     input("正文字号系数", "0.87"); input("正文行距系数", "1.2");
-    input("正文中文字体", "Noto Serif CJK SC"); input("编译并发数", "0");
+    input("正文中文字体", "Noto Serif CJK SC");
     input("文本框水平收缩", "1"); input("文本框垂直收缩", "2");
     input("密集文本框水平收缩", "3"); input("密集文本框垂直收缩", "4");
     select("PDF 压缩 DPI", "200"); select("字号统一策略", "off");
@@ -132,6 +143,10 @@ test("ready rpr exposes font weight; translation panel saves all three Agents an
     await until(() => field("排版引擎")?.querySelector('[value="rpr_fit"]').disabled === false);
     select("排版引擎", "rpr_fit");
     await until(() => field("精准排版正文字重"));
+    assert.equal(field("渲染模式").querySelector('[value="dual"]').disabled, true, "精准排版模式下禁用双语对照");
+    assert.equal(field("底本清理策略").disabled, true, "精准排版模式下置灰底本清理策略");
+    assert.equal(field("文本框水平收缩").disabled, true, "精准排版模式下置灰文本框收缩参数");
+    assert.match(document.body.textContent, /仅支持思源宋体.*不支持双语对照/);
     select("精准排版正文字重", "400");
     submit("[data-render-options-panel]");
     await until(() => services.features.workflowFeature.developerConfigWithDefaults().renderConfig?.rprFontWeight === 400);
@@ -140,25 +155,43 @@ test("ready rpr exposes font weight; translation panel saves all three Agents an
     assert.ok(document.querySelector(".translation-policy-grid"), "策略字段使用紧凑双列栅格");
     assert.ok(document.querySelector(".translation-advanced-grid"), "高级参数使用双列栅格");
     assert.match(document.body.textContent, /前往「API 设置」/);
-    select("翻译记忆", "broad"); select("专业规则模板", "software_manual");
+    assert.equal(field("分类批大小"), null, "已移除死配置分类批大小");
+    assert.deepEqual([...field("翻译模式").options].map((option) => option.value), ["sci", "fast"], "已移除 precise 死选项");
+    assert.deepEqual([...field("翻译记忆").options].map((option) => option.value), ["matched", "off"], "翻译记忆精简为两档");
+    assert.equal(field("翻译批大小").value, "1", "翻译批大小默认对齐 1");
+    select("翻译模式", "fast"); select("公式模式", "placeholder");
+    select("前文上下文策略", "all"); select("术语表注入策略", "all");
+    select("翻译记忆", "off"); select("专业规则模板", "software_manual");
     select("译后修复", "quality"); toggle("保留原文章节/文档标题不译");
+    input("翻译批大小", "5");
     select("翻译引擎", "agent");
     await until(() => field("Agent 组织方式"));
+    assert.equal(field("前文上下文策略").disabled, true, "多轮 Agent 模式下置灰上下文策略");
+    assert.equal(field("翻译记忆").disabled, true, "多轮 Agent 模式下置灰翻译记忆");
+    assert.equal(field("译后修复").disabled, true, "多轮 Agent 模式下置灰译后修复");
+    assert.equal(field("翻译批大小").disabled, true, "多轮 Agent 模式下置灰翻译批大小");
     assert.match(document.body.textContent, /先通读整章再逐段翻译/);
     assert.match(document.body.textContent, /对译文做二次审校/);
     select("Agent 组织方式", "page"); toggle("先通读后翻译"); toggle("启用翻译审校");
     toggle("启用表格专项精翻 Agent"); toggle("启用目录与符号表专项 Agent");
     await until(() => field("目录上下文辅助"));
+    assert.deepEqual([...field("目录上下文辅助").options].map((option) => option.value), ["off", "model"], "已移除 toc_context=rules 死选项");
     select("目录上下文辅助", "model");
-    assert.match(document.querySelector(".setting-alert-warning").textContent, /多模态模型辅助.*视觉输入/);
-    input("翻译批大小", "5"); input("分类批大小", "9");
+    assert.ok(
+      [...document.querySelectorAll(".setting-alert-warning")].some((el) => /多模态模型辅助.*视觉输入/.test(el.textContent)),
+      "选择多模态目录辅助时展示视觉模型警告",
+    );
     submit("[data-translation-options-panel]");
     await until(() => document.body.textContent.includes("翻译与 Agent 设置已保存"));
     const latest = services.features.workflowFeature.buildTranslateJobConfig().translation;
-    assert.equal(latest.memory_mode, "broad");
+    assert.equal(latest.mode, "fast");
+    assert.equal(latest.math_mode, "placeholder");
+    assert.equal(latest.context_mode, "all");
+    assert.equal(latest.glossary_mode, "all");
+    assert.equal(latest.memory_mode, "off");
     assert.equal(latest.rule_profile_name, "software_manual");
     assert.equal(latest.skip_title_translation, true);
-    assert.equal(latest.batch_size, 5); assert.equal(latest.classify_batch_size, 9);
+    assert.equal(latest.batch_size, 5);
     assert.deepEqual(latest.options, { engine: "agent", agent_structure: "page", read_first: false,
       review: false, tables: "agent", toc: "agent", toc_context: "model", repair_profile: "quality" });
     assert.equal(services.features.workflowFeature.buildTranslateJobConfig().render.rpr_font_weight, 400);
@@ -287,6 +320,7 @@ test("in-place render form reads original settings and emits only edits; latest 
     assert.equal(events[1].overrides.translation.url, "");
     assert.equal(events[1].overrides.translation.reasoning_effort, null);
     assert.equal(events[1].overrides.translation.options.engine, "agent");
+    assert.equal(events[1].overrides.translation.options.bypass_cache, true, "使用最新设置重翻必须传 bypass_cache: true");
     assert.equal(events[1].jobId, "original");
   } finally { stop(); services.dispose(); probe.restore(); document.removeEventListener(APP_EVENTS.retryStage, listener); }
 });
@@ -299,13 +333,14 @@ test("upload dialog applies one-shot mode/engine/glossary/workflow and clears th
   const stop = mount(PageRangeDialog, services);
   try {
     await until(() => field("本次翻译模式"));
-    select("本次翻译模式", "precise"); select("本次排版引擎", "typst");
+    assert.equal(field("本次翻译模式").querySelector('[value="precise"]'), null, "单次任务选项不包含已移除的 precise 模式");
+    select("本次翻译模式", "fast"); select("本次排版引擎", "typst");
     const glossary = document.querySelector("#job-glossary-id");
     glossary.value = ""; glossary.dispatchEvent(new Event("change", { bubbles: true }));
     toggle("仅翻译暂不渲染");
     await until(() => services.features.workflowFeature.getTaskOverrides().workflow === "translate");
     const payload = services.features.workflowFeature.collectRunPayload();
-    assert.equal(payload.workflow, "translate"); assert.equal(payload.translation.mode, "precise");
+    assert.equal(payload.workflow, "translate"); assert.equal(payload.translation.mode, "fast");
     assert.equal(payload.translation.glossary_id, ""); assert.equal(payload.render, undefined);
     assert.equal(services.features.workflowFeature.buildTranslateJobConfig().translation.glossary_id, "global-glossary");
     services.ports.uploadStatePort.setUpload({ uploadId: "next" });
@@ -360,6 +395,9 @@ test("Paddle OCR disclosure identifies the selected model", async () => {
       assert.match(summary.textContent, /高级参数/);
       for (const key of ["merge_tables", "relevel_titles", "restructure_pages"]) {
         assert.equal(panel.querySelector("#browser-paddle-option-" + key).checked, value !== "PaddleOCR-VL-1.8");
+      }
+      if (value === "PaddleOCR-VL-1.8") {
+        assert.equal(panel.querySelector("#browser-paddle-option-layout_split_formula").checked, true, "VL-1.8 默认勾选独立公式拆分");
       }
       assert.doesNotMatch(panel.textContent, /use_layout_deform|layout_split_formula|ocr_crop/);
     }

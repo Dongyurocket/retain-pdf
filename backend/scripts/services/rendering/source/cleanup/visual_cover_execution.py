@@ -4,8 +4,10 @@ from collections.abc import Callable
 
 import fitz
 
+from services.rendering.source.background.detect import page_has_large_background_image
 from services.rendering.source.background.fill import draw_flat_white_covers
 from services.rendering.source.background.fill import draw_white_covers
+from services.rendering.source.background.scan_inpaint import inpaint_scanned_page_rects
 from services.rendering.source.cleanup.diagnostics import new_redaction_diagnostics
 from services.rendering.source.cleanup.item_rects import cover_rects_from_valid_items
 from services.rendering.source.text_redaction import remove_text_under_rects_with_pymupdf_redaction
@@ -28,6 +30,32 @@ def apply_visual_cover_redaction(
     visual_profile: VisualProfileRuntime | None = None,
 ) -> dict[str, object]:
     diagnostics = new_redaction_diagnostics(valid_items)
+    if (
+        not flat_cover
+        and draw_covers is draw_white_covers
+        and page_has_large_background_image(page)
+    ):
+        cover_rects = cover_rects_from_valid_items(valid_items)
+        page_bg = None
+        if visual_profile is not None and visual_profile.profile is not None:
+            page_prof = visual_profile.profile.pages.get(getattr(page, "number", -1))
+            if page_prof is not None:
+                page_bg = page_prof.background_rgb
+        inpainted = inpaint_scanned_page_rects(page, cover_rects, page_background_rgb=page_bg)
+        if inpainted == 0 and cover_rects:
+            draw_covers(page, cover_rects)
+        if remove_text_layer:
+            remove_text(page, cover_rects)
+            diagnostics["uses_pymupdf_redaction"] = bool(cover_rects)
+            diagnostics["legacy_pdf_write_reason"] = "visual_cover_remove_text_layer" if cover_rects else ""
+        diagnostics["cover_rects"] = len(cover_rects)
+        diagnostics["scan_inpaint_rects"] = inpainted
+        diagnostics["visual_profile_cover_rects"] = 0
+        diagnostics["fast_page_cover_only"] = True
+        diagnostics["route"] = route
+        diagnostics["strategy"] = "visual_cover_and_remove_text" if remove_text_layer else "visual_cover"
+        return diagnostics
+
     profile_cover_count = 0
     profile_miss_items: list[tuple[fitz.Rect, dict, str]] = []
     if visual_profile is not None and visual_profile.loaded and not flat_cover:

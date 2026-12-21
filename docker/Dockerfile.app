@@ -74,7 +74,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     RETAIN_PDF_TYPST_FONT_FAMILY="Source Han Serif SC" \
     RUST_API_BIND_HOST=0.0.0.0 \
     RUST_API_PORT=41000 \
-    RUST_API_SIMPLE_PORT=42000
+    RUST_API_SIMPLE_PORT=42000 \
+    RUST_API_AI_SERVICE_BASE=http://127.0.0.1:41100 \
+    RETAIN_AI_HOST=127.0.0.1 \
+    RETAIN_AI_PORT=41100 \
+    RETAIN_AI_LLM_MODEL=deepseek-flash
 
 WORKDIR /app
 
@@ -100,14 +104,28 @@ RUN fc-scan /usr/local/share/fonts/source-han-serif/SourceHanSerifSC-Regular.otf
     && fc-cache -f
 
 COPY docker/requirements-app.txt /tmp/requirements-app.txt
-RUN pip install --no-cache-dir -r /tmp/requirements-app.txt
+COPY desktop/requirements-ai-service.txt /tmp/requirements-ai-service.txt
+RUN pip install --no-cache-dir -r /tmp/requirements-app.txt -r /tmp/requirements-ai-service.txt
 
 COPY --from=builder /build/backend/rust_api/target/release/rust_api /usr/local/bin/rust_api
 COPY backend/scripts /app/backend/scripts
+COPY backend/ai_service /app/backend/ai_service
+COPY backend/table-agent /app/backend/table-agent
+COPY backend/toc-agent /app/backend/toc-agent
+COPY backend/translation-agent /app/backend/translation-agent
+COPY backend/config /app/backend/config
 COPY backend/rust_api/auth.local.example.json /app/backend/rust_api/auth.local.example.json
 COPY docker/entrypoint-app.sh /entrypoint.sh
 
-RUN chmod +x /entrypoint.sh \
+RUN rm -rf \
+      /app/backend/scripts/.env \
+      /app/backend/scripts/devtools \
+      /app/backend/ai_service/tests \
+      /app/backend/table-agent/tests \
+      /app/backend/toc-agent/tests \
+      /app/backend/translation-agent/tests \
+    && find /app/backend -type d \( -name "__pycache__" -o -name ".pytest_cache" \) -exec rm -rf {} + \
+    && chmod +x /entrypoint.sh \
     && mkdir -p /app/backend/rust_api /app/backend/scripts /data/uploads /data/downloads /data/db /data/jobs /data/typst-package-cache
 
 VOLUME ["/data"]

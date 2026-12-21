@@ -82,7 +82,7 @@ def _clipped_fill_rect_typst(rect_name: str, block: RenderBlock, *, x_pt: float,
     if len(block.cover_bbox) == 4:
         cx0, cy0, cx1, cy1 = (float(value) for value in block.cover_bbox)
         if cx1 > cx0 and cy1 > cy0:
-            x0, y0, x1, y1 = max(x0, cx0), max(y0, cy0), min(x1, cx1), min(y1, cy1)
+            x0, y0, x1, y1 = cx0, cy0, cx1, cy1
     if x1 <= x0 or y1 <= y0:
         return ""
     return (f"#let {rect_name} = rect(width: {x1-x0:.3f}pt, height: {y1-y0:.3f}pt, fill: {fill}, stroke: none)\n"
@@ -93,17 +93,24 @@ def _typst_string_array(values: list[str]) -> str:
     return "(" + ", ".join(f'"{escape_typst_string(value)}"' for value in values) + ("," if len(values) == 1 else "") + ")"
 
 
-def _build_preserved_line_box_typst(block_id: str, block: RenderBlock, *, text_fill: str, block_fill: str) -> str:
+def _build_preserved_line_box_typst(
+    block_id: str,
+    block: RenderBlock,
+    *,
+    text_fill: str,
+    block_fill: str,
+    fill_color: str = "",
+) -> str:
     parts: list[str] = []
     font_weight = block.font_weight if str(block.font_weight or "").strip() else "regular"
-    if block.use_cover_fill:
+    if fill_color and len(block.cover_bbox) == 4:
         cover_name = f"{block_id.replace('-', '_')}_cover"
         cover_x0, cover_y0, cover_x1, cover_y1 = [float(value) for value in block.cover_bbox]
         cover_width = max(typst_config.MIN_BLOCK_SIZE_PT, cover_x1 - cover_x0)
         cover_height = max(typst_config.MIN_BLOCK_SIZE_PT, cover_y1 - cover_y0)
         parts.extend(
             [
-                f"#let {cover_name} = rect(width: {cover_width}pt, height: {cover_height}pt, fill: {typst_rgb(block.cover_fill)})",
+                f"#let {cover_name} = rect(width: {cover_width}pt, height: {cover_height}pt, fill: {fill_color}, stroke: none)",
                 typst_place_context(x_pt=cover_x0, y_pt=cover_y0, body_name=cover_name).rstrip(),
             ]
         )
@@ -136,9 +143,36 @@ def _build_preserved_line_box_typst(block_id: str, block: RenderBlock, *, text_f
     return "\n".join(parts) + ("\n" if parts else "")
 
 
-def _build_toc_entry_typst(block_id: str, block: RenderBlock, *, text_fill: str) -> str:
+def _build_toc_entry_typst(block_id: str, block: RenderBlock, *, text_fill: str, fill_color: str = "") -> str:
     parts: list[str] = []
     font_weight = block.font_weight if str(block.font_weight or "").strip() else "regular"
+    if fill_color:
+        if len(block.cover_bbox) == 4:
+            cx0, cy0, cx1, cy1 = [float(value) for value in block.cover_bbox]
+            if cx1 > cx0 and cy1 > cy0:
+                cover_rect = _clipped_fill_rect_typst(
+                    f"{block_id.replace('-', '_')}_toc_cover",
+                    block,
+                    x_pt=cx0,
+                    y_pt=cy0,
+                    width_pt=cx1 - cx0,
+                    height_pt=cy1 - cy0,
+                    fill=fill_color,
+                ).rstrip()
+                if cover_rect:
+                    parts.append(cover_rect)
+        else:
+            for index, entry in enumerate(block.toc_entries or []):
+                if len(entry.bbox) != 4:
+                    continue
+                ex0, ey0, ex1, ey1 = [float(value) for value in entry.bbox]
+                if ex1 <= ex0 or ey1 <= ey0:
+                    continue
+                cover_name = f"{block_id.replace('-', '_')}_toc_{index}_cover"
+                parts.append(
+                    f"#let {cover_name} = rect(width: {ex1 - ex0:.3f}pt, height: {ey1 - ey0:.3f}pt, fill: {fill_color}, stroke: none)"
+                )
+                parts.append(typst_place_context(x_pt=ex0, y_pt=ey0, body_name=cover_name).rstrip())
     for index, entry in enumerate(block.toc_entries or []):
         if len(entry.bbox) != 4 or not str(entry.title or "").strip():
             continue
@@ -185,7 +219,13 @@ def _build_toc_entry_typst(block_id: str, block: RenderBlock, *, text_fill: str)
     return "\n".join(parts) + ("\n" if parts else "")
 
 
-def build_typst_block(block_id: str, block: RenderBlock, *, include_fill: bool = False) -> str:
+def build_typst_block(
+    block_id: str,
+    block: RenderBlock,
+    *,
+    include_fill: bool = False,
+    suppress_cover_fill: bool = False,
+) -> str:
     fields = typst_block_fields(
         block_id,
         block.inner_bbox,
@@ -194,7 +234,11 @@ def build_typst_block(block_id: str, block: RenderBlock, *, include_fill: bool =
         font_weight=block.font_weight,
     )
     text_fill = typst_rgb(block.text_color)
-    fill_color = typst_rgb(block.cover_fill) if (include_fill or block.use_cover_fill) else ""
+    fill_color = (
+        ""
+        if suppress_cover_fill
+        else (typst_rgb(block.cover_fill) if (include_fill or block.use_cover_fill) else "")
+    )
     def fill_rect(x_pt: float, y_pt: float, width_pt: float, height_pt: float) -> str:
         if not fill_color:
             return ""
@@ -265,9 +309,15 @@ def build_typst_block(block_id: str, block: RenderBlock, *, include_fill: bool =
     first_line_indent = typst_config.first_line_indent_pt(block.first_line_indent_pt)
     justify_text = typst_config.typst_bool(block.justify_text and not long_inline_math_risk)
     if block.toc_entries:
-        return _build_toc_entry_typst(block_id, block, text_fill=text_fill)
+        return _build_toc_entry_typst(block_id, block, text_fill=text_fill, fill_color=fill_color)
     if block.preserve_line_breaks and block.preserved_line_boxes:
-        return _build_preserved_line_box_typst(block_id, block, text_fill=text_fill, block_fill=block_fill)
+        return _build_preserved_line_box_typst(
+            block_id,
+            block,
+            text_fill=text_fill,
+            block_fill=block_fill,
+            fill_color=fill_color,
+        )
     if block.preserve_line_breaks and "\n" in markdown:
         lines_name = f"{fields.var_prefix}_lines"
         line_values = [line.strip() for line in markdown.splitlines() if line.strip()]

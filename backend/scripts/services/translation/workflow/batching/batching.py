@@ -17,8 +17,46 @@ class _BatchabilityRule:
     predicate: Callable[[object, TranslationControlContext], bool]
 
 
+DEFAULT_BATCH_MAX_TOTAL_CHARS = 2000
+
+
 def chunked(seq: list[dict], size: int) -> list[list[dict]]:
     return [seq[i : i + size] for i in range(0, len(seq), size)]
+
+
+def _item_compact_char_count(item: dict) -> int:
+    source = str(
+        item.get("translation_unit_protected_source_text")
+        or item.get("group_protected_source_text")
+        or item.get("protected_source_text")
+        or item.get("source_text")
+        or ""
+    )
+    return len(" ".join(source.split()))
+
+
+def _chunk_batchable_items(
+    items: list[dict],
+    *,
+    max_items: int,
+    max_total_chars: int = DEFAULT_BATCH_MAX_TOTAL_CHARS,
+) -> list[list[dict]]:
+    item_cap = max(1, int(max_items))
+    char_cap = max(1, int(max_total_chars))
+    batches: list[list[dict]] = []
+    current: list[dict] = []
+    current_chars = 0
+    for item in items:
+        item_chars = _item_compact_char_count(item)
+        if current and (len(current) >= item_cap or current_chars + item_chars > char_cap):
+            batches.append(current)
+            current = []
+            current_chars = 0
+        current.append(item)
+        current_chars += item_chars
+    if current:
+        batches.append(current)
+    return batches
 
 
 def _save_flush_interval(*, workers: int, total_batches: int) -> int:
@@ -35,10 +73,11 @@ def _effective_translation_batch_size(
     translation_context: TranslationControlContext | None,
 ) -> int:
     del model, base_url
-    configured = max(1, batch_size)
-    if translation_context is None:
-        return configured
-    return max(configured, max(1, translation_context.batch_policy.plain_batch_size))
+    if batch_size and int(batch_size) > 0:
+        return int(batch_size)
+    if translation_context is not None:
+        return max(1, int(translation_context.batch_policy.plain_batch_size))
+    return 1
 
 
 def _math_mode(item: dict) -> str:
@@ -122,7 +161,18 @@ def _build_translation_batches(
 
     batches: list[list[dict]] = []
     if batchable:
-        batches.extend(chunked(batchable, effective_batch_size))
+        max_total_chars = (
+            int(getattr(translation_context.batch_policy, "batch_max_total_chars", DEFAULT_BATCH_MAX_TOTAL_CHARS))
+            if translation_context is not None
+            else DEFAULT_BATCH_MAX_TOTAL_CHARS
+        )
+        batches.extend(
+            _chunk_batchable_items(
+                batchable,
+                max_items=effective_batch_size,
+                max_total_chars=max_total_chars,
+            )
+        )
     for item in singles:
         batches.append([item])
     return batches, immediate_results

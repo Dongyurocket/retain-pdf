@@ -52,7 +52,7 @@ def payload_to_render_block(payload: dict) -> RenderBlock:
             fit_min_font_size_pt = 0.0
             fit_min_leading_em = 0.0
             fit_max_height_pt = 0.0
-        if payload.get("_allow_short_text_bbox_overflow"):
+        if payload.get("_allow_short_text_bbox_overflow") and not payload.get("adjacent_collision_risk"):
             fit_to_box = False
             fit_min_font_size_pt = 0.0
             fit_min_leading_em = 0.0

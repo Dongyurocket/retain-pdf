@@ -71,9 +71,10 @@ def test_deepseek_profile_uses_single_item_requests_for_stability() -> None:
 
 def test_adaptive_initial_limit_ramps_up_high_worker_counts() -> None:
     assert _adaptive_initial_limit(1) == 1
-    assert _adaptive_initial_limit(32) == 32
-    assert _adaptive_initial_limit(64) == 32
-    assert _adaptive_initial_limit(1000) == 32
+    assert _adaptive_initial_limit(16) == 16
+    assert _adaptive_initial_limit(32) == 16
+    assert _adaptive_initial_limit(64) == 16
+    assert _adaptive_initial_limit(1000) == 16
 
 
 def test_deepseek_adaptive_initial_limit_uses_configured_workers_by_default(monkeypatch) -> None:
@@ -82,7 +83,7 @@ def test_deepseek_adaptive_initial_limit_uses_configured_workers_by_default(monk
     assert _provider_adaptive_initial_limit(workers=32, provider_family="deepseek_official") == 32
     assert _provider_adaptive_initial_limit(workers=100, provider_family="deepseek_official") == 100
     assert _provider_adaptive_initial_limit(workers=1000, provider_family="deepseek_official") == 1000
-    assert _provider_adaptive_initial_limit(workers=1000, provider_family="openai") == 32
+    assert _provider_adaptive_initial_limit(workers=1000, provider_family="openai") == 16
 
 
 def test_deepseek_adaptive_initial_limit_can_be_capped_by_env(monkeypatch) -> None:

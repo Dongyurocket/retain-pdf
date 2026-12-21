@@ -36,7 +36,7 @@ def inner_bbox(item: dict) -> list[float]:
     return [nx0, ny0, nx1, ny1]
 
 
-def cover_bbox(item: dict) -> list[float]:
+def cover_bbox(item: dict, *, obstacle_rects: list[list[float]] | None = None) -> list[float]:
     bbox = item.get("bbox", [])
     if len(bbox) != 4:
         return bbox
@@ -47,5 +47,5 @@ def cover_bbox(item: dict) -> list[float]:
     if item.get("_cover_with_inner_bbox"):
         inner = inner_bbox(item)
         if len(inner) == 4:
-            return expanded_cover_bbox(item, inner)
-    return expanded_cover_bbox(item, bbox)
+            return expanded_cover_bbox(item, inner, obstacle_rects=obstacle_rects)
+    return expanded_cover_bbox(item, bbox, obstacle_rects=obstacle_rects)

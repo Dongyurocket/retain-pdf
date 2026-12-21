@@ -109,7 +109,6 @@ async fn run_job(deps: ProcessRuntimeDeps, job_id: String) -> Result<()> {
         deps.canceled_jobs.as_ref(),
         &deps.job_slots,
         &job_id,
-        deps.job_runner_config().queue_poll_interval_ms,
     )
     .await?
     {

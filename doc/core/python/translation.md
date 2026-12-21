@@ -59,7 +59,7 @@ document.v1.json
 | `memory/` | job 级术语/缩写/稳定翻译记忆的候选、过滤、摘要和持久化。 |
 | `terms/` | 术语表归一化、提示词注入和术语命中统计。 |
 | `diagnostics/` | 翻译诊断、debug index、item 级定位信息。 |
-| `classification/` | `precise` 模式下的可疑块分类。 |
+| `classification/` | 可选页面免译分类模块（默认关闭）。 |
 | `fast_path/` | 明确无需模型翻译的 keep-origin 快路径。 |
 | `postprocess/` | 翻译后轻量修复，例如乱码候选恢复。 |
 
