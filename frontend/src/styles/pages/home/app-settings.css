@@ -427,3 +427,93 @@
 @media (max-width: 620px) {
   #app-settings-dialog .credential-api-grid { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* —— MCP 与 Skills 集成面板 —— */
+.mcp-status-grid,
+.mcp-config-controls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+  min-width: 0;
+}
+
+.mcp-mono-value {
+  font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+  color: var(--ink) !important;
+  overflow-wrap: anywhere;
+}
+
+.mcp-credential-block {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.mcp-credential-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  min-width: 0;
+}
+
+.mcp-credential-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--bg) 55%, var(--paper));
+}
+
+.mcp-credential-name {
+  min-width: 0;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mcp-config-preview {
+  min-width: 0;
+  max-width: 100%;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg) 70%, var(--paper));
+  overflow-x: auto;
+  box-sizing: border-box;
+}
+
+.mcp-config-preview pre {
+  margin: 0;
+  color: var(--ink);
+  font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.mcp-skills-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+@media (max-width: 620px) {
+  .mcp-status-grid,
+  .mcp-config-controls {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .mcp-credential-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

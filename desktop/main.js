@@ -14,6 +14,7 @@ const { createBackendRuntime } = require("./src/main/backend-runtime");
 const { createDesktopConfigStore, snapshotCredentialEnv, syncCredentialBackend } = require("./src/main/desktop-config");
 const { createDesktopLogger } = require("./src/main/desktop-logging");
 const { createDesktopWindows } = require("./src/main/desktop-windows");
+const { createMcpIntegration } = require("./src/main/mcp-integration");
 const { createPortOccupant } = require("./src/main/port-occupant");
 const {
   describeProbe,
@@ -76,6 +77,12 @@ const {
   loadDesktopConfig,
   saveDesktopConfig,
 } = desktopConfigStore;
+const mcpIntegration = createMcpIntegration(app, {
+  appRoot,
+  resolveApiBase: () => (resolvedApiPort ? `http://127.0.0.1:${resolvedApiPort}` : ""),
+  resolveRuntimePortsPath: getRuntimePortsPath,
+  openPath: (targetPath) => shell.openPath(targetPath),
+});
 let backendChild = null;
 let aiServiceChild = null;
 let backendStopping = false;
@@ -433,7 +440,13 @@ async function startBundledBackend() {
       logDesktopError("[desktop] no bindable AI service port; skipping retainpdf-ai startup");
     }
     // simple 口归被复用的后端所有，这里如实记为未知。
-    writeRuntimePorts(getRuntimePortsPath(), { apiPort, simplePort: null, aiPort: aiResolution.port });
+    writeRuntimePorts(getRuntimePortsPath(), {
+      apiPort,
+      simplePort: null,
+      aiPort: aiResolution.port,
+      appVersion: app.getVersion(),
+      dataRoot,
+    });
     updateSplashProgress(92, "本地服务已就绪", "正在加载主界面");
     return;
   }
@@ -574,6 +587,8 @@ async function startBundledBackend() {
     apiPort,
     simplePort,
     aiPort: aiResolution.port,
+    appVersion: app.getVersion(),
+    dataRoot,
   });
   updateSplashProgress(92, "本地服务已就绪", "正在加载主界面");
 }
@@ -736,6 +751,12 @@ ipcMain.handle("desktop:invoke", async (_event, command, args = {}) => {
       }
       return { ok: true, outputDir };
     }
+    case "get_mcp_integration_info":
+      return mcpIntegration.getMcpIntegrationInfo();
+    case "open_skills_directory":
+      return mcpIntegration.openSkillsDirectory();
+    case "install_mcp_skills":
+      return mcpIntegration.installMcpSkills(args || {});
     default:
       throw new Error(`unsupported desktop command: ${command}`);
   }

@@ -6,13 +6,25 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const require = createRequire(import.meta.url);
-const { createDesktopConfigStore, syncCredentialBackend } = require("./desktop-config.js");
+const { createDesktopConfigStore, snapshotCredentialEnv: snapshotDesktopCredentialEnv, syncCredentialBackend } = require("./desktop-config.js");
 const { buildBackendEnv } = require("./backend-env.js");
 
 const CREDENTIAL_ENV_NAMES = [
   "RETAIN_PADDLE_API_TOKEN",
   "RETAIN_MINERU_API_TOKEN",
   "RETAIN_TRANSLATION_API_KEY",
+  "RETAIN_AI_LLM_API_KEY",
+];
+
+const MANAGED_ENV_NAMES = [
+  ...CREDENTIAL_ENV_NAMES,
+  "RETAIN_DEFAULT_OCR_PROVIDER",
+  "RETAIN_DEFAULT_TRANSLATION_MODEL",
+  "RETAIN_DEFAULT_TRANSLATION_BASE_URL",
+  "RETAIN_DEFAULT_RENDER_ENGINE",
+  "RETAIN_AI_LLM_MODEL",
+  "RETAIN_AI_LLM_BASE_URL",
+  "RETAIN_AI_LLM_URL",
 ];
 
 function createFakeSafeStorage(options = {}) {
@@ -33,11 +45,11 @@ function readRawConfig(root) {
 }
 
 function snapshotCredentialEnv() {
-  return Object.fromEntries(CREDENTIAL_ENV_NAMES.map((name) => [name, process.env[name]]));
+  return Object.fromEntries(MANAGED_ENV_NAMES.map((name) => [name, process.env[name]]));
 }
 
 function restoreCredentialEnv(snapshot) {
-  for (const name of CREDENTIAL_ENV_NAMES) {
+  for (const name of MANAGED_ENV_NAMES) {
     if (snapshot[name] === undefined) delete process.env[name];
     else process.env[name] = snapshot[name];
   }
@@ -78,6 +90,7 @@ test("desktop config encrypts tokens with safeStorage and exports retry env", ()
     assert.equal(process.env.RETAIN_PADDLE_API_TOKEN, "paddle-secret-1");
     assert.equal(process.env.RETAIN_MINERU_API_TOKEN, "mineru-secret-1");
     assert.equal(process.env.RETAIN_TRANSLATION_API_KEY, "sk-secret-1");
+    assert.equal(process.env.RETAIN_AI_LLM_API_KEY, "ask-secret-1");
 
     const response = store.buildDesktopConfigResponse(loaded);
     assert.equal(response.credentialStorageEncrypted, true);
@@ -198,6 +211,7 @@ test("desktop config reports undecryptable tokens instead of silently clearing t
 
 test("desktop config disk and runtime preserve full model and render configuration", () => {
   const root = mkdtempSync(join(tmpdir(), "retainpdf-config-"));
+  const envSnapshot = snapshotCredentialEnv();
   try {
     const store = createDesktopConfigStore({ getPath: () => root });
     const options = { engine: "agent", review: "split" };
@@ -226,6 +240,7 @@ test("desktop config disk and runtime preserve full model and render configurati
     assert.equal(store.loadDesktopConfig().model, "runtime");
     assert.deepEqual(store.loadDesktopConfig().renderConfig, { engine: "typst" });
   } finally {
+    restoreCredentialEnv(envSnapshot);
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -267,6 +282,7 @@ test("backend environment supplies Electron Node and optional downloads without 
 
 test("dynamic OCR providers preserve V4 numbers and booleans, strip command configuration", () => {
   const root = mkdtempSync(join(tmpdir(), "retainpdf-phase2-config-"));
+  const envSnapshot = snapshotCredentialEnv();
   try {
     const store = createDesktopConfigStore({ getPath: () => root });
     store.saveDesktopConfig({ ocrProvider: "local_test", ocrOptions: {
@@ -285,11 +301,12 @@ test("dynamic OCR providers preserve V4 numbers and booleans, strip command conf
       assert.deepEqual(section.ocrOptions.local_test, {});
       assert.equal(section.ocrOptions.mineru.poll_interval, 5);
     }
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { restoreCredentialEnv(envSnapshot); rmSync(root, { recursive: true, force: true }); }
 });
 
 test("advanced settings saved via developer section preserve renderConfig mirror without clobbering task translationOptions", () => {
   const root = mkdtempSync(join(tmpdir(), "retainpdf-phase1-config-"));
+  const envSnapshot = snapshotCredentialEnv();
   try {
     const store = createDesktopConfigStore({ getPath: () => root });
     const taskTranslationOptions = {
@@ -321,6 +338,7 @@ test("advanced settings saved via developer section preserve renderConfig mirror
     assert.deepEqual(response.runtimeConfig.translationOptions, taskTranslationOptions);
     assert.equal(response.developerConfig.translateTitles, false);
   } finally {
+    restoreCredentialEnv(envSnapshot);
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -352,4 +370,101 @@ test("credential changes restart only an idle owned backend", async () => {
   ]) assert.deepEqual(await syncCredentialBackend({ ...options, ...changes }), { backendRestarted: false, backendRestartRequired: true });
   assert.deepEqual(await syncCredentialBackend({ ...options, after: ["old"] }), { backendRestarted: false, backendRestartRequired: false });
   assert.equal(restarts, 1);
+});
+
+test("desktop config publishes AI credential fallback and non-secret default envs", () => {
+  const root = mkdtempSync(join(tmpdir(), "retainpdf-ai-env-"));
+  const envSnapshot = snapshotCredentialEnv();
+  try {
+    for (const name of MANAGED_ENV_NAMES) delete process.env[name];
+    const store = createDesktopConfigStore(
+      { getPath: () => root },
+      { safeStorage: createFakeSafeStorage() },
+    );
+
+    // 1. Translation key only -> RETAIN_AI_LLM_API_KEY falls back to modelApiKey,
+    //    and non-secret defaults + AI model/baseUrl are published.
+    store.saveDesktopConfig({
+      ocrProvider: "mineru",
+      modelApiKey: "sk-trans-only",
+      model: "deepseek-chat",
+      baseUrl: "https://proxy.example/v1",
+      renderConfig: { engine: "rpr_fit" },
+    });
+    assert.equal(process.env.RETAIN_TRANSLATION_API_KEY, "sk-trans-only");
+    assert.equal(process.env.RETAIN_AI_LLM_API_KEY, "sk-trans-only");
+    assert.equal(process.env.RETAIN_DEFAULT_OCR_PROVIDER, "mineru");
+    assert.equal(process.env.RETAIN_DEFAULT_TRANSLATION_MODEL, "deepseek-chat");
+    assert.equal(process.env.RETAIN_DEFAULT_TRANSLATION_BASE_URL, "https://proxy.example/v1");
+    assert.equal(process.env.RETAIN_DEFAULT_RENDER_ENGINE, "rpr_fit");
+    assert.equal(process.env.RETAIN_AI_LLM_MODEL, "deepseek-chat");
+    assert.equal(process.env.RETAIN_AI_LLM_BASE_URL, "https://proxy.example/v1");
+
+    // 2. Separate AI config overrides AI key, model, and baseUrl while keeping translation envs.
+    const beforeAiChange = snapshotDesktopCredentialEnv();
+    store.saveDesktopConfig({
+      aiAskConfig: {
+        useSeparateModel: true,
+        apiKey: "sk-ai-separate",
+        model: "deepseek-reasoner",
+        baseUrl: "https://ai.example/v1",
+      },
+    });
+    const afterAiChange = snapshotDesktopCredentialEnv();
+    assert.notDeepEqual(beforeAiChange, afterAiChange);
+    assert.equal(process.env.RETAIN_TRANSLATION_API_KEY, "sk-trans-only");
+    assert.equal(process.env.RETAIN_AI_LLM_API_KEY, "sk-ai-separate");
+    assert.equal(process.env.RETAIN_AI_LLM_MODEL, "deepseek-reasoner");
+    assert.equal(process.env.RETAIN_AI_LLM_BASE_URL, "https://ai.example/v1");
+    assert.equal(process.env.RETAIN_DEFAULT_TRANSLATION_MODEL, "deepseek-chat");
+
+    // 3. Disabling separate AI model falls back to translation key/model/baseUrl.
+    store.saveDesktopConfig({
+      aiAskConfig: { useSeparateModel: false, apiKey: "sk-ai-separate" },
+    });
+    assert.equal(process.env.RETAIN_AI_LLM_API_KEY, "sk-trans-only");
+    assert.equal(process.env.RETAIN_AI_LLM_MODEL, "deepseek-chat");
+    assert.equal(process.env.RETAIN_AI_LLM_BASE_URL, "https://proxy.example/v1");
+
+    // 4. Clearing modelApiKey clears both RETAIN_TRANSLATION_API_KEY and RETAIN_AI_LLM_API_KEY.
+    store.saveDesktopConfig({ modelApiKey: "" });
+    assert.equal(process.env.RETAIN_TRANSLATION_API_KEY, undefined);
+    assert.equal(process.env.RETAIN_AI_LLM_API_KEY, undefined);
+  } finally {
+    restoreCredentialEnv(envSnapshot);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("buildBackendEnv inherits defaults and falls back RETAIN_AI_LLM_API_KEY to RETAIN_TRANSLATION_API_KEY", () => {
+  const envSnapshot = snapshotCredentialEnv();
+  try {
+    for (const name of MANAGED_ENV_NAMES) delete process.env[name];
+    const baseOptions = {
+      backendRoot: "C:/backend",
+      pythonRuntime: { command: "python" },
+      scriptsDir: "C:/scripts",
+      typstBin: "C:/missing/typst.exe",
+      typstPackagePath: "C:/missing/packages",
+    };
+
+    const empty = buildBackendEnv(baseOptions);
+    assert.equal(empty.RETAIN_DEFAULT_OCR_PROVIDER, "paddle");
+    assert.equal(empty.RETAIN_DEFAULT_TRANSLATION_MODEL, "deepseek-flash");
+    assert.equal(empty.RETAIN_DEFAULT_TRANSLATION_BASE_URL, "https://api.deepseek.com/v1");
+    assert.equal(empty.RETAIN_DEFAULT_RENDER_ENGINE, "typst");
+    assert.equal(empty.RETAIN_AI_LLM_MODEL, "deepseek-flash");
+    assert.equal(empty.RETAIN_AI_LLM_BASE_URL, "https://api.deepseek.com/v1");
+    assert.equal(Object.hasOwn(empty, "RETAIN_AI_LLM_API_KEY"), false);
+
+    process.env.RETAIN_TRANSLATION_API_KEY = "sk-fallback-from-translation";
+    const withFallback = buildBackendEnv(baseOptions);
+    assert.equal(withFallback.RETAIN_AI_LLM_API_KEY, "sk-fallback-from-translation");
+
+    process.env.RETAIN_AI_LLM_API_KEY = "sk-explicit-ai";
+    const withExplicit = buildBackendEnv(baseOptions);
+    assert.equal(withExplicit.RETAIN_AI_LLM_API_KEY, "sk-explicit-ai");
+  } finally {
+    restoreCredentialEnv(envSnapshot);
+  }
 });

@@ -30,6 +30,7 @@ import { ThemeAppearancePanel } from "./ThemeAppearancePanel.jsx";
 import { RenderOptionsPanel } from "./RenderOptionsPanel.jsx";
 import { TranslationOptionsPanel } from "./TranslationOptionsPanel.jsx";
 import { RuntimeOptionsPanel } from "./RuntimeOptionsPanel.jsx";
+import { McpIntegrationPanel } from "./McpIntegrationPanel.jsx";
 import { Button as ButtonBase } from "../../../../components/Button.jsx";
 
 // Button.size 在未注解源文件里被推断为必填;unstyled 路径运行时不用 size。
@@ -70,6 +71,14 @@ function IconRuntime(props) {
     </svg>
   );
 }
+function IconMcp(props) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" {...props}>
+      <path d="M9 7V4m6 3V4M7 7h10v4a5 5 0 0 1-10 0V7Z" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M12 16v4m-3 0h6" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+    </svg>
+  );
+}
 function IconGlossary(props) {
   return (
     <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" {...props}>
@@ -102,6 +111,7 @@ const TABS = [
   { id: "translation", label: "翻译与 Agent", Icon: IconTranslation },
   { id: "rendering", label: "渲染与排版", Icon: IconRender },
   { id: "runtime", label: "运行与存储", Icon: IconRuntime },
+  { id: "mcp", label: "MCP 与 Skills", Icon: IconMcp },
   { id: "glossary", label: "术语表", Icon: IconGlossary },
   { id: "appearance", label: "外观", Icon: IconAppearance },
   { id: "update", label: "更新", Icon: IconUpdates },
@@ -109,6 +119,7 @@ const TABS = [
 
 const PANE_HEADS = {
   runtime: { title: "运行与存储", desc: "查看字体与排版工具的就绪状态，管理桌面本地服务。" },
+  mcp: { title: "MCP 与 Skills", desc: "一键接入外部 Agent 客户端，自动复用本地安全凭证并管理内置 Skills 套件。" },
   translation: { title: "翻译与 Agent", desc: "配置翻译模式、公式模式、上下文与术语策略、自定义规则及多轮 Agent。" },
   rendering: { title: "渲染与排版", desc: "配置排版引擎、字体和版面；已有译文也可原地重渲染。" },
   api: { title: "API 设置", desc: "配置 OCR 令牌、翻译模型与接口，以及并发、超时、重试和思考强度，保存后立即生效。" },
@@ -225,6 +236,10 @@ export function SettingsHubDialog() {
                 <TabsPrimitive.Content value="runtime" forceMount hidden={activeTab !== "runtime"} className={panelClass("runtime")} data-settings-panel="runtime">
                   <PaneHead tab="runtime" />
                   <RuntimeOptionsPanel active={open && activeTab === "runtime"} />
+                </TabsPrimitive.Content>
+                <TabsPrimitive.Content value="mcp" forceMount hidden={activeTab !== "mcp"} className={panelClass("mcp")} data-settings-panel="mcp">
+                  <PaneHead tab="mcp" />
+                  <McpIntegrationPanel active={open && activeTab === "mcp"} />
                 </TabsPrimitive.Content>
                 <TabsPrimitive.Content
                   value="api"

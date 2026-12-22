@@ -7,6 +7,23 @@
 
 ## [Unreleased]
 
+## [v5.2.0] - 2026-12-22
+
+### 全权 MCP Server v2 与外部 Agent Skills 体系
+
+- **后端与桌面端零明文凭证与能力元信息补口（P0/P1）**：桌面端配置与启动环境（`desktop/src/main/{desktop-config,backend-env,runtime-ports}.js`、`desktop/main.js`）同步向内置 `retainpdf-ai` 发布 `RETAIN_AI_LLM_API_KEY`（未单配时自动回退复用 `RETAIN_TRANSLATION_API_KEY`，`backend/ai_service/retainpdf_ai/config.py` 同步兜底）；`GET /api/v1/capabilities`（`backend/rust_api/src/services/capabilities.rs`）增量暴露脱敏 `defaults`（默认 OCR Provider、翻译模型、端点、渲染引擎）与 `ai_service` 就绪元信息；`runtime-ports.json` 增补 `app_version`、`data_root` 与 `mcp_compatible: true`，全链路严格遵循 ADR-0008 零明文密钥泄露。
+- **Python MCP Server v2 全能力包化升级**：将原 18 工具脚本重构为 `mcp/retainpdf_mcp/` 模块包并保留 `mcp/retainpdf_mcp.py` 兼容入口；覆盖 8 大领域共 **49 个核心工具 + 1 个显式开关逃生舱（`retainpdf_api_request`，共 50 上限）**、**4 个只读 Resources** 与 **3 个预设 Prompts**，覆盖能力探测、运行时资产下载、Provider 校验与 DeepSeek 余额、批量翻译、原地重渲染与阶段重试、逐块译文诊断与单块重放、OCR-only 流水线、双语对照 PDF/页级预览图/阅读器 bbox、术语表 CSV/XLSX 全生命周期 CRUD、文档/合集/收藏/FTS5 全文检索与 AI 多轮会话；内置零配置动态端口探测与断线重探、白名单 `credential_ref` 自动优先、三级权限 Profile（`full` 49 / `full --allow-raw-api` 50 / `standard` 47 / `readonly` 34）、标准 `ToolAnnotations` 与 `confirm=true` 防误删预检闸门。
+- **零依赖单文件 Node MCP（`server.cjs`）随桌面安装包分发**：新增 `mcp/node/`（纯 Node 20+ 内置 API 零外部运行时依赖），通过 `mcp/node/build.mjs` 使用 `esbuild` 打包为 ~197 KB 单文件 `server.cjs`，与 Python MCP v2 保持 50/50 工具、Schema、注解、Resources、Prompts 与权限策略 100% 对齐；`desktop/scripts/prepare-app.mjs` 与 `desktop/package.json` 已将 `retainpdf-mcp/server.cjs` 与 `skills/` 纳入 `extraResources` 打包，Windows 安装包用户可直接通过 `ELECTRON_RUN_AS_NODE=1` 零外部依赖运行本地 MCP。
+- **外部 Agent Skills 套件与桌面设置中心「MCP 与 Skills」面板**：新增 `skills/retainpdf-{translate,quality-and-rerender,library-and-qa,ops-and-glossary}/` 四套面向 Antigravity / Claude Code / Codex / Proma / Cursor 的场景化 Skills（含 PaperQuay 联动范式与参数速查）及 `mcp/install_skills.py` 一键安装/校验工具；前端设置中心新增「MCP 与 Skills」标签页（`McpIntegrationPanel.tsx`、`mcp-config-builder.ts`、`desktop/src/main/mcp-integration.js`），支持实时连接与凭证就绪状态展示、按客户端与权限 Profile 一键复制 JSON/TOML 配置片段、一键打开与安装本地 Skills。
+
+### 验证
+
+- Rust 与 Python 后端：`cargo test`（**492 passed, 0 failed**）、`backend/ai_service` pytest（**42 passed, 0 failed**）、`python backend/rust_api/scripts/check_architecture.py`、`check_pipeline_architecture.py`、`sync_python_requirements.py --check` 与 `check_docs_health.py` 全部通过。
+- MCP 与 Skills：`pytest mcp/test_retainpdf_mcp.py -v`（**19 passed**）、`node --test mcp/node/test/node-mcp.test.mjs`（**8 passed**，50/50 工具契约与 Electron-as-Node 验证通过）、`python mcp/install_skills.py --verify`（4 个 Skills、50/50 工具精确对齐）；隔离实例真实 stdio JSON-RPC 端到端实测通过（Python MCP v2 36 次工具调用 + Node `server.cjs` Electron-as-Node 4 会话 43 次工具调用，0 失败、零密钥泄露）。
+- 前端与桌面端：`RETAIN_PDF_VERSION=5.2.0` 下 `frontend` `typecheck`、`test`（**884 passed, 0 failed**）、`visual:check`（**27/27** 差异 `0.000%`，含新增 `settings-mcp` 状态），以及 `desktop` `npm test`（**50 passed, 0 failed**）与 `verify-frontend-sync`（`APP_VERSION = "5.2.0"`、`desktop-first-run-smoke`、`desktop frontend bundle check`）全部通过。
+
+[v5.2.0]: https://github.com/Dongyurocket/retain-pdf/releases/tag/v5.2.0
+
 ## [v5.1.0] - 2026-12-21
 
 ### 扫描件遮盖与排版增强

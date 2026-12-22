@@ -31,7 +31,7 @@ PDF 保留排版翻译全栈项目（扫描/图片型 PDF、复杂行内公式�
 - **Python 依赖（以 `pyproject.toml` 为真源）** → `doc/core/python/dependency_source_of_truth.md`
 - **前端设置中心 / 能力探针 / 重渲染 / CSS 拆包** → `doc/core/frontend/README.md`、`frontend/README.md`
 - **AI 问答代理 / 会话压缩 / AI Runtime** → `doc/core/ai-runtime/README.md`
-- **本地启动 / 桌面端打包与端口 / Docker / MCP** → `doc/core/api/local-dev.md`、`desktop/README.md`、`docker/delivery/README.md`、`mcp/README.md`
+- **本地启动 / 桌面端打包与端口 / Docker / MCP 与 Skills** → `doc/core/api/local-dev.md`、`desktop/README.md`、`docker/delivery/README.md`、`mcp/README.md`、`skills/README.md`
 - **测试 / 贡献规范 / 架构决策（ADR）** → `CONTRIBUTING.md`、`backend/python-tests/README.md`、`doc/adr/README.md`
 - **本机环境 / 端口排障 / 发版流程** → `../memory/MEMORY.md`（`local-env.md`、`desktop-runtime.md`、`release-flow.md`、`verification-and-ci.md`）
 <!-- proma:project-map:end -->

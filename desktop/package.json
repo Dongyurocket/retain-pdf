@@ -1,6 +1,6 @@
 {
   "name": "retain-pdf-desktop",
-  "version": "5.1.0",
+  "version": "5.2.0",
   "private": true,
   "description": "RetainPDF desktop wrapper",
   "homepage": "https://github.com/Dongyurocket/retain-pdf",
@@ -21,6 +21,7 @@
     "smoke:frontend-desktop": "npm --prefix ../frontend run smoke:desktop-first-run && npm run smoke:frontend-bundle",
     "sync-frontend": "npm --prefix ../frontend run build && node scripts/prepare-app.mjs --frontend-only",
     "verify-frontend-sync": "npm run sync-frontend && npm run smoke:frontend-desktop",
+    "build:mcp": "node ../mcp/node/build.mjs",
     "prepare-app": "npm --prefix ../frontend run build && node scripts/prepare-app.mjs",
     "dist:win32": "npm run prepare-app && electron-builder --publish never --win portable --x64 --config.directories.output=win",
     "dist:win32-installer": "npm run prepare-app && electron-builder --publish never --win nsis --x64 --config.directories.output=win"
@@ -49,6 +50,14 @@
       {
         "from": "app/backend",
         "to": "backend"
+      },
+      {
+        "from": "app/retainpdf-mcp",
+        "to": "retainpdf-mcp"
+      },
+      {
+        "from": "app/skills",
+        "to": "skills"
       }
     ],
     "asar": true,

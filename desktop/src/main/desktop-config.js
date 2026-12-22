@@ -5,6 +5,7 @@ const { normalizeDesktopRuntimeSettings, normalizeAiAskConfig } = require("./run
 const DEFAULT_OCR_PROVIDER = "paddle";
 const DEFAULT_MODEL = "deepseek-flash";
 const DEFAULT_BASE_URL = "https://api.deepseek.com/v1";
+const DEFAULT_RENDER_ENGINE = "typst";
 
 const ENCRYPTED_CREDENTIAL_PREFIX = "safe:v1:";
 const CREDENTIAL_FIELDS = [
@@ -26,7 +27,7 @@ const CREDENTIAL_FIELDS = [
   {
     key: "aiAskConfig.apiKey",
     label: "AI 问答 API Key",
-    envName: "",
+    envName: "RETAIN_AI_LLM_API_KEY",
   },
 ];
 // The Rust API re-resolves redacted `request_json` credentials from these
@@ -188,9 +189,65 @@ function createDesktopConfigStore(app, options = {}) {
     return encoded;
   }
 
+  function resolveEffectiveAiConfig(config) {
+    const separate = normalizeAiAskConfig(config.aiAskConfig);
+    const fallbackKey = typeof config.modelApiKey === "string" ? config.modelApiKey.trim() : "";
+    const fallbackModel = normalizeTrimmedString(config.model, DEFAULT_MODEL) || DEFAULT_MODEL;
+    const fallbackBaseUrl = normalizeTrimmedString(config.baseUrl, DEFAULT_BASE_URL) || DEFAULT_BASE_URL;
+    const fallbackUrl = normalizeTrimmedString(config.url, "");
+    if (separate.useSeparateModel) {
+      return {
+        apiKey: separate.apiKey || fallbackKey,
+        model: separate.model || fallbackModel,
+        baseUrl: separate.baseUrl || fallbackBaseUrl,
+        url: separate.url || "",
+      };
+    }
+    return {
+      apiKey: fallbackKey,
+      model: fallbackModel,
+      baseUrl: fallbackBaseUrl,
+      url: fallbackUrl,
+    };
+  }
+
+  function resolveDefaultRenderEngine(config) {
+    const engine = typeof config.renderConfig?.engine === "string"
+      ? config.renderConfig.engine.trim().toLowerCase()
+      : "";
+    return engine || DEFAULT_RENDER_ENGINE;
+  }
+
+  function publishDefaultEnv(config) {
+    const ai = resolveEffectiveAiConfig(config);
+    process.env.RETAIN_DEFAULT_OCR_PROVIDER = normalizeOcrProvider(config.ocrProvider);
+    process.env.RETAIN_DEFAULT_TRANSLATION_MODEL =
+      normalizeTrimmedString(config.model, DEFAULT_MODEL) || DEFAULT_MODEL;
+    process.env.RETAIN_DEFAULT_TRANSLATION_BASE_URL =
+      normalizeTrimmedString(config.baseUrl, DEFAULT_BASE_URL) || DEFAULT_BASE_URL;
+    process.env.RETAIN_DEFAULT_RENDER_ENGINE = resolveDefaultRenderEngine(config);
+    process.env.RETAIN_AI_LLM_MODEL = ai.model;
+    process.env.RETAIN_AI_LLM_BASE_URL = ai.baseUrl;
+    if (ai.url) {
+      process.env.RETAIN_AI_LLM_URL = ai.url;
+    } else {
+      delete process.env.RETAIN_AI_LLM_URL;
+    }
+  }
+
   function publishCredentialEnv(config, clearedFields = []) {
+    const ai = resolveEffectiveAiConfig(config);
     for (const field of CREDENTIAL_FIELDS) {
       if (!field.envName) continue;
+      if (field.key === "aiAskConfig.apiKey") {
+        const value = ai.apiKey;
+        if (value) {
+          process.env[field.envName] = value;
+        } else if (clearedFields.includes(field.key) || clearedFields.includes("modelApiKey")) {
+          delete process.env[field.envName];
+        }
+        continue;
+      }
       const value = credentialValue(config, field).trim();
       if (value) {
         process.env[field.envName] = value;
@@ -198,6 +255,7 @@ function createDesktopConfigStore(app, options = {}) {
         delete process.env[field.envName];
       }
     }
+    publishDefaultEnv(config);
   }
 
   function writeConfigFile(config) {
@@ -251,7 +309,11 @@ function createDesktopConfigStore(app, options = {}) {
     writeConfigFile(nextConfig);
     const runtime = payload.runtimeConfig && typeof payload.runtimeConfig === "object" ? payload.runtimeConfig : {};
     const clearedFields = CREDENTIAL_FIELDS.filter((field) => field.envName &&
-      (Object.prototype.hasOwnProperty.call(payload, field.key) || Object.prototype.hasOwnProperty.call(runtime, field.key)))
+      (Object.prototype.hasOwnProperty.call(payload, field.key)
+        || Object.prototype.hasOwnProperty.call(runtime, field.key)
+        || (field.key === "aiAskConfig.apiKey"
+          && (Object.prototype.hasOwnProperty.call(payload, "aiAskConfig")
+            || Object.prototype.hasOwnProperty.call(runtime, "aiAskConfig")))))
       .map((field) => field.key);
     publishCredentialEnv(nextConfig, clearedFields);
     return nextConfig;

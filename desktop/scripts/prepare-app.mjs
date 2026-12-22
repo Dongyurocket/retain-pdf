@@ -20,6 +20,12 @@ const frontendOnly = process.argv.includes("--frontend-only");
 const appRoot = path.join(desktopRoot, "app");
 const outputFrontendRoot = path.join(appRoot, "frontend");
 const outputBackendRoot = path.join(appRoot, "backend");
+const outputMcpRoot = path.join(appRoot, "retainpdf-mcp");
+const outputSkillsRoot = path.join(appRoot, "skills");
+const mcpNodeRoot = path.join(repoRoot, "mcp", "node");
+const mcpBuildScript = path.join(mcpNodeRoot, "build.mjs");
+const mcpDistServerPath = path.join(mcpNodeRoot, "dist", "server.cjs");
+const skillsSrcRoot = path.join(repoRoot, "skills");
 const outputFrontendVendorRoot = path.join(outputFrontendRoot, "vendor");
 const bundledFontsRoot = path.join(outputBackendRoot, "fonts");
 const buildRoot = path.join(desktopRoot, "build");
@@ -823,6 +829,60 @@ if (!frontendOnly) {
     }
   }
 
+  if (!fs.existsSync(mcpBuildScript)) {
+    throw new Error(`Missing Node MCP build script: ${mcpBuildScript}`);
+  }
+  const mcpBuild = spawnSync(process.execPath, [mcpBuildScript], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    windowsHide: true,
+  });
+  if (mcpBuild.status !== 0 || !fs.existsSync(mcpDistServerPath)) {
+    const detail = [mcpBuild.stdout, mcpBuild.stderr, mcpBuild.error?.message].filter(Boolean).join("\n").trim();
+    throw new Error(`Failed to build Node MCP server bundle: ${detail || "unknown error"}`);
+  }
+  fs.mkdirSync(outputMcpRoot, { recursive: true });
+  const outputMcpServerPath = path.join(outputMcpRoot, "server.cjs");
+  fs.cpSync(mcpDistServerPath, outputMcpServerPath, { force: true });
+  const mcpServerBytes = fs.statSync(outputMcpServerPath).size;
+  if (mcpServerBytes <= 0) {
+    throw new Error(`Staged Node MCP server bundle is empty: ${outputMcpServerPath}`);
+  }
+  console.log(`[prepare-app] Staged Node MCP server: ${outputMcpServerPath} (${mcpServerBytes} bytes)`);
+
+  if (!fs.existsSync(skillsSrcRoot)) {
+    throw new Error(`Missing skills directory: ${skillsSrcRoot}`);
+  }
+  const shouldIncludeSkillPath = (sourcePath) => {
+    const relativePath = path.relative(skillsSrcRoot, sourcePath);
+    if (!relativePath || relativePath.startsWith("..")) {
+      return true;
+    }
+    const parts = relativePath.split(path.sep).filter(Boolean);
+    if (parts.some((part) => part.startsWith(".") || part === "__pycache__" || part === "node_modules")) {
+      return false;
+    }
+    const base = path.basename(sourcePath);
+    if (base.endsWith(".tmp") || base.endsWith(".bak") || base.endsWith(".swp") || base.endsWith("~")) {
+      return false;
+    }
+    return true;
+  };
+  fs.mkdirSync(outputSkillsRoot, { recursive: true });
+  fs.cpSync(skillsSrcRoot, outputSkillsRoot, {
+    recursive: true,
+    force: true,
+    filter: shouldIncludeSkillPath,
+  });
+  const bundledSkills = fs.readdirSync(outputSkillsRoot, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && fs.existsSync(path.join(outputSkillsRoot, entry.name, "SKILL.md")))
+    .map((entry) => entry.name)
+    .sort();
+  if (bundledSkills.length === 0) {
+    throw new Error(`No skills with SKILL.md were staged under ${outputSkillsRoot}`);
+  }
+  console.log(`[prepare-app] Staged ${bundledSkills.length} skills: ${bundledSkills.join(", ")}`);
+
   const manifest = {
     generatedAt: new Date().toISOString(),
     version: releaseVersion,
@@ -845,6 +905,10 @@ if (!frontendOnly) {
     typstBundled: fs.existsSync(path.join(outputBackendRoot, "typst")),
     typstPackagesBundled: fs.existsSync(path.join(outputBackendRoot, "typst-packages")),
     bundledFonts: fs.readdirSync(bundledFontsRoot).sort(),
+    mcpBundled: fs.existsSync(outputMcpServerPath),
+    mcpServerBytes,
+    skillsBundled: bundledSkills.length > 0,
+    bundledSkills,
   };
 
   fs.writeFileSync(

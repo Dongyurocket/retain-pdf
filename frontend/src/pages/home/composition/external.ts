@@ -417,3 +417,85 @@ export { PADDLE_ADVANCED_OPTIONS, PADDLE_VL18_OPTIONS, PADDLE_THRESHOLD_OPTIONS,
 export { resolveOcrUploadLimits } from "../../../js/config/upload-limits.js";
 
 export { downloadJobArtifact } from "../../../js/features/artifact-downloads/job-export.js";
+
+// —— desktop MCP & Skills IPC helpers (safe non-desktop fallbacks) ——
+export interface McpSkillMetadata {
+  id: string;
+  title: string;
+  description: string;
+}
+
+export interface McpIntegrationInfo {
+  isPackaged: boolean;
+  apiBase: string;
+  runtimePortsPath: string;
+  executablePath: string;
+  nodeServerPath: string;
+  nodeServerReady: boolean;
+  pythonServerPath: string;
+  skillsDir: string;
+  skillsReady: boolean;
+  skills: McpSkillMetadata[];
+}
+
+export type McpSkillsInstallTarget = "antigravity" | "claude" | "codex";
+
+export interface InstallMcpSkillsResult {
+  target: McpSkillsInstallTarget;
+  targetDir: string;
+  installed: string[];
+  skipped: string[];
+}
+
+function resolveDesktopInvoke(): ((command: string, args?: Record<string, unknown>) => Promise<any>) | null {
+  if (typeof window === "undefined") {
+    return null;
+  }
+  const preferred = (window as any).retainPdfDesktop;
+  if (preferred && typeof preferred.invoke === "function") {
+    return (command, args = {}) => preferred.invoke(command, args);
+  }
+  const legacy = (window as any).__TAURI_INTERNALS__;
+  if (legacy && typeof legacy.invoke === "function") {
+    return (command, args = {}) => legacy.invoke(command, args);
+  }
+  return null;
+}
+
+export function hasDesktopMcpBridge(): boolean {
+  return resolveDesktopInvoke() !== null;
+}
+
+export async function getDesktopMcpIntegrationInfo(): Promise<McpIntegrationInfo | null> {
+  const invoke = resolveDesktopInvoke();
+  if (!invoke) {
+    return null;
+  }
+  const result = await invoke("get_mcp_integration_info");
+  if (!result || typeof result !== "object") {
+    return null;
+  }
+  return result as McpIntegrationInfo;
+}
+
+export async function openDesktopSkillsDirectory(): Promise<{ ok: boolean; skillsDir: string }> {
+  const invoke = resolveDesktopInvoke();
+  if (!invoke) {
+    throw new Error("请在桌面客户端中打开本地 Skills 文件夹。");
+  }
+  return invoke("open_skills_directory");
+}
+
+export async function installDesktopMcpSkills(
+  target: McpSkillsInstallTarget,
+  options: { force?: boolean } = {},
+): Promise<InstallMcpSkillsResult> {
+  const invoke = resolveDesktopInvoke();
+  if (!invoke) {
+    throw new Error("请在桌面客户端中一键安装 Skills 套件。");
+  }
+  return invoke("install_mcp_skills", {
+    target,
+    force: Boolean(options.force),
+  });
+}

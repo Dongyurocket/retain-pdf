@@ -72,6 +72,19 @@ const STATES = [
     const rowDisplay = await toggle.evaluate((input) => getComputedStyle(input.closest("label")).display);
     if (rowDisplay !== "flex") throw new Error("胶囊开关未按水平行布局");
   } },
+  { name: "settings-mcp", desktop: true, url: "/index.html?mock=done", prepare: async (page) => {
+    await settings(page, "mcp");
+    await page.getByText("连接与凭证状态", { exact: true }).waitFor();
+    await page.getByText("一键复制外部 Agent 配置", { exact: true }).waitFor();
+    await page.getByText("外部 Agent Skills 套件", { exact: true }).waitFor();
+    // Verify 390px mobile viewport produces zero horizontal overflow in MCP panel before capturing desktop baseline.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(150);
+    const mobileOverflow = await page.locator(".app-settings-pane").evaluate((pane) => pane.scrollWidth > pane.clientWidth + 1);
+    if (mobileOverflow) throw new Error("窄屏 MCP 与 Skills 设置内容出现横向溢出");
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.waitForTimeout(150);
+  } },
   { name: "settings-desktop-runtime", desktop: true, url: "/index.html?mock=done", prepare: async (page) => {
     await settings(page, "runtime");
     await page.getByText("桌面本地运行环境", { exact: true }).waitFor();
@@ -240,13 +253,51 @@ try {
       window.retainPdfDesktop = {
         platform: "win32", loadDesktopConfig: async () => response(),
         saveDesktopConfig: async (payload) => { saved = { ...saved, ...payload }; return response(); },
-        invoke: async (command) => {
+        invoke: async (command, args = {}) => {
           if (command === "restart_backend") return { ok: true };
+          if (command === "get_mcp_integration_info") {
+            return {
+              isPackaged: true,
+              apiBase: "http://127.0.0.1:41000",
+              runtimePortsPath: "C:\\Users\\demo\\AppData\\Roaming\\retain-pdf-desktop\\runtime-ports.json",
+              executablePath: "C:\\Program Files\\RetainPDF\\RetainPDF.exe",
+              nodeServerPath: "C:\\Program Files\\RetainPDF\\resources\\retainpdf-mcp\\server.cjs",
+              nodeServerReady: true,
+              pythonServerPath: "",
+              skillsDir: "C:\\Program Files\\RetainPDF\\resources\\skills",
+              skillsReady: true,
+              skills: [
+                { id: "retainpdf-translate", title: "全流程翻译", description: "" },
+                { id: "retainpdf-quality-and-rerender", title: "质量修复与原地重渲染", description: "" },
+                { id: "retainpdf-library-and-qa", title: "文献检索与多轮问答", description: "" },
+                { id: "retainpdf-ops-and-glossary", title: "术语表与运维", description: "" },
+              ],
+            };
+          }
+          if (command === "open_skills_directory") {
+            return { ok: true, skillsDir: "C:\\Program Files\\RetainPDF\\resources\\skills" };
+          }
+          if (command === "install_mcp_skills") {
+            return {
+              target: args?.target || "antigravity",
+              targetDir: "C:\\Users\\demo\\.agents\\skills",
+              installed: [
+                "retainpdf-translate",
+                "retainpdf-quality-and-rerender",
+                "retainpdf-library-and-qa",
+                "retainpdf-ops-and-glossary",
+              ],
+              skipped: [],
+            };
+          }
           return response();
         },
       };
     });
     await page.route("**/api/v1/capabilities", (route) => route.fulfill({ json: { code: 0, data: {
+      supports_desktop_credential_ref: true,
+      desktop_credentials: { has_paddle_token: true, has_mineru_token: false, has_translation_api_key: true },
+      ai_service: { configured: true, has_llm_api_key: true },
       render_engines: { rpr_fit: { available: false, reason: String.raw`找不到 rpr 引擎入口 \\?\C:\Users\yusen\AppData\Local\Programs\RetainPDF\resources\backend\rendering-engine\engine\bin\rpr-fit.js（RETAIN_RPR_ENGINE_DIR 未设置时用仓库里的 backend/rendering-engine）` } },
       ocr: { scan_ocr_installed: false, providers: {} }, runtime_assets: { assets: [] },
     } } }));

@@ -48,6 +48,14 @@ async fn capabilities_route_is_authenticated_read_only_and_reports_unavailable_r
                 credentials["translation_env_ref"],
                 "env:RETAIN_TRANSLATION_API_KEY"
             );
+            let defaults = &payload["data"]["defaults"];
+            assert!(defaults["ocr_provider"].is_string());
+            assert!(defaults["translation_model"].is_string());
+            assert!(defaults["translation_base_url"].is_string());
+            assert!(defaults["render_engine"].is_string());
+            let ai_service = &payload["data"]["ai_service"];
+            assert!(ai_service["configured"].is_boolean());
+            assert!(ai_service["has_llm_api_key"].is_boolean());
         }
     }
     let response = app

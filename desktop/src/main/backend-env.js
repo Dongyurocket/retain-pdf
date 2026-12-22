@@ -70,7 +70,27 @@ function buildBackendEnv(options = {}) {
     RETAIN_AI_RUST_API_KEY: desktopApiKey,
     RETAIN_AI_RUST_API_BASE: `http://127.0.0.1:${apiPort}`,
     RETAIN_AI_DATA_ROOT: dataRoot,
+    // 非敏感默认值与 AI 模型兜底（优先使用 desktop-config 已发布值）
+    RETAIN_DEFAULT_OCR_PROVIDER: process.env.RETAIN_DEFAULT_OCR_PROVIDER || "paddle",
+    RETAIN_DEFAULT_TRANSLATION_MODEL: process.env.RETAIN_DEFAULT_TRANSLATION_MODEL || "deepseek-flash",
+    RETAIN_DEFAULT_TRANSLATION_BASE_URL:
+      process.env.RETAIN_DEFAULT_TRANSLATION_BASE_URL || "https://api.deepseek.com/v1",
+    RETAIN_DEFAULT_RENDER_ENGINE: process.env.RETAIN_DEFAULT_RENDER_ENGINE || "typst",
+    RETAIN_AI_LLM_MODEL:
+      process.env.RETAIN_AI_LLM_MODEL || process.env.RETAIN_DEFAULT_TRANSLATION_MODEL || "deepseek-flash",
+    RETAIN_AI_LLM_BASE_URL:
+      process.env.RETAIN_AI_LLM_BASE_URL
+      || process.env.RETAIN_DEFAULT_TRANSLATION_BASE_URL
+      || "https://api.deepseek.com/v1",
   };
+  const resolvedAiApiKey = (
+    process.env.RETAIN_AI_LLM_API_KEY
+    || process.env.RETAIN_TRANSLATION_API_KEY
+    || ""
+  ).trim();
+  if (resolvedAiApiKey) {
+    env.RETAIN_AI_LLM_API_KEY = resolvedAiApiKey;
+  }
   if (fs.existsSync(typstPackagePath)) {
     env.TYPST_PACKAGE_PATH = typstPackagePath;
   }

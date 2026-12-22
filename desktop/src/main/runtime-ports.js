@@ -21,6 +21,10 @@ function normalizePort(value) {
   return null;
 }
 
+function normalizeOptionalString(value) {
+  return typeof value === "string" && value.trim() ? value.trim() : "";
+}
+
 // 读取上一次运行记录的端口；文件缺失、损坏或字段非法时一律返回 null。
 function readRuntimePorts(filePath) {
   let raw;
@@ -43,15 +47,26 @@ function readRuntimePorts(filePath) {
     apiBase: typeof raw.api_base === "string" ? raw.api_base : "",
     pid: Number.isInteger(raw.pid) ? raw.pid : null,
     updatedAt: typeof raw.updated_at === "string" ? raw.updated_at : "",
+    appVersion: typeof raw.app_version === "string" ? raw.app_version : "",
+    dataRoot: typeof raw.data_root === "string" ? raw.data_root : "",
+    mcpCompatible: typeof raw.mcp_compatible === "boolean" ? raw.mcp_compatible : false,
   };
 }
 
 // 原子写：先写临时文件再 rename，避免消费者读到写了一半的 JSON。
+// 只落盘白名单非敏感元信息，绝不写入任何第三方密钥。
 function writeRuntimePorts(filePath, payload = {}) {
   const apiPort = normalizePort(payload.apiPort);
   if (apiPort === null) {
     throw new Error(`writeRuntimePorts requires a valid apiPort, got: ${payload.apiPort}`);
   }
+  const appVersion = normalizeOptionalString(payload.appVersion ?? payload.app_version);
+  const dataRoot = normalizeOptionalString(payload.dataRoot ?? payload.data_root);
+  const mcpCompatible = typeof payload.mcpCompatible === "boolean"
+    ? payload.mcpCompatible
+    : typeof payload.mcp_compatible === "boolean"
+      ? payload.mcp_compatible
+      : true;
   const body = {
     version: 1,
     pid: process.pid,
@@ -63,6 +78,9 @@ function writeRuntimePorts(filePath, payload = {}) {
       typeof payload.apiBase === "string" && payload.apiBase.trim()
         ? payload.apiBase.trim()
         : `http://127.0.0.1:${apiPort}`,
+    ...(appVersion ? { app_version: appVersion } : {}),
+    ...(dataRoot ? { data_root: dataRoot } : {}),
+    mcp_compatible: mcpCompatible,
   };
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tmpPath = `${filePath}.${process.pid}.tmp`;
