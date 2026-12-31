@@ -11,13 +11,11 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
-  Bookmark,
   Columns2,
   Download,
   FileCode2,
   FileText,
   Languages,
-  Sparkles,
   StickyNote,
   X,
 } from "lucide-react";
@@ -36,9 +34,7 @@ import {
 
 const TOOL_ICONS: Record<ReaderToolId, typeof StickyNote> = {
   notes: StickyNote,
-  favorites: Bookmark,
   markdown: FileCode2,
-  ai: Sparkles,
 };
 
 const STORAGE_KEY = "retainpdf.reader.fab.pos.v1";

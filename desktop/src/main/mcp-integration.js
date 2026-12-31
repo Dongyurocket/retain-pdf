@@ -1,3 +1,4 @@
+const crypto = require("crypto");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -20,18 +21,24 @@ const BUILTIN_SKILLS_CATALOG = Object.freeze([
       "诊断翻译失败或排版瑕疵，支持单块重放、跳过缓存重翻、零成本原地重渲染及页级视觉核验。",
   },
   {
-    id: "retainpdf-library-and-qa",
-    title: "文献检索与多轮问答",
-    description:
-      "跨书全文检索、分段读取双语对照与块坐标，整理文档标签、合集与收藏摘录，并进行带引用锚点的多轮问答。",
-  },
-  {
     id: "retainpdf-ops-and-glossary",
     title: "术语表与运维",
     description:
       "维护专业术语表导入导出、独立 OCR 结构提取、供应商凭证校验、可选运行资产下载及确认门控清理。",
   },
 ]);
+
+const RETIRED_RETAINPDF_SKILL_IDS = Object.freeze(["retainpdf-library-and-qa"]);
+const RETIRED_RETAINPDF_SKILL_SET = new Set(RETIRED_RETAINPDF_SKILL_IDS);
+
+// Known official RetainPDF v5.2.0 legacy skill file hashes (LF-normalized SHA-256).
+// Legacy detection & optional cleanup are strictly scoped to RETIRED_RETAINPDF_SKILL_IDS
+// and never touch PaperQuay skills, symlinks, or user-modified directories.
+const OFFICIAL_LEGACY_SKILL_HASHES = Object.freeze({
+  "retainpdf-library-and-qa": Object.freeze([
+    "de45f9025d44c39d8cea60c17338e8b87105b06f37580cef38ee24c97c850db6",
+  ]),
+});
 
 const BUILTIN_SKILLS_BY_ID = new Map(
   BUILTIN_SKILLS_CATALOG.map((entry, index) => [entry.id, { ...entry, order: index }]),
@@ -111,7 +118,12 @@ function listSkillDirectories(skillsDir) {
   }
   const entries = fs.readdirSync(skillsDir, { withFileTypes: true });
   return entries
-    .filter((entry) => entry.isDirectory() && SKILL_DIR_PATTERN.test(entry.name))
+    .filter(
+      (entry) =>
+        entry.isDirectory() &&
+        SKILL_DIR_PATTERN.test(entry.name) &&
+        !RETIRED_RETAINPDF_SKILL_SET.has(entry.name),
+    )
     .map((entry) => ({
       dirName: entry.name,
       dirPath: path.join(skillsDir, entry.name),
@@ -191,6 +203,77 @@ function shouldCopySkillEntry(sourcePath) {
     return false;
   }
   return true;
+}
+
+function hashLfNormalizedFile(filePath) {
+  const raw = fs.readFileSync(filePath);
+  const lf = Buffer.from(raw.toString("utf8").replace(/\r\n/g, "\n"), "utf8");
+  return crypto.createHash("sha256").update(lf).digest("hex");
+}
+
+function isOfficialLegacySkillCopy(skillId, dirPath) {
+  const knownHashes = OFFICIAL_LEGACY_SKILL_HASHES[skillId];
+  if (!Array.isArray(knownHashes) || knownHashes.length === 0) {
+    return false;
+  }
+  let entries;
+  try {
+    entries = fs.readdirSync(dirPath, { withFileTypes: true });
+  } catch (_err) {
+    return false;
+  }
+  const significant = entries.filter((entry) => !IGNORED_COPY_NAMES.has(entry.name));
+  if (significant.length !== 1 || significant[0].name !== "SKILL.md") {
+    return false;
+  }
+  const skillMdPath = path.join(dirPath, "SKILL.md");
+  try {
+    const stat = fs.lstatSync(skillMdPath);
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      return false;
+    }
+    return knownHashes.includes(hashLfNormalizedFile(skillMdPath));
+  } catch (_err) {
+    return false;
+  }
+}
+
+/**
+ * Inspect only retired RetainPDF skill IDs inside targetDir.
+ * Strictly ignores non-RetainPDF skills (e.g. PaperQuay), marks symlinks and
+ * user-modified directories as non-removable.
+ */
+function inspectLegacySkills(targetDir) {
+  if (!targetDir) {
+    return [];
+  }
+  const resolvedTargetDir = path.resolve(targetDir);
+  const detected = [];
+  for (const id of RETIRED_RETAINPDF_SKILL_IDS) {
+    if (!SKILL_DIR_PATTERN.test(id)) {
+      continue;
+    }
+    const candidatePath = path.resolve(resolvedTargetDir, id);
+    if (path.dirname(candidatePath) !== resolvedTargetDir) {
+      continue;
+    }
+    let stat;
+    try {
+      stat = fs.lstatSync(candidatePath);
+    } catch (_err) {
+      continue;
+    }
+    if (stat.isSymbolicLink()) {
+      detected.push({ id, path: candidatePath, status: "symlink", removable: false });
+      continue;
+    }
+    if (stat.isDirectory() && isOfficialLegacySkillCopy(id, candidatePath)) {
+      detected.push({ id, path: candidatePath, status: "official", removable: true });
+      continue;
+    }
+    detected.push({ id, path: candidatePath, status: "modified", removable: false });
+  }
+  return detected;
 }
 
 function createMcpIntegration(app, options = {}) {
@@ -292,6 +375,7 @@ function createMcpIntegration(app, options = {}) {
   function installMcpSkills(args = {}) {
     const { normalizedTarget, targetDir } = resolveInstallTargetDir(args?.target, getHomeDir());
     const force = Boolean(args?.force);
+    const pruneLegacy = Boolean(args?.pruneLegacy);
     const skillsDir = resolveSkillsDir();
     const discovered = listSkillDirectories(skillsDir);
     if (discovered.length === 0) {
@@ -323,11 +407,25 @@ function createMcpIntegration(app, options = {}) {
       installed.push(item.dirName);
     }
 
+    const legacyDetected = inspectLegacySkills(resolvedTargetDir);
+    const legacyRemoved = [];
+    if (pruneLegacy) {
+      for (const legacy of legacyDetected) {
+        if (!legacy.removable || legacy.status !== "official" || !RETIRED_RETAINPDF_SKILL_SET.has(legacy.id)) {
+          continue;
+        }
+        fs.rmSync(legacy.path, { recursive: true, force: true });
+        legacyRemoved.push(legacy.id);
+      }
+    }
+
     return {
       target: normalizedTarget,
       targetDir: resolvedTargetDir,
       installed,
       skipped,
+      legacyDetected,
+      legacyRemoved,
     };
   }
 
@@ -340,8 +438,11 @@ function createMcpIntegration(app, options = {}) {
 
 module.exports = {
   BUILTIN_SKILLS_CATALOG,
+  OFFICIAL_LEGACY_SKILL_HASHES,
+  RETIRED_RETAINPDF_SKILL_IDS,
   SKILL_INSTALL_TARGETS,
   createMcpIntegration,
+  inspectLegacySkills,
   loadSkillsCatalog,
   parseSkillFrontmatter,
   resolveInstallTargetDir,

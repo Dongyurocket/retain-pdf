@@ -52,29 +52,24 @@ pub(super) fn list_jobs_filtered(
     db: &Db,
     query: &ListJobsQuery,
 ) -> Result<Vec<JobSnapshot>, AppError> {
-    let jobs = db.list_jobs(
+    let job_ids: Vec<String> = query
+        .job_ids
+        .as_deref()
+        .map(|raw| {
+            raw.split(',')
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(db.list_jobs_with_filters(
         query.limit,
         query.offset,
         query.status.as_ref(),
         query.workflow.as_ref(),
-    )?;
-    Ok(jobs
-        .into_iter()
-        .filter(|job| {
-            query
-                .provider
-                .as_deref()
-                .map(|provider| {
-                    job.artifacts
-                        .as_ref()
-                        .and_then(|artifacts| artifacts.ocr_provider_diagnostics.as_ref())
-                        .map(|diag| {
-                            format!("{:?}", diag.provider).to_ascii_lowercase()
-                                == provider.to_ascii_lowercase()
-                        })
-                        .unwrap_or(false)
-                })
-                .unwrap_or(true)
-        })
-        .collect())
+        query.provider.as_deref(),
+        query.q.as_deref(),
+        &job_ids,
+    )?)
 }

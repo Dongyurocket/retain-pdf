@@ -73,6 +73,7 @@ export function useReaderPaneModel(
     sourceOnly,
     assetsReady,
     sourceUrl,
+    translatedUrl,
     sourceFile,
     translatedFile,
   } = input;
@@ -85,7 +86,7 @@ export function useReaderPaneModel(
     sourceOnly,
     assetsReady,
     hasSource: Boolean(sourceFile) || Boolean(sourceUrl),
-    hasTranslated: Boolean(translatedFile),
+    hasTranslated: Boolean(translatedFile) || Boolean(translatedUrl),
   });
   const { primaryPane } = flags;
 

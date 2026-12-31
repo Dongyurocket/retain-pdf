@@ -122,8 +122,18 @@ export function createUploadViewFeature({
 } = {}) {
   // React ref 回填点:HeroUpload.jsx 挂载 #file 后写入
   const domRefs: UploadDomRefs = { fileInput: null };
+  let activeSelectionVersion = 0;
 
   const patch = (payload: Partial<UploadViewState> = {}) => store.actions.patch(payload);
+
+  function beginUploadSelection(): number {
+    activeSelectionVersion += 1;
+    return activeSelectionVersion;
+  }
+
+  function currentUploadSelectionVersion(): number {
+    return activeSelectionVersion;
+  }
 
   // ---- tile-view.js 镜像(workflow viewPort 经 uploadTilePort 也走这组) ----
 
@@ -162,6 +172,9 @@ export function createUploadViewFeature({
   }
 
   function setUploadTileReady(ready: boolean) {
+    if (ready) {
+      activeSelectionVersion += 1;
+    }
     patch({ ready: Boolean(ready), uploading: false });
   }
 
@@ -171,7 +184,17 @@ export function createUploadViewFeature({
 
   // ---- ui/job-actions-view.js 镜像(上传进度/复位链) ----
 
-  function setUploadProgress(loaded: number, total: number) {
+  function setUploadProgress(loaded: number, total: number, selectionVersion?: number) {
+    if (
+      selectionVersion !== undefined
+      && selectionVersion !== activeSelectionVersion
+    ) {
+      return;
+    }
+    const snapshot = store.getSnapshot();
+    if (selectionVersion === undefined && snapshot.ready && !snapshot.uploading) {
+      return;
+    }
     const hasNumbers = Number.isFinite(loaded) && Number.isFinite(total) && total > 0;
     const percent = hasNumbers
       ? Math.max(0, Math.min(100, (loaded / total) * 100))
@@ -187,6 +210,7 @@ export function createUploadViewFeature({
   }
 
   function resetUploadProgress() {
+    activeSelectionVersion += 1;
     patch({
       progressVisible: false,
       uploading: false,
@@ -203,6 +227,7 @@ export function createUploadViewFeature({
 
   // 视图侧复位(resetUploadedFileView 口径);上传状态归零由 composition 补上
   function resetUploadedFileView() {
+    activeSelectionVersion += 1;
     clearFileInputValue();
     patch({
       progressVisible: false,
@@ -260,7 +285,9 @@ export function createUploadViewFeature({
   };
 
   return {
+    beginUploadSelection,
     clearFileInputValue,
+    currentUploadSelectionVersion,
     domRefs,
     patch,
     resetUploadProgress,

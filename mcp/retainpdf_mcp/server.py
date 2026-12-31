@@ -18,13 +18,12 @@ from .tools.jobs import register_job_tools
 from .tools.library import register_library_tools
 from .tools.ocr import register_ocr_tools
 from .tools.raw import register_raw_api_tools
-from .tools.reader_and_ai import register_reader_and_ai_tools
 from .tools.system import register_system_tools
 from .tools.translation_debug import register_translation_debug_tools
 
 SERVER_INSTRUCTIONS = (
-    "Full-access RetainPDF MCP Server v2 for local PDF OCR, bilingual translation, layout-preserving rendering, "
-    "diagnostics, stage retry/in-place re-rendering, glossaries, library management, FTS5 search, and grounded AI Q&A. "
+    "RetainPDF Lite MCP Server for local PDF OCR, bilingual translation, layout-preserving rendering, "
+    "diagnostics, stage retry/in-place re-rendering, glossaries, and source-document inspection. "
     "Check retainpdf_get_capabilities first; use retainpdf_translate_pdf with wait_for_completion=False and workers=0 "
     "for multi-page documents, then poll in segments with retainpdf_wait_for_job and deliver outputs via retainpdf_download_artifact."
 )
@@ -50,7 +49,6 @@ def create_server(
     register_artifact_tools(server, active_client, registry)
     register_glossary_tools(server, active_client, registry)
     register_library_tools(server, active_client, registry)
-    register_reader_and_ai_tools(server, active_client, registry)
     register_raw_api_tools(server, active_client, registry)
 
     register_resources(server, active_client)

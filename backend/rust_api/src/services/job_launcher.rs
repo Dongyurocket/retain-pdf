@@ -4,6 +4,8 @@ use crate::db::{Db, DerivedRunWrite};
 use crate::error::AppError;
 use crate::job_events::{persist_derived_job_with_resources, persist_job_with_resources};
 use crate::models::domain::JobSnapshot;
+use crate::services::job_snapshot_factory::materialize_job_snapshot_files;
+use crate::storage_paths::JobPaths;
 
 use super::runtime_gateway::JobRuntimeLauncher;
 
@@ -29,6 +31,29 @@ impl<'a> JobLaunchDeps<'a> {
             runtime,
         }
     }
+}
+
+/// Atomically reserves `job.job_id` before creating any job directories or
+/// writing `render_config.json`. Colliding on an existing `job_id` returns a
+/// structured 409 `job_id_conflict` without touching the existing job's files
+/// or database state.
+pub fn start_new_job_execution(
+    deps: &JobLaunchDeps<'_>,
+    mut job: JobSnapshot,
+    job_paths: &JobPaths,
+) -> Result<JobSnapshot, AppError> {
+    if !deps.db.reserve_new_job(&job)? {
+        return Err(AppError::conflict_because_with(
+            "job_id_conflict",
+            format!("job_id already exists: {}", job.job_id),
+            serde_json::json!({ "job_id": job.job_id }),
+        ));
+    }
+    if let Err(err) = materialize_job_snapshot_files(&mut job, job_paths) {
+        let _ = deps.db.delete_job(&job.job_id);
+        return Err(err);
+    }
+    start_job_execution(deps, job)
 }
 
 pub fn start_job_execution(

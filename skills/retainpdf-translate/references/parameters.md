@@ -1,16 +1,84 @@
 # RetainPDF Parameter Quick-Reference
 
-Authoritative defaults and allowed values for `ocr`, `translation`, `render`, and `runtime` payloads.
+Authoritative per-tool flat parameter matrix, call examples, and allowed values for `ocr`, `translation`, `render`, and `runtime` payloads.
 
-- **MCP job tools** (`retainpdf_translate_pdf`, `retainpdf_create_job`, `retainpdf_translate_document`, `retainpdf_batch_translate_pdfs`) expose common fields as flat parameters (`provider`, `language`, `page_ranges`, `mode`, `math_mode`, `model`, `base_url`, `workers`, `batch_size`, `render_engine`, `render_mode`, `translation_engine`, `glossary_id`, `glossary_entries`, `rule_profile_name`, `custom_rules_text`, `skip_title_translation`, `reasoning_effort`, `context_mode`, `glossary_mode`, `memory_mode`, `temperature`, `top_p`, `max_retries`, `start_page`, `end_page`, `timeout_seconds`) and accept remaining settings in `ocr_options`, `translation_options`, and `render_options` dicts.
-- **Stage retries** (`retainpdf_retry_stage`) take nested `overrides={"ocr": {...}, "translation": {...}, "render": {...}, "runtime": {...}}`.
+## 0. Per-Tool Flat Parameters & Defaults (Single vs Batch vs Document vs Create Job)
+
+The four job-submission MCP tools intentionally expose different flat parameter surfaces. Fields absent from a tool's flat signature (notably on `retainpdf_batch_translate_pdfs`) **must** be passed inside `ocr_options`, `translation_options`, or `render_options`.
+
+### 0a. Exact Tool Comparison Matrix
+
+| Parameter | `retainpdf_translate_pdf` | `retainpdf_create_job` | `retainpdf_translate_document` | `retainpdf_batch_translate_pdfs` |
+| :--- | :--- | :--- | :--- | :--- |
+| **Source input** | `file_path` *(required)* | `upload_id=""`, `source_url=""`, `artifact_job_id=""` | `document_id` *(required)* | `file_paths=null`, `directory=""`, `glob_pattern="*.pdf"` |
+| **Core workflow & OCR** | `workflow="book"`, `provider="paddle"`, `language="ch"`, `page_ranges=""` | `workflow="book"`, `provider="paddle"`, `language="ch"`, `page_ranges=""` | `workflow="book"`, `provider="paddle"`, `language="ch"`, `page_ranges=""` | `workflow="book"`, `provider="paddle"`, `language="ch"` *(pass `page_ranges` via `ocr_options`)* |
+| **Translation basics** | `model=""`, `base_url=""`, `mode="sci"`, `math_mode="direct_typst"`, `translation_engine=""`, `glossary_id=""`, `glossary_entries=null`, `rule_profile_name=""`, `custom_rules_text=""`, `skip_title_translation=false`, `reasoning_effort=""`, `workers=0`, `batch_size=1` | Same as `retainpdf_translate_pdf` | Same as `retainpdf_translate_pdf` | Same as `retainpdf_translate_pdf` |
+| **Advanced flat translation params** | `context_mode=""`, `glossary_mode=""`, `memory_mode=""`, `temperature=null`, `top_p=null`, `max_retries=null`, `start_page=null`, `end_page=null` | Same as `retainpdf_translate_pdf` | Same as `retainpdf_translate_pdf` | *(not flat — pass inside `translation_options`)* |
+| **Render basics** | `render_mode="auto"`, `render_engine=""`, `compile_workers=0` | Same as `retainpdf_translate_pdf` | Same as `retainpdf_translate_pdf` | `render_mode="auto"`, `render_engine=""` *(pass `compile_workers` via `render_options` if ever needed)* |
+| **Runtime & nested dicts** | `timeout_seconds=1800`, `ocr_options=null`, `translation_options=null`, `render_options=null` | Same | Same | Same |
+| **Idempotency** | `idempotency_key=""` | `idempotency_key=""` | `idempotency_key=""` | `idempotency_key_prefix=""` *(expands to `<prefix>-1`, `<prefix>-2`, ...)* |
+| **Wait & auto-download** | `wait_for_completion=false`, `wait_timeout_seconds=0` *(0 => `timeout_seconds`)*, `output_path=""`, `download_artifacts=null`, `output_dir=""` | *(none — always async)* | `wait_for_completion=false`, `wait_timeout_seconds=180`, `download_artifacts=null` *(no `output_path`/`output_dir`)* | *(none — always async)* |
+
+### 0b. Per-Tool Call Examples
+
+**Single local PDF (`retainpdf_translate_pdf`)**:
+```json
+{
+  "file_path": "C:/papers/paper.pdf",
+  "provider": "paddle",
+  "mode": "sci",
+  "math_mode": "direct_typst",
+  "page_ranges": "1-12",
+  "glossary_id": "gloss-physics",
+  "workers": 0,
+  "batch_size": 1,
+  "render_engine": "typst",
+  "ocr_options": { "paddle_model": "PaddleOCR-VL-1.8" },
+  "translation_options": { "tables": "agent", "repair_profile": "fast" },
+  "render_options": { "source_cleanup_strategy": "pikepdf_text_strip", "body_font_size_factor": 0.92 },
+  "idempotency_key": "paper-2026-run1",
+  "wait_for_completion": false
+}
+```
+
+**Batch folder glob (`retainpdf_batch_translate_pdfs`)**:
+```json
+{
+  "directory": "C:/papers/inbox",
+  "glob_pattern": "selected/**/*.pdf",
+  "provider": "paddle",
+  "mode": "sci",
+  "glossary_id": "gloss-physics",
+  "workers": 0,
+  "render_engine": "typst",
+  "ocr_options": { "page_ranges": "1-8" },
+  "translation_options": { "context_mode": "needed", "temperature": 0.2 },
+  "render_options": { "toc_mode": "replace" },
+  "idempotency_key_prefix": "inbox-batch-01"
+}
+```
+
+**Re-translate existing source document (`retainpdf_translate_document`)**:
+```json
+{
+  "document_id": "<sha256_document_id>",
+  "glossary_id": "gloss-physics",
+  "translation_engine": "agent",
+  "render_engine": "rpr_fit",
+  "workers": 0,
+  "wait_for_completion": false
+}
+```
+
+**Stage retry (`retainpdf_retry_stage`)**:
+- Uses nested `overrides={"ocr": {...}, "translation": {...}, "render": {...}, "runtime": {...}}` rather than flat job parameters.
 
 ## 1. `ocr` Parameters
 
 | Field | Default / Allowed | Notes |
 | :--- | :--- | :--- |
 | `provider` | `"paddle"` (default), `"mineru"`, `"local"`, or configured command providers | Check live list via `retainpdf_list_ocr_providers`. |
-| `credential_ref` | `"env:RETAIN_PADDLE_API_TOKEN"` / `"env:RETAIN_MINERU_API_TOKEN"` | Preferred over plaintext `paddle_token` / `mineru_token` when `desktop_credentials` reports ready. |
+| `credential_ref` | `"env:RETAIN_PADDLE_API_TOKEN"` / `"env:RETAIN_MINERU_API_TOKEN"` | Preferred over plaintext `paddle_token` / `mineru_token` when `desktop_credentials` reports ready (JSON job creation only; standalone `/api/v1/ocr/jobs` multipart does not accept `credential_ref`). |
 | `language` | `"ch"` | OCR language hint. |
 | `page_ranges` | `""` | Optional page selection (e.g. `"1-10"`). Setting it disables Paddle auto-chunking. |
 | `no_cache` | `false` | Set `true` (via `ocr_options={"no_cache": true}` or `overrides.ocr.no_cache`) to bypass OCR cache (forced automatically by `force_full_reprocess=true`). |
@@ -43,7 +111,7 @@ Authoritative defaults and allowed values for `ocr`, `translation`, `render`, an
 | `glossary_mode` | `"matched"` (default), `"all"`, `"off"` | Prompt glossary injection scope. |
 | `memory_mode` | `"matched"` (default), `"broad"`, `"off"` | Document-memory injection scope. |
 | `glossary_id` | optional string | Named glossary ID from `retainpdf_list_glossaries`. |
-| `glossary_entries` | optional array | Inline term objects `{source, target, level, match_mode, context, note}`. |
+| `glossary_entries` | optional array | Inline term objects `{source, target, level, match_mode, context, note}`; merges/overrides on top of `glossary_id` for that job. |
 | `rule_profile_name` | `"general_sci"` (default) | Built-in domain translation rule profile. |
 | `custom_rules_text` | `""` | Additional user translation instructions appended to prompts. |
 | `skip_title_translation` | `false` | Preserve original document/section titles verbatim when `true`. |

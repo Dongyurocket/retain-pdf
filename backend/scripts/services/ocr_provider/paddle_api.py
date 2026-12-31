@@ -343,10 +343,110 @@ def query_job(*, token: str, job_id: str, base_url: str = "") -> dict[str, Any]:
     return dict(envelope.get("data") or {})
 
 
-def download_jsonl_result(*, jsonl_url: str) -> dict[str, Any]:
+def _extract_single_page_info(info: dict[str, Any]) -> dict[str, Any] | None:
+    page_keys = ("width", "height", "pageWidth", "pageHeight", "dpi", "rotation", "pageIndex", "pageNo")
+    extracted = {key: info[key] for key in page_keys if key in info}
+    return extracted or None
+
+
+def _assemble_jsonl_data_info(
+    line_records: list[tuple[list[Any], dict[str, Any] | None]],
+    total_pages: int,
+) -> tuple[dict[str, Any], bool, int | None]:
+    """Support both first-line full `dataInfo` and per-line `dataInfo` formats."""
+    base_info: dict[str, Any] = {}
+    declared_num_pages: int | None = None
+    first_full_pages: list[Any] | None = None
+
+    for line_items, line_info in line_records:
+        if not isinstance(line_info, dict) or not line_info:
+            continue
+        if not base_info:
+            base_info = {
+                k: v
+                for k, v in line_info.items()
+                if k not in ("pages", "width", "height", "pageWidth", "pageHeight")
+            }
+        raw_num = line_info.get("numPages")
+        if isinstance(raw_num, int) and raw_num > 0 and declared_num_pages is None:
+            declared_num_pages = raw_num
+        pages_list = line_info.get("pages")
+        if (
+            first_full_pages is None
+            and isinstance(pages_list, list)
+            and len(pages_list) > 0
+            and (len(pages_list) == total_pages or (len(pages_list) > len(line_items) and len(line_records) > 1))
+        ):
+            first_full_pages = list(pages_list)
+
+    # Format A: first-line full `dataInfo.pages` covering the whole document/chunk
+    # (when subsequent lines do not provide distinct per-line `dataInfo`).
+    per_line_info_count = sum(
+        1
+        for line_items, line_info in line_records
+        if isinstance(line_info, dict)
+        and (
+            (isinstance(line_info.get("pages"), list) and len(line_info.get("pages") or []) == len(line_items))
+            or (_extract_single_page_info(line_info) is not None and len(line_items) == 1)
+        )
+    )
+    if first_full_pages is not None and not (len(line_records) > 1 and per_line_info_count > 1):
+        data_info = dict(base_info)
+        data_info["pages"] = first_full_pages
+        data_info["numPages"] = declared_num_pages if declared_num_pages is not None else len(first_full_pages)
+        complete = len(first_full_pages) == total_pages and all(isinstance(p, dict) and bool(p) for p in first_full_pages)
+        return data_info, complete, declared_num_pages
+
+    # Format B: per-line `dataInfo` (each line supplies `pages` for its own items or direct width/height).
+    assembled_pages: list[dict[str, Any]] = []
+    any_info = False
+    complete = True
+    for line_items, line_info in line_records:
+        item_count = len(line_items)
+        if item_count == 0:
+            continue
+        if isinstance(line_info, dict) and line_info:
+            pages_list = line_info.get("pages")
+            if isinstance(pages_list, list) and pages_list:
+                any_info = True
+                if len(pages_list) == item_count:
+                    assembled_pages.extend(dict(p) if isinstance(p, dict) else {} for p in pages_list)
+                else:
+                    complete = False
+                    for idx in range(item_count):
+                        entry = pages_list[idx] if idx < len(pages_list) and isinstance(pages_list[idx], dict) else {}
+                        assembled_pages.append(dict(entry))
+                continue
+            single_page = _extract_single_page_info(line_info)
+            if single_page is not None:
+                any_info = True
+                if item_count == 1:
+                    assembled_pages.append(single_page)
+                else:
+                    complete = False
+                    assembled_pages.append(single_page)
+                    assembled_pages.extend({} for _ in range(item_count - 1))
+                continue
+        complete = False
+        assembled_pages.extend({} for _ in range(item_count))
+
+    if not any_info:
+        data_info = dict(base_info)
+        if declared_num_pages is not None:
+            data_info["numPages"] = declared_num_pages
+        return data_info, total_pages == 0, declared_num_pages
+
+    data_info = dict(base_info)
+    data_info["pages"] = assembled_pages
+    data_info["numPages"] = len(assembled_pages)
+    complete = complete and len(assembled_pages) == total_pages and all(bool(p) for p in assembled_pages)
+    return data_info, complete, declared_num_pages if len(line_records) == 1 else None
+
+
+def download_jsonl_result(*, jsonl_url: str, expected_pages: int | None = None) -> dict[str, Any]:
     response = _request_with_retry("get", jsonl_url, timeout=300)
     layout_results: list[Any] = []
-    data_info: dict[str, Any] = {}
+    line_records: list[tuple[list[Any], dict[str, Any] | None]] = []
     line_count = 0
     for raw_line in response.text.splitlines():
         line = raw_line.strip()
@@ -355,17 +455,40 @@ def download_jsonl_result(*, jsonl_url: str) -> dict[str, Any]:
         line_count += 1
         payload = json.loads(line)
         result = dict(payload.get("result") or {})
-        items = result.get("layoutParsingResults") or []
-        if isinstance(items, list):
-            layout_results.extend(items)
-        if not data_info and isinstance(result.get("dataInfo"), dict):
-            data_info = dict(result.get("dataInfo") or {})
+        raw_items = result.get("layoutParsingResults")
+        items = list(raw_items) if isinstance(raw_items, list) else []
+        # Preserve blank pages (items with empty parsing_res_list) at their exact index.
+        layout_results.extend(items)
+        raw_info = result.get("dataInfo")
+        line_info = dict(raw_info) if isinstance(raw_info, dict) else None
+        line_records.append((items, line_info))
+
+    data_info, data_info_complete, declared_num_pages = _assemble_jsonl_data_info(
+        line_records,
+        len(layout_results),
+    )
+
+    if expected_pages is not None and len(layout_results) != expected_pages:
+        raise RuntimeError(
+            f"Paddle JSONL result page count mismatch: received {len(layout_results)} pages, expected {expected_pages}"
+        )
+    if (
+        expected_pages is None
+        and declared_num_pages is not None
+        and declared_num_pages > 0
+        and len(layout_results) < declared_num_pages
+    ):
+        raise RuntimeError(
+            f"Paddle JSONL result is missing pages: received {len(layout_results)} of {declared_num_pages} pages"
+        )
+
     return {
         "layoutParsingResults": layout_results,
         "dataInfo": data_info,
         "_meta": {
             "source": "paddle_jsonl",
             "lineCount": line_count,
+            "dataInfoComplete": data_info_complete,
         },
     }
 

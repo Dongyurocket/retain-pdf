@@ -1,8 +1,10 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use axum::http::{header, HeaderMap};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::Json;
+use serde_json::json;
 
 use crate::app::{build_jobs_facade_from_state, AppState};
 use crate::config::{DeepSeekRuntimeConfig, MineruRuntimeConfig, PaddleRuntimeConfig};
@@ -15,15 +17,38 @@ pub fn ok_json<T>(value: T) -> Json<ApiResponse<T>> {
     Json(ApiResponse::ok(value))
 }
 
+/// Structured HTTP 410 Gone response for knowledge-base / Q&A endpoints retired
+/// in RetainPDF Lite in favor of PaperQuay.
+pub fn feature_retired_response(feature: &'static str, message: &'static str) -> Response {
+    (
+        StatusCode::GONE,
+        Json(json!({
+            "code": "feature_retired",
+            "message": message,
+            "data": {
+                "feature": feature,
+                "replacement": "PaperQuay",
+            }
+        })),
+    )
+        .into_response()
+}
+
 pub struct JobsRouteDeps<'a> {
     pub jobs: JobsFacade<'a>,
     pub default_port: u16,
+    pub simple_port: u16,
+    pub uploads_dir: &'a Path,
+    pub upload_max_bytes: u64,
 }
 
 pub fn build_jobs_route_deps(state: &AppState) -> JobsRouteDeps<'_> {
     JobsRouteDeps {
         jobs: build_jobs_facade_from_state(state),
         default_port: state.config.port,
+        simple_port: state.config.simple_port,
+        uploads_dir: &state.config.uploads_dir,
+        upload_max_bytes: state.config.upload_max_bytes,
     }
 }
 
@@ -47,7 +72,61 @@ pub fn request_base_url(headers: &HeaderMap, default_port: u16) -> String {
         Some(port) => format!("{hostname}:{port}"),
         None => hostname,
     };
-    format!("{scheme}://{normalized_host}")
+    let prefix = forwarded_prefix(headers);
+    format!("{scheme}://{normalized_host}{prefix}")
+}
+
+/// Resolves a full-API-reachable base URL for endpoints served on the simple
+/// submission port (`simple_port`), rewriting direct `simple_port` Host headers
+/// to `full_api_port` while preserving reverse-proxy hosts and prefixes.
+pub fn full_api_base_url(headers: &HeaderMap, full_api_port: u16, simple_port: u16) -> String {
+    if let Ok(explicit) = std::env::var("RUST_API_PUBLIC_BASE_URL") {
+        let trimmed = explicit.trim().trim_end_matches('/');
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    let has_proxy_host = forwarded_header(headers, "x-forwarded-host").is_some();
+    if has_proxy_host {
+        return request_base_url(headers, full_api_port);
+    }
+    let scheme = forwarded_header(headers, "x-forwarded-proto")
+        .or_else(|| forwarded_header(headers, "x-scheme"))
+        .unwrap_or_else(|| "http".to_string());
+    let host = forwarded_header(headers, header::HOST.as_str())
+        .unwrap_or_else(|| format!("127.0.0.1:{full_api_port}"));
+    let (hostname, host_port) = split_host_port(&host);
+    let simple_port_str = simple_port.to_string();
+    let effective_port = match host_port {
+        Some(ref port) if simple_port != full_api_port && port == &simple_port_str => {
+            Some(full_api_port.to_string())
+        }
+        other => other.or_else(|| {
+            forwarded_header(headers, "x-forwarded-port").filter(|value| !value.is_empty())
+        }),
+    };
+    let normalized_host = match effective_port {
+        Some(port) if should_omit_port_for_scheme(&scheme, &port) => hostname,
+        Some(port) => format!("{hostname}:{port}"),
+        None => hostname,
+    };
+    let prefix = forwarded_prefix(headers);
+    format!("{scheme}://{normalized_host}{prefix}")
+}
+
+fn forwarded_prefix(headers: &HeaderMap) -> String {
+    let Some(raw) = forwarded_header(headers, "x-forwarded-prefix") else {
+        return String::new();
+    };
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if trimmed.starts_with('/') {
+        trimmed.to_string()
+    } else {
+        format!("/{trimmed}")
+    }
 }
 
 fn forwarded_header(headers: &HeaderMap, name: &str) -> Option<String> {

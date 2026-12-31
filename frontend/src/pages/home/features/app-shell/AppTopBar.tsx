@@ -17,8 +17,8 @@ export function AppTopBar({ activeTab, onTabChange }) {
           target="_blank"
           rel="noopener noreferrer"
         >
-          <img className="hero-repo-logo" src="src/assets/RetainPDF-logo.svg" alt="RetainPDF logo" />
-          <span>RetainPDF</span>
+          <img className="hero-repo-logo" src="src/assets/RetainPDF-logo.svg" alt="RetainPDF Lite logo" />
+          <span>RetainPDF Lite</span>
         </a>
         <div className="hero-actions hidden" aria-hidden="true">
           <button id="developer-btn" type="button" className="secondary hidden" aria-hidden="true">开发者</button>

@@ -118,14 +118,15 @@ test("打开 favorites:is-open + 顶栏按钮点亮,favorites 永不 inert", asy
   assert.equal(byId("reader-markdown-drawer").hasAttribute("inert"), true);
 });
 
-test("互斥切换:打开 ai 抽屉会收起 favorites", async () => {
+test("互斥切换:打开 markdown 抽屉会收起 favorites，且顶栏不再提供 AI 问答按钮", async () => {
+  assert.equal(byId("reader-ai-toggle-btn"), null, "Lite 顶栏已移除 AI 问答按钮");
   drawerStore.open("favorites");
   await waitFor(() => byId("reader-favorites-drawer").classList.contains("is-open"), "favorites 打开");
-  byId("reader-ai-toggle-btn").dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
-  await waitFor(() => byId("reader-ai-drawer").classList.contains("is-open"), "ai 打开");
+  byId("reader-markdown-toggle-btn").dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+  await waitFor(() => byId("reader-markdown-drawer").classList.contains("is-open"), "markdown 打开");
   assert.ok(!byId("reader-favorites-drawer").classList.contains("is-open"));
   assert.equal(byId("reader-favorites-toggle-btn").getAttribute("aria-expanded"), "false");
-  assert.equal(byId("reader-ai-drawer").hasAttribute("inert"), false);
+  assert.equal(byId("reader-markdown-drawer").hasAttribute("inert"), false);
   // favorites 即便关闭也不 inert(钉住的摘录浮层交互依赖它)
   assert.equal(byId("reader-favorites-drawer").hasAttribute("inert"), false);
 });

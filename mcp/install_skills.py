@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
-"""Install and verify RetainPDF external Agent Skills.
+"""Install and verify RetainPDF Lite external Agent Skills.
 
 Stdlib-only CLI supporting:
-- Copying or symlinking `skills/retainpdf-*` into Antigravity, Claude Code, Codex, or custom paths.
+- Copying or symlinking the 3 active RetainPDF Lite skills (`retainpdf-translate`,
+  `retainpdf-quality-and-rerender`, `retainpdf-ops-and-glossary`) into Antigravity,
+  Claude Code, Codex, or custom paths.
+- Explicit RetainPDF-only skill-ID allowlist and retired-skill list (`retainpdf-library-and-qa`)
+  so installation and optional `--prune-retired` migration NEVER touch PaperQuay skills,
+  third-party skills, symlinks, or user-modified directories.
 - `--dry-run` preview mode.
-- `--verify` static + live cross-check of YAML frontmatter, relative reference links,
-  and every `retainpdf_*` MCP tool name referenced in `skills/retainpdf-*/**/*.md`
-  against the RetainPDF MCP server tool registry under `mcp/retainpdf_mcp`.
+- `--verify` static + live bidirectional cross-check of the active skill roster, YAML frontmatter,
+  relative reference links, and 100% alignment between `retainpdf_*` tool names referenced in
+  `skills/retainpdf-*/**/*.md` and the live RetainPDF Lite MCP tool registry under `mcp/retainpdf_mcp`.
 """
 
 from __future__ import annotations
@@ -14,6 +19,7 @@ from __future__ import annotations
 import argparse
 import ast
 import asyncio
+import hashlib
 import inspect
 import os
 import re
@@ -23,6 +29,23 @@ from pathlib import Path
 from typing import Any
 
 SKILL_PREFIX = "retainpdf-"
+ACTIVE_SKILL_IDS: tuple[str, ...] = (
+    "retainpdf-translate",
+    "retainpdf-quality-and-rerender",
+    "retainpdf-ops-and-glossary",
+)
+RETIRED_SKILL_IDS: tuple[str, ...] = ("retainpdf-library-and-qa",)
+OWNED_SKILL_IDS: frozenset[str] = frozenset((*ACTIVE_SKILL_IDS, *RETIRED_SKILL_IDS))
+
+# LF-normalized SHA-256 fingerprints of official shipped retired SKILL.md files.
+RETIRED_SKILL_OFFICIAL_SHA256: dict[str, frozenset[str]] = {
+    "retainpdf-library-and-qa": frozenset(
+        {
+            "de45f9025d44c39d8cea60c17338e8b87105b06f37580cef38ee24c97c850db6",
+        }
+    ),
+}
+
 TOOL_NAME_RE = re.compile(r"\bretainpdf_[a-z0-9_]+\b")
 MD_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)#]+)(?:#[^)]*)?\)")
 KEBAB_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
@@ -39,21 +62,69 @@ def default_repo_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def _lf_sha256(file_path: Path) -> str:
+    raw = file_path.read_bytes().replace(b"\r\n", b"\n")
+    return hashlib.sha256(raw).hexdigest()
+
+
 def discover_skill_dirs(skills_root: Path, requested: list[str] | None = None) -> list[Path]:
+    """Discover active RetainPDF Lite skill directories restricted to ACTIVE_SKILL_IDS."""
     if not skills_root.is_dir():
         raise FileNotFoundError(f"Skills directory not found: {skills_root}")
     found = sorted(
-        p for p in skills_root.iterdir() if p.is_dir() and p.name.startswith(SKILL_PREFIX)
+        (
+            p
+            for p in skills_root.iterdir()
+            if p.is_dir() and p.name in ACTIVE_SKILL_IDS
+        ),
+        key=lambda p: ACTIVE_SKILL_IDS.index(p.name),
     )
     if not requested:
         return found
     by_name = {p.name: p for p in found}
+    retired_req = [name for name in requested if name in RETIRED_SKILL_IDS]
+    if retired_req:
+        raise ValueError(
+            f"Retired skill(s) cannot be installed in RetainPDF Lite: {', '.join(retired_req)}. "
+            f"Active skills: {', '.join(ACTIVE_SKILL_IDS)}"
+        )
     missing = [name for name in requested if name not in by_name]
     if missing:
         raise ValueError(
             f"Unknown skill(s): {', '.join(missing)}. Available: {', '.join(sorted(by_name))}"
         )
     return [by_name[name] for name in requested]
+
+
+def inspect_retired_install(dest_root: Path, skill_id: str) -> str:
+    """Classify an installed retired RetainPDF skill directory safely.
+
+    Returns one of: 'absent', 'symlink', 'official', 'user_modified'.
+    Strictly rejects any skill_id outside RETIRED_SKILL_IDS.
+    """
+    if skill_id not in RETIRED_SKILL_IDS:
+        raise ValueError(
+            f"Refusing to inspect non-retired or non-RetainPDF skill {skill_id!r}; "
+            f"allowed retired IDs: {', '.join(RETIRED_SKILL_IDS)}"
+        )
+    dst = dest_root / skill_id
+    if dst.is_symlink():
+        return "symlink"
+    if not dst.exists():
+        return "absent"
+    if not dst.is_dir():
+        return "user_modified"
+
+    expected_hashes = RETIRED_SKILL_OFFICIAL_SHA256.get(skill_id, frozenset())
+    entries = list(dst.iterdir())
+    if len(entries) != 1 or entries[0].name != "SKILL.md" or entries[0].is_symlink() or not entries[0].is_file():
+        return "user_modified"
+
+    try:
+        actual_hash = _lf_sha256(entries[0])
+    except OSError:
+        return "user_modified"
+    return "official" if actual_hash in expected_hashes else "user_modified"
 
 
 def parse_yaml_frontmatter(text: str) -> tuple[dict[str, str], list[str]]:
@@ -119,6 +190,8 @@ def _extract_tools_from_fastmcp(server: Any) -> set[str]:
     names: set[str] = set()
     if server is None:
         return names
+    if isinstance(server, tuple) and server:
+        server = server[0]
 
     # FastMCP v1/v2 async list_tools()
     list_tools = getattr(server, "list_tools", None)
@@ -148,7 +221,7 @@ def _extract_tools_from_fastmcp(server: Any) -> set[str]:
 
 
 def load_live_mcp_tools(mcp_dir: Path) -> tuple[set[str], str | None]:
-    """Attempt to load live registered tools from `mcp/retainpdf_mcp`."""
+    """Attempt to load live registered tools from `mcp/retainpdf_mcp` (full + allow_raw_api)."""
     prev_env = os.environ.get("RETAINPDF_MCP_ALLOW_RAW_API")
     prev_profile = os.environ.get("RETAINPDF_MCP_PROFILE")
     added_path = False
@@ -162,31 +235,27 @@ def load_live_mcp_tools(mcp_dir: Path) -> tuple[set[str], str | None]:
         os.environ["RETAINPDF_MCP_PROFILE"] = "full"
 
         candidates: list[Any] = []
+        try:
+            cfg_mod = __import__("retainpdf_mcp.config", fromlist=["Settings"])
+            srv_mod = __import__("retainpdf_mcp.server", fromlist=["create_server"])
+            settings_cls = getattr(cfg_mod, "Settings", None)
+            create_srv = getattr(srv_mod, "create_server", None)
+            if callable(settings_cls) and callable(create_srv):
+                settings = settings_cls(
+                    api_base="http://127.0.0.1:41000",
+                    api_key="verify-only",
+                    permission_profile="full",
+                    allow_raw_api=True,
+                )
+                candidates.append(create_srv(settings=settings))
+        except Exception:
+            pass
+
         for mod_name in ("retainpdf_mcp.server", "retainpdf_mcp"):
             try:
                 mod = __import__(mod_name, fromlist=["*"])
             except Exception:
                 continue
-
-            for factory_name in ("create_server", "build_server", "make_server", "build_mcp_server"):
-                factory = getattr(mod, factory_name, None)
-                if not callable(factory):
-                    continue
-                sig = inspect.signature(factory)
-                kwargs: dict[str, Any] = {}
-                for pname in sig.parameters:
-                    if pname in {"permission_profile", "profile"}:
-                        kwargs[pname] = "full"
-                    elif pname == "allow_raw_api":
-                        kwargs[pname] = True
-                try:
-                    candidates.append(factory(**kwargs))
-                except Exception:
-                    try:
-                        candidates.append(factory())
-                    except Exception:
-                        pass
-
             for attr_name in ("mcp", "server"):
                 obj = getattr(mod, attr_name, None)
                 if obj is not None:
@@ -244,7 +313,6 @@ def load_ast_mcp_tools(mcp_dir: Path) -> tuple[set[str], list[Path]]:
                             ):
                                 tools.add(kw.value.value)
             elif isinstance(node, ast.Call):
-                # Support programmatic registration like register_tool(..., name="retainpdf_...")
                 for kw in node.keywords:
                     if (
                         kw.arg == "name"
@@ -257,18 +325,35 @@ def load_ast_mcp_tools(mcp_dir: Path) -> tuple[set[str], list[Path]]:
 
 
 def verify_skills(skills_root: Path, mcp_dir: Path) -> int:
-    """Validate frontmatter, links, and MCP tool names referenced in `skills/retainpdf-*`."""
-    try:
-        skill_dirs = discover_skill_dirs(skills_root)
-    except FileNotFoundError as exc:
-        print(f"[ERROR] {exc}", file=sys.stderr)
-        return 1
-
-    if not skill_dirs:
-        print(f"[ERROR] No '{SKILL_PREFIX}*' skill directories found in {skills_root}", file=sys.stderr)
+    """Validate active Lite skills, frontmatter, links, and 100% alignment with live Lite MCP tools."""
+    if not skills_root.is_dir():
+        print(f"[ERROR] Skills directory not found: {skills_root}", file=sys.stderr)
         return 1
 
     errors: list[str] = []
+
+    present_retainpdf_dirs = sorted(
+        p.name for p in skills_root.iterdir() if p.is_dir() and p.name.startswith(SKILL_PREFIX)
+    )
+    for retired in RETIRED_SKILL_IDS:
+        if retired in present_retainpdf_dirs:
+            errors.append(
+                f"Retired skill directory '{retired}' is still present in {skills_root}; remove it for RetainPDF Lite."
+            )
+    unexpected = sorted(set(present_retainpdf_dirs) - set(ACTIVE_SKILL_IDS) - set(RETIRED_SKILL_IDS))
+    if unexpected:
+        errors.append(
+            f"Unexpected '{SKILL_PREFIX}*' skill directories not in ACTIVE_SKILL_IDS: {', '.join(unexpected)}"
+        )
+    missing_active = [sid for sid in ACTIVE_SKILL_IDS if sid not in present_retainpdf_dirs]
+    if missing_active:
+        errors.append(f"Missing active RetainPDF Lite skill(s): {', '.join(missing_active)}")
+
+    skill_dirs = discover_skill_dirs(skills_root)
+    if not skill_dirs:
+        print(f"[ERROR] No active '{SKILL_PREFIX}*' skill directories found in {skills_root}", file=sys.stderr)
+        return 1
+
     referenced_tools: dict[str, set[Path]] = {}
 
     for skill_dir in skill_dirs:
@@ -324,7 +409,7 @@ def verify_skills(skills_root: Path, mcp_dir: Path) -> int:
                 referenced_tools.setdefault(tool_name, set()).add(rel_path)
 
     # Load MCP tool registry (live preferred, AST fallback)
-    live_tools, mode = load_live_mcp_tools(mcp_dir)
+    live_tools, _ = load_live_mcp_tools(mcp_dir)
     ast_tools, ast_files = load_ast_mcp_tools(mcp_dir)
 
     if live_tools:
@@ -341,9 +426,13 @@ def verify_skills(skills_root: Path, mcp_dir: Path) -> int:
     unknown_tools = sorted(set(referenced_tools) - registry_tools)
     for tool_name in unknown_tools:
         files_str = ", ".join(str(p) for p in sorted(referenced_tools[tool_name]))
-        errors.append(f"Unknown MCP tool '{tool_name}' referenced in: {files_str}")
+        errors.append(f"Unknown or retired MCP tool '{tool_name}' referenced in: {files_str}")
 
-    print(f"Verified {len(skill_dirs)} skill(s) in {skills_root}")
+    uncovered_tools = sorted(registry_tools - set(referenced_tools))
+    for tool_name in uncovered_tools:
+        errors.append(f"Live Lite MCP tool '{tool_name}' is not documented in any active skill")
+
+    print(f"Verified {len(skill_dirs)} active Lite skill(s) in {skills_root}: {', '.join(d.name for d in skill_dirs)}")
     print(f"MCP tool registry source: {registry_source}")
     print(f"Distinct retainpdf_* tools referenced in skills: {len(referenced_tools)}")
 
@@ -353,7 +442,7 @@ def verify_skills(skills_root: Path, mcp_dir: Path) -> int:
             print(f"  - {err}", file=sys.stderr)
         return 1
 
-    print("Verification PASSED: all frontmatter, links, and MCP tool names match.")
+    print("Verification PASSED: active skills, frontmatter, links, and 100% of live Lite MCP tools align.")
     return 0
 
 
@@ -374,6 +463,46 @@ def remove_existing(dst: Path) -> None:
         shutil.rmtree(dst)
 
 
+def migrate_retired_skills(
+    dest_root: Path,
+    *,
+    prune_retired: bool = False,
+    dry_run: bool = False,
+) -> dict[str, str]:
+    """Safely report or prune ONLY unmodified official retired RetainPDF skills in dest_root.
+
+    Never touches non-RetainPDF skills (e.g. paperquay-*), symlinks, or user-modified directories.
+    """
+    prefix = "[DRY-RUN] " if dry_run else ""
+    statuses: dict[str, str] = {}
+    for retired_id in RETIRED_SKILL_IDS:
+        state = inspect_retired_install(dest_root, retired_id)
+        statuses[retired_id] = state
+        dst = dest_root / retired_id
+        if state == "absent":
+            continue
+        if state == "symlink":
+            print(
+                f"{prefix}SKIP RETIRED {retired_id}: symlink at {dst} (never removed automatically; remove manually if desired)"
+            )
+            continue
+        if state == "user_modified":
+            print(
+                f"{prefix}SKIP RETIRED {retired_id}: user-modified directory at {dst} (preserved for manual review)"
+            )
+            continue
+        if prune_retired:
+            print(f"{prefix}PRUNE RETIRED {retired_id}: removing unmodified official retired copy at {dst}")
+            if not dry_run:
+                shutil.rmtree(dst)
+        else:
+            print(
+                f"{prefix}NOTICE RETIRED {retired_id}: unmodified official retired copy found at {dst} "
+                "(pass --prune-retired to remove safely)"
+            )
+    return statuses
+
+
 def install_skills(
     skills_root: Path,
     dest_root: Path,
@@ -381,10 +510,11 @@ def install_skills(
     requested_skills: list[str] | None,
     force: bool,
     dry_run: bool,
+    prune_retired: bool = False,
 ) -> int:
     skill_dirs = discover_skill_dirs(skills_root, requested_skills)
     if not skill_dirs:
-        print(f"[ERROR] No '{SKILL_PREFIX}*' skills found in {skills_root}", file=sys.stderr)
+        print(f"[ERROR] No active '{SKILL_PREFIX}*' skills found in {skills_root}", file=sys.stderr)
         return 1
 
     prefix = "[DRY-RUN] " if dry_run else ""
@@ -394,6 +524,8 @@ def install_skills(
         dest_root.mkdir(parents=True, exist_ok=True)
 
     for src in skill_dirs:
+        if src.name not in ACTIVE_SKILL_IDS:
+            continue
         dst = dest_root / src.name
         exists = dst.exists() or dst.is_symlink()
         if exists and not force:
@@ -423,13 +555,16 @@ def install_skills(
         else:
             raise ValueError(f"Unsupported mode: {mode}")
 
+    if dest_root.exists():
+        migrate_retired_skills(dest_root, prune_retired=prune_retired, dry_run=dry_run)
+
     print(f"{prefix}Done.")
     return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Install or verify RetainPDF external Agent Skills."
+        description="Install or verify RetainPDF Lite external Agent Skills."
     )
     parser.add_argument(
         "--target",
@@ -450,12 +585,21 @@ def build_parser() -> argparse.ArgumentParser:
         "--skill",
         action="append",
         dest="skills",
-        help="Install only specific skill name(s); repeatable.",
+        help="Install only specific active RetainPDF Lite skill name(s); repeatable.",
     )
     parser.add_argument(
         "--force",
         action="store_true",
-        help="Overwrite existing installed skill directories/symlinks.",
+        help="Overwrite existing installed RetainPDF Lite skill directories/symlinks.",
+    )
+    parser.add_argument(
+        "--prune-retired",
+        action="store_true",
+        help=(
+            "Safely remove unmodified official copies of retired RetainPDF skills "
+            "(retainpdf-library-and-qa) in the destination directory; never touches symlinks, "
+            "user-modified directories, or non-RetainPDF skills."
+        ),
     )
     parser.add_argument(
         "--dry-run",
@@ -465,7 +609,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--verify",
         action="store_true",
-        help="Validate SKILL.md frontmatter, links, and cross-check retainpdf_* tools against mcp/retainpdf_mcp.",
+        help="Validate active Lite skills, SKILL.md frontmatter, links, and 100% alignment with live Lite MCP tools.",
     )
     parser.add_argument(
         "--skills-dir",
@@ -509,6 +653,7 @@ def main(argv: list[str] | None = None) -> int:
                 requested_skills=args.skills,
                 force=args.force,
                 dry_run=args.dry_run,
+                prune_retired=args.prune_retired,
             )
         except (FileNotFoundError, ValueError) as exc:
             print(f"[ERROR] {exc}", file=sys.stderr)

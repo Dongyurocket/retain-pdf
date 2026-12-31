@@ -14,25 +14,80 @@ from ..permissions import PermissionTier, require_permission
 from . import FastMCP, register_tool
 
 
-async def _probe_ai_service_summary() -> dict[str, Any]:
-    """Best-effort check of the companion retainpdf-ai service from runtime-ports.json."""
+def _entry_api_base(entry: dict[str, Any]) -> str:
+    base = str(entry.get("api_base") or "").strip().rstrip("/")
+    if base:
+        return base
+    api_port = entry.get("api_port")
+    if isinstance(api_port, int) and 0 < api_port < 65536:
+        return f"http://127.0.0.1:{api_port}"
+    return ""
+
+
+async def _probe_ai_service_summary(active_api_base: str = "") -> dict[str, Any]:
+    """Report companion AI service state cleanly; in RetainPDF Lite the AI sidecar is retired."""
+    norm_active = str(active_api_base or "").strip().rstrip("/")
+    entries = read_runtime_ports_entries()
+    matched_entry: dict[str, Any] | None = None
+    if norm_active:
+        for entry in entries:
+            if _entry_api_base(entry) == norm_active:
+                matched_entry = entry
+                break
+    elif entries:
+        matched_entry = entries[0]
+
     ai_port: int | None = None
-    for entry in read_runtime_ports_entries():
-        port = entry.get("ai_port")
+    if matched_entry is not None:
+        port = matched_entry.get("ai_port")
         if isinstance(port, int) and 0 < port < 65536:
             ai_port = port
-            break
+
     if ai_port is None:
-        return {"known": False, "status": "unknown"}
+        return {
+            "known": False,
+            "enabled": False,
+            "retired": True,
+            "status": "retired",
+            "translation_affected": False,
+            "message": (
+                "Built-in AI Q&A service is retired in RetainPDF Lite; "
+                "PDF OCR, translation, and rendering capabilities are unaffected."
+            ),
+        }
+
     ai_base = f"http://127.0.0.1:{ai_port}"
     try:
         async with httpx.AsyncClient(base_url=ai_base, timeout=1.5, trust_env=False) as probe:
             resp = await probe.get("/healthz")
             if resp.status_code == 200:
-                return {"known": True, "reachable": True, "ai_base": ai_base, "detail": resp.json()}
-            return {"known": True, "reachable": False, "ai_base": ai_base, "status_code": resp.status_code}
+                return {
+                    "known": True,
+                    "enabled": True,
+                    "retired": False,
+                    "reachable": True,
+                    "ai_base": ai_base,
+                    "translation_affected": False,
+                    "detail": resp.json(),
+                }
+            return {
+                "known": True,
+                "enabled": True,
+                "retired": False,
+                "reachable": False,
+                "ai_base": ai_base,
+                "status_code": resp.status_code,
+                "translation_affected": False,
+            }
     except Exception:
-        return {"known": True, "reachable": False, "ai_base": ai_base}
+        return {
+            "known": True,
+            "enabled": True,
+            "retired": False,
+            "reachable": False,
+            "ai_base": ai_base,
+            "translation_affected": False,
+        }
 
 
 def register_system_tools(
@@ -50,14 +105,24 @@ def register_system_tools(
         idempotent=True,
     )
     async def retainpdf_health(include_ai_probe: bool = False) -> dict[str, Any]:
-        """Check whether the local RetainPDF Rust API is healthy and return active connection info."""
+        """Check whether the local RetainPDF Rust API is healthy and return active connection info.
+
+        When include_ai_probe=True on RetainPDF Lite, reports ai_service.status='retired' with
+        translation_affected=False without degrading core translation health.
+        """
         require_permission(client.get_settings().permission_profile, PermissionTier.READ, "retainpdf_health")
         data = await client.json("GET", "/health")
         if isinstance(data, dict):
             result = dict(data)
             result.setdefault("active_api_base", client.active_api_base)
             if include_ai_probe:
-                result["ai_service"] = await _probe_ai_service_summary()
+                existing_ai = result.get("ai_service")
+                if isinstance(existing_ai, dict):
+                    ai_info = dict(existing_ai)
+                    ai_info.setdefault("translation_affected", False)
+                    result["ai_service"] = ai_info
+                else:
+                    result["ai_service"] = await _probe_ai_service_summary(client.active_api_base)
             return result
         return {"health": data, "active_api_base": client.active_api_base}
 

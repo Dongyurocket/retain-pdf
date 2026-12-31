@@ -57,3 +57,22 @@ def test_mode_router_applies_cjk_rules_without_rewriting_direct_math_or_urls() -
     assert "$a + b$" in rendered
     assert "$$x = 1$$" in rendered
     assert "https://example.com/a-b" in rendered
+
+
+def test_cjk_extension_b_to_g_characters_measure_as_full_width_han() -> None:
+    from services.rendering.layout.chinese_body_fit import estimate_chinese_body_lines
+    from services.rendering.layout.text_tokens import TextTokenKind
+    from services.rendering.layout.text_tokens import iter_text_tokens
+
+    # 23pt line width, 10pt font size: 4 BMP Han chars take 2 lines; 4 Ext-B chars (𠮷 U+20BB7) must also take 2 lines.
+    bmp_lines, _ = estimate_chinese_body_lines(23.0, "吉吉吉吉", None, 10.0)
+    ext_b_lines, _ = estimate_chinese_body_lines(23.0, "𠮷𠮷𠮷𠮷", None, 10.0)
+    ext_g_lines, _ = estimate_chinese_body_lines(23.0, "\U00030000\U00030000\U00030000\U00030000", None, 10.0)
+    assert bmp_lines == 2
+    assert ext_b_lines == 2
+    assert ext_g_lines == 2
+    assert [tok.kind for tok in iter_text_tokens("吉𠮷\U00030000")] == [
+        TextTokenKind.ZH_CHAR,
+        TextTokenKind.ZH_CHAR,
+        TextTokenKind.ZH_CHAR,
+    ]

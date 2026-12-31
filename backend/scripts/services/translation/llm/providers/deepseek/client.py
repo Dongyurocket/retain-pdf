@@ -499,6 +499,10 @@ def _iter_sse_data(response: requests.Response | Any) -> Iterator[bytes]:
 class EmptyCompletedStream(ValueError):
     """A complete SSE response ended without any output text."""
 
+    def __init__(self, message: str, *, usage: dict | None = None) -> None:
+        super().__init__(message)
+        self.usage = usage if isinstance(usage, dict) else None
+
 
 def _read_streaming_chat_content(response: requests.Response | Any) -> tuple[str, dict | None]:
     chunks: list[str] = []
@@ -506,7 +510,7 @@ def _read_streaming_chat_content(response: requests.Response | Any) -> tuple[str
     for payload in _iter_sse_data(response):
         if payload == b"[DONE]":
             if not "".join(chunks).strip():
-                raise EmptyCompletedStream("Stream response did not contain any content.")
+                raise EmptyCompletedStream("Stream response did not contain any content.", usage=usage)
             break
         try:
             text = payload.decode("utf-8")
@@ -639,6 +643,7 @@ def request_chat_content(
         started = time.perf_counter()
         diagnostics_request_id: int | None = None
         slot_acquired = False
+        attempt_usage_recorded = False
         try:
             if diagnostics is not None:
                 diagnostics.acquire_request_slot()
@@ -672,20 +677,30 @@ def request_chat_content(
             )
             if use_stream:
                 content, usage = _read_streaming_chat_content(response)
+                if diagnostics is not None:
+                    if isinstance(usage, dict):
+                        diagnostics.record_token_usage(usage)
+                    else:
+                        diagnostics.record_missing_token_usage()
+                    attempt_usage_recorded = True
                 content = strip_think_blocks(content)
                 if not content.strip():
                     raise ValueError("Stream response did not contain any content.")
             else:
                 data: dict[str, Any] = response.json()
+                usage = data.get("usage")
+                if diagnostics is not None:
+                    if isinstance(usage, dict):
+                        diagnostics.record_token_usage(usage)
+                    else:
+                        diagnostics.record_missing_token_usage()
+                    attempt_usage_recorded = True
                 raw_content = data["choices"][0]["message"].get("content")
                 content = strip_think_blocks("" if raw_content is None else str(raw_content))
                 if raw_content is None or (raw_content and not content.strip()):
                     raise ValueError("Chat completion response did not contain any content.")
-                usage = data.get("usage")
             if diagnostics is not None and empty_retry:
                 diagnostics.record_empty_stream(empty=False, retry=False, recovered=True)
-            if diagnostics is not None and isinstance(usage, dict):
-                diagnostics.record_token_usage(usage)
             if request_label:
                 elapsed = time.perf_counter() - started
                 print(f"{request_label}: http ok in {elapsed:.2f}s", flush=True)
@@ -703,6 +718,12 @@ def request_chat_content(
             return content
         except (requests.RequestException, StreamFrameDecodeError, ValueError, KeyError, json.JSONDecodeError, socket.gaierror) as exc:
             last_error = exc
+            if diagnostics is not None and isinstance(exc, EmptyCompletedStream) and not attempt_usage_recorded:
+                if isinstance(exc.usage, dict):
+                    diagnostics.record_token_usage(exc.usage)
+                else:
+                    diagnostics.record_missing_token_usage()
+                attempt_usage_recorded = True
             elapsed = time.perf_counter() - started
             status_code = exc.response.status_code if isinstance(exc, requests.HTTPError) and exc.response is not None else None
             response_text = ""

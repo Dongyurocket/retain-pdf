@@ -11,19 +11,18 @@ use axum::Json;
 
 use crate::error::AppError;
 use crate::models::api::{
-    ApiResponse, CreateFavoriteInput, DocumentDeleteResultView, DocumentListView, DocumentRecord,
-    FavoriteListView, FavoriteMutationResult, FavoriteRecord, JobSubmissionView, LibraryDeleteQuery,
-    ListDocumentsQuery, ListFavoritesQuery, PatchDocumentInput, PatchFavoriteInput, SearchQuery,
-    SearchResultView,
+    ApiResponse, DocumentDeleteResultView, DocumentListView, DocumentRecord, JobSubmissionView,
+    LibraryDeleteQuery, ListDocumentsQuery, PatchDocumentInput,
 };
 use crate::models::request::CreateJobInput;
-use crate::routes::common::{build_library_route_deps, ok_json, request_base_url};
+use crate::routes::common::{
+    build_library_route_deps, feature_retired_response, ok_json, request_base_url,
+};
 use crate::routes::job_helpers::stream_file;
 use crate::services::library_api::{
-    create_favorite_view, delete_document_view, delete_favorite_view, document_cover_download,
-    document_source_pdf_download, document_thumbnail_download, get_document_view,
-    list_documents_view, list_favorites_view, patch_document_view, patch_favorite_view,
-    search_blocks_view, translate_document_view,
+    delete_document_view, document_cover_download, document_source_pdf_download,
+    document_thumbnail_download, get_document_view, list_documents_view, patch_document_view,
+    translate_document_view,
 };
 use crate::AppState;
 
@@ -160,54 +159,36 @@ pub async fn translate_document_route(
     )?))
 }
 
-// --- favorites ---
+// --- favorites (retired in RetainPDF Lite) ---
 
-pub async fn create_favorite_route(
-    State(state): State<AppState>,
-    Json(payload): Json<CreateFavoriteInput>,
-) -> Result<Json<ApiResponse<FavoriteRecord>>, AppError> {
-    let deps = build_library_route_deps(&state);
-    Ok(ok_json(create_favorite_view(&deps.library, payload)?))
+fn retired_favorites() -> Response {
+    feature_retired_response(
+        "favorites",
+        "Favorites endpoints (/api/v1/favorites*) have been retired in RetainPDF Lite. Use PaperQuay notes and annotations instead.",
+    )
 }
 
-pub async fn list_favorites_route(
-    State(state): State<AppState>,
-    Query(query): Query<ListFavoritesQuery>,
-) -> Result<Json<ApiResponse<FavoriteListView>>, AppError> {
-    let deps = build_library_route_deps(&state);
-    Ok(ok_json(list_favorites_view(&deps.library, &query)?))
+pub async fn create_favorite_route() -> Response {
+    retired_favorites()
 }
 
-pub async fn patch_favorite_route(
-    State(state): State<AppState>,
-    AxumPath(favorite_id): AxumPath<String>,
-    Json(payload): Json<PatchFavoriteInput>,
-) -> Result<Json<ApiResponse<FavoriteMutationResult>>, AppError> {
-    let deps = build_library_route_deps(&state);
-    Ok(ok_json(patch_favorite_view(
-        &deps.library,
-        &favorite_id,
-        &payload,
-    )?))
+pub async fn list_favorites_route() -> Response {
+    retired_favorites()
 }
 
-pub async fn delete_favorite_route(
-    State(state): State<AppState>,
-    AxumPath(favorite_id): AxumPath<String>,
-) -> Result<Json<ApiResponse<FavoriteMutationResult>>, AppError> {
-    let deps = build_library_route_deps(&state);
-    Ok(ok_json(delete_favorite_view(
-        &deps.library,
-        &favorite_id,
-    )?))
+pub async fn patch_favorite_route() -> Response {
+    retired_favorites()
 }
 
-// --- search ---
+pub async fn delete_favorite_route() -> Response {
+    retired_favorites()
+}
 
-pub async fn search_blocks_route(
-    State(state): State<AppState>,
-    Query(query): Query<SearchQuery>,
-) -> Result<Json<ApiResponse<SearchResultView>>, AppError> {
-    let deps = build_library_route_deps(&state);
-    Ok(ok_json(search_blocks_view(&deps.library, &query)?))
+// --- search (retired in RetainPDF Lite) ---
+
+pub async fn search_blocks_route() -> Response {
+    feature_retired_response(
+        "library_search",
+        "Full-text library search (/api/v1/search) has been retired in RetainPDF Lite. Use PaperQuay for cross-paper search.",
+    )
 }

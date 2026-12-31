@@ -391,7 +391,7 @@ repair profile：
 
 ## 并发与失败调度
 
-- DeepSeek 官方 API 的默认翻译 workers 由 Rust API 解析为 `1000`。请求体里的 `translation.workers` 仍然可以覆盖。
+- `translation.workers = 0`（自动）由 Rust API 按目标端点解析：本地/私网或无可解析主机为 `4`、DeepSeek 官方 API 为 `64`、其他公共端点为 `16`。请求体里的显式 `translation.workers` 仍然可以覆盖。
 - Python HTTP 连接池会按 `configured_workers` 放大，默认上限 `1000`；可用 `RETAIN_TRANSLATION_HTTP_POOL_MAX` 临时压低。
 - 主翻译通道默认只做 1 次 HTTP attempt。timeout、429、5xx、连接错误会尽快让出 worker，进入尾部 transport retry 队列，避免一个失败项卡住后续段落。
 - 尾部 transport retry 会在主队列之后执行，默认允许 2 次 HTTP attempt，并使用更长 timeout。

@@ -151,6 +151,15 @@ def main() -> None:
         "bundle manifest missing bundled fonts",
     )
 
+    if str(payload.get("edition") or "").strip().lower() == "lite":
+        require(payload.get("aiServiceBundled") is not True, "Lite bundle must not include ai_service")
+        require(not (backend_root / "ai_service").exists(), "Lite bundle must not stage backend/ai_service")
+        bundled_skills = payload.get("bundledSkills") or []
+        require(
+            "retainpdf-library-and-qa" not in bundled_skills,
+            "Lite bundle must not stage retired skill retainpdf-library-and-qa",
+        )
+
     validate_typst_bundle(backend_root, payload)
 
     print(f"desktop bundle manifest OK: {manifest_path}")

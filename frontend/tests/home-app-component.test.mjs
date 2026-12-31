@@ -254,9 +254,27 @@ test("HomeApp：契约 id、idle 链、工作流对话框事件契约与交互",
   host.remove();
 });
 
-test("HomeApp：顶部图书馆/合集/收藏分栏 + 分类管理对话框", async () => {
+test("HomeApp：RetainPDF Lite 仅保留任务历史主导航，移除合集/收藏/AI问答/全库检索并安全回退旧状态", async () => {
+  const { normalizeHomeTab } = await import("../src/pages/home/features/library/page/useHomeReturnRestore.js");
+  assert.equal(normalizeHomeTab("ask"), "library");
+  assert.equal(normalizeHomeTab("favorites"), "library");
+  assert.equal(normalizeHomeTab("categories"), "library");
+  assert.equal(normalizeHomeTab("", "#ask"), "library");
+  assert.equal(normalizeHomeTab("", "#favorites"), "library");
+  assert.equal(normalizeHomeTab("", "#categories"), "library");
+  assert.equal(normalizeHomeTab("", "#search"), "library");
+
+  // 模拟旧返回态指向已移除的 ask tab → 挂载后自动落回任务历史
+  dom.window.sessionStorage.setItem("retainpdf.home.return-state.v1", JSON.stringify({
+    activeTab: "ask",
+    libraryScrollTop: 0,
+    panelScrollTop: 0,
+    windowScrollY: 0,
+    ts: Date.now(),
+  }));
+
   const host = dom.window.document.createElement("div");
-  host.id = "home-root-categories";
+  host.id = "home-root-lite";
   dom.window.document.body.appendChild(host);
 
   const services = createServices();
@@ -267,119 +285,17 @@ test("HomeApp：顶部图书馆/合集/收藏分栏 + 分类管理对话框", as
   await waitFor(() => byId("app-shell"), "HomeApp 首帧渲染");
   await wait(0);
 
-  // ---- 分栏契约:四个 tab 都在,默认落在图书馆 ----
-  assert.ok(byId("library-top-tab-library"), "契约 id 缺失：#library-top-tab-library");
-  assert.ok(byId("library-top-tab-categories"), "契约 id 缺失：#library-top-tab-categories");
-  assert.ok(byId("library-top-tab-favorites"), "契约 id 缺失：#library-top-tab-favorites");
-  assert.ok(byId("library-top-tab-ask"), "契约 id 缺失：#library-top-tab-ask");
-  assert.ok(byId("library-view"), "默认应停在图书馆视图");
-  assert.equal(byId("categories-view"), null, "默认不挂载合集视图");
-  assert.equal(byId("favorites-view"), null, "默认不挂载收藏视图");
-  assert.equal(byId("home-ask-view"), null, "默认不挂载 AI 问答视图");
-  assert.ok(byId("library-search-input"), "图书馆 tab 下搜索框应可见");
-
-  // ---- 切到合集:图书馆网格卸载,合集视图挂载,搜索框隐藏 ----
-  click(byId("library-top-tab-categories"));
-  await waitFor(() => byId("categories-view") !== null, "合集视图挂载");
-  assert.equal(byId("library-view"), null, "切到合集后图书馆视图应卸载");
-  assert.equal(byId("favorites-view"), null, "合集 tab 下不挂载收藏视图");
-  assert.equal(byId("library-search-input"), null, "合集 tab 下搜索框应隐藏");
-  assert.ok(byId("categories-create-btn"), "契约 id 缺失：#categories-create-btn");
-
-  // ---- 新建合集对话框:挂载/契约 id/关闭卸载 ----
-  assert.equal(byId("collection-manage-dialog"), null, "初始未打开时不挂载");
-  click(byId("categories-create-btn"));
-  await waitFor(() => byId("collection-manage-dialog") !== null, "合集管理对话框打开");
-  for (const id of ["collection-name-input", "collection-manage-close-btn", "collection-save-btn"]) {
-    assert.ok(byId(id), `契约 id 缺失：#${id}`);
-  }
-  assert.equal(byId("collection-delete-btn"), null, "新建模式不应有删除按钮");
-  click(byId("collection-manage-close-btn"));
-  await waitFor(() => byId("collection-manage-dialog") === null, "关闭按钮点击后对话框卸载");
-
-  // ---- 切到收藏:合集卸载,收藏视图挂载,搜索框仍隐藏 ----
-  click(byId("library-top-tab-favorites"));
-  await waitFor(() => byId("favorites-view") !== null, "收藏视图挂载");
-  assert.equal(byId("categories-view"), null, "切到收藏后合集视图应卸载");
-  assert.equal(byId("library-view"), null, "收藏 tab 下图书馆视图应卸载");
-  assert.equal(byId("library-search-input"), null, "收藏 tab 下搜索框应隐藏");
-  // 加载中 / 空态 / 列表 / 错误 四者之一
-  await waitFor(
-    () => byId("favorites-loading") || byId("favorites-empty") || byId("favorites-list") || byId("favorites-error"),
-    "收藏视图应进入 loading/空态/列表/错误之一",
-  );
-
-  // ---- 切到 AI 问答:收藏卸载,AI 视图挂载 ----
-  click(byId("library-top-tab-ask"));
-  await waitFor(() => byId("home-ask-view") !== null, "AI 问答视图挂载");
-  assert.equal(byId("favorites-view"), null, "AI tab 下收藏视图应卸载");
-  assert.equal(byId("library-view"), null, "AI tab 下图书馆视图应卸载");
-  assert.equal(byId("library-search-input"), null, "AI tab 下搜索框应隐藏");
-
-  // ---- 切回图书馆:收藏/AI 卸载,图书馆网格与搜索框恢复 ----
-  click(byId("library-top-tab-library"));
-  await waitFor(() => byId("library-view") !== null, "切回图书馆");
-  assert.equal(byId("categories-view"), null, "切回图书馆后合集视图应卸载");
-  assert.equal(byId("favorites-view"), null, "切回图书馆后收藏视图应卸载");
-  assert.equal(byId("home-ask-view"), null, "切回图书馆后 AI 视图应卸载");
-  assert.ok(byId("library-search-input"), "切回图书馆后搜索框应恢复");
-
-  root.unmount();
-  services.dispose();
-  host.remove();
-});
-
-test("HomeApp：分类管理对话框快速切换编辑目标不被迟到响应覆盖(回归)", async () => {
-  // 回归覆盖:CollectionManageDialog 的 open-effect 曾经没有 cancelled 守卫——
-  // 快速为 A 打开对话框、关闭、再为 B 打开,如果 A 的网络请求比 B 的晚
-  // resolve(真实网络下完全可能发生的乱序),会把正在显示 B 的表单勾选状态
-  // 覆盖回 A 的旧数据。用可控 resolve 顺序的假 controller 复现这个乱序。
-  const host = dom.window.document.createElement("div");
-  host.id = "home-root-race";
-  dom.window.document.body.appendChild(host);
-
-  const services = createServices();
-  services.initialize();
-
-  const memberResolvers = {};
-  function deferredMemberIds(collectionId) {
-    return new Promise((resolve) => {
-      memberResolvers[collectionId] = resolve;
-    });
-  }
-  services.collections.controller.listAllDocuments = () => Promise.resolve([
-    { document_id: "doc-1", title: "Doc One" },
-  ]);
-  services.collections.controller.listCollectionDocumentIds = (collectionId) => deferredMemberIds(collectionId);
-
-  const root = createRoot(host);
-  root.render(React.createElement(HomeApp, { services }));
-  await waitFor(() => byId("app-shell"), "HomeApp 首帧渲染");
-  await wait(0);
-
-  const dialogStore = services.collections.dialogStore;
-
-  dialogStore.open({ collection_id: "col-a", name: "A" });
-  await waitFor(() => byId("collection-manage-dialog") !== null, "打开 A");
-  await wait(0);
-
-  dialogStore.close();
-  await wait(0);
-  dialogStore.open({ collection_id: "col-b", name: "B" });
-  await waitFor(() => byId("collection-name-input")?.value === "B", "切到 B");
-  await wait(0);
-
-  // 乱序 resolve:B(doc-1 不属于 B)先到,A(doc-1 属于 A)后到。
-  memberResolvers["col-b"]([]);
-  await wait(10);
-  const checkboxAfterB = dom.window.document.querySelector("#collection-manage-dialog input[type=checkbox]");
-  assert.equal(checkboxAfterB.checked, false, "B 的书目勾选态应该是未勾选(doc-1 不属于 B)");
-
-  memberResolvers["col-a"](["doc-1"]);
-  await wait(10);
-  const checkboxAfterLateA = dom.window.document.querySelector("#collection-manage-dialog input[type=checkbox]");
-  assert.equal(checkboxAfterLateA.checked, false, "A 的迟到响应不应把 B 的勾选态覆盖回勾选");
-  assert.equal(byId("collection-name-input").value, "B", "表单标题应该仍是 B,没被 A 的迟到响应带跑");
+  assert.match(dom.window.document.querySelector(".library-brand-link")?.textContent || "", /RetainPDF Lite/);
+  assert.ok(byId("library-top-tab-library"), "保留任务历史 tab");
+  assert.equal(byId("library-top-tab-categories"), null, "已移除合集 tab");
+  assert.equal(byId("library-top-tab-favorites"), null, "已移除收藏 tab");
+  assert.equal(byId("library-top-tab-ask"), null, "已移除 AI 问答 tab");
+  assert.ok(byId("library-view"), "默认落在任务历史视图");
+  assert.equal(byId("categories-view"), null, "不挂载合集视图");
+  assert.equal(byId("favorites-view"), null, "不挂载收藏视图");
+  assert.equal(byId("home-ask-view"), null, "不挂载 AI 问答视图");
+  assert.equal(dom.window.document.querySelector("library-search-island"), null, "已移除跨书全文检索浮层");
+  assert.ok(byId("library-search-input"), "保留任务历史筛选输入框");
 
   root.unmount();
   services.dispose();

@@ -4,6 +4,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 
+from services.pipeline_shared.direct_typst_math import MAX_INLINE_MATH_CHARS
+from services.pipeline_shared.direct_typst_math import match_display_math
+from services.pipeline_shared.direct_typst_math import match_inline_math
+
 
 class TextTokenKind(str, Enum):
     DISPLAY_MATH = "display_math"
@@ -25,7 +29,6 @@ FORMULA_TOKEN_KINDS = frozenset(
     }
 )
 RAW_MATH_TOKEN_KINDS = frozenset({TextTokenKind.DISPLAY_MATH, TextTokenKind.INLINE_MATH})
-MAX_INLINE_MATH_CHARS = 1200
 
 
 @dataclass(frozen=True)
@@ -54,7 +57,15 @@ def _is_formula_suffix_char(char: str) -> bool:
 
 
 def _is_zh_char(char: str) -> bool:
-    return "\u4e00" <= char <= "\u9fff"
+    code = ord(char)
+    return (
+        0x3400 <= code <= 0x4DBF
+        or 0x4E00 <= code <= 0x9FFF
+        or 0xF900 <= code <= 0xFAFF
+        or 0x20000 <= code <= 0x2EE5F
+        or 0x2F800 <= code <= 0x2FA1F
+        or 0x30000 <= code <= 0x323AF
+    )
 
 
 def _is_escaped(text: str, index: int) -> bool:
@@ -108,42 +119,11 @@ def _match_protected_formula(text: str, index: int) -> int:
 
 
 def _match_display_math(text: str, index: int) -> int:
-    if not text.startswith("$$", index) or _is_escaped(text, index):
-        return index
-    cursor = index + 2
-    while cursor + 1 < len(text):
-        if text[cursor] == "\\":
-            cursor += 2
-            continue
-        if text.startswith("$$", cursor):
-            return cursor + 2
-        cursor += 1
-    return index
+    return match_display_math(text, index)
 
 
 def _match_inline_math(text: str, index: int) -> int:
-    if (
-        text[index] != "$"
-        or text.startswith("$$", index)
-        or _is_escaped(text, index)
-        or index + 1 >= len(text)
-    ):
-        return index
-    cursor = index + 1
-    while cursor < len(text):
-        if cursor - index > MAX_INLINE_MATH_CHARS:
-            return index
-        char = text[cursor]
-        if char == "\n":
-            return index
-        if char == "\\":
-            cursor += 2
-            continue
-        if char == "$":
-            body = text[index + 1 : cursor].strip()
-            return cursor + 1 if body else index
-        cursor += 1
-    return index
+    return match_inline_math(text, index, allow_newlines=False)
 
 
 def _match_whitespace(text: str, index: int) -> int:

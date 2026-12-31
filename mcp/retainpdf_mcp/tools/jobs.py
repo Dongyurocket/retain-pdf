@@ -76,6 +76,39 @@ async def _wait_for_job_impl(
         await asyncio.sleep(interval)
 
 
+def _normalize_glob_pattern(glob_pattern: str) -> str:
+    raw = str(glob_pattern or "*.pdf").strip().replace("\\", "/")
+    if not raw:
+        return "*.pdf"
+    if raw.startswith("/") or (len(raw) >= 2 and raw[1] == ":"):
+        raise RetainPdfApiError(
+            f"glob_pattern must be relative to directory: {glob_pattern!r}",
+            error_code="invalid_glob_pattern",
+        )
+    parts = [seg for seg in raw.split("/") if seg and seg != "."]
+    if any(seg == ".." for seg in parts):
+        raise RetainPdfApiError(
+            f"glob_pattern must not contain '..': {glob_pattern!r}",
+            error_code="invalid_glob_pattern",
+        )
+    return "/".join(parts) if parts else "*.pdf"
+
+
+def list_matching_files(root_dir: Path, glob_pattern: str = "*.pdf") -> list[Path]:
+    """Match files relative to root_dir with deterministic POSIX relative-path sorting."""
+    norm_pattern = _normalize_glob_pattern(glob_pattern)
+    matched: list[Path] = []
+    seen: set[Path] = set()
+    for candidate in root_dir.glob(norm_pattern):
+        if candidate.is_file():
+            resolved = candidate.resolve()
+            if resolved not in seen:
+                seen.add(resolved)
+                matched.append(resolved)
+    matched.sort(key=lambda p: p.relative_to(root_dir).as_posix())
+    return matched
+
+
 def _normalize_retry_stage(stage: str) -> str:
     raw = str(stage or "").strip().lower()
     if raw in ("translate", "translation"):
@@ -408,7 +441,7 @@ def register_job_tools(
                     f"Directory does not exist: {root}",
                     error_code="directory_not_found",
                 )
-            targets.extend(sorted(p for p in root.glob(glob_pattern) if p.is_file()))
+            targets.extend(list_matching_files(root, glob_pattern))
 
         # Deduplicate preserving order
         unique_targets: list[Path] = []

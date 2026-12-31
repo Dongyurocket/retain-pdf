@@ -16,7 +16,33 @@ class GlossaryEntry:
     match_mode: Literal["exact", "regex", "case_insensitive"] = "exact"
     context: str | None = None
     note: str = ""
+    pattern_error: str | None = None
     _compiled_pattern: re.Pattern[str] | None = field(default=None, compare=False, repr=False)
+
+
+@dataclass(frozen=True)
+class GlossaryPatternIssue:
+    index: int
+    source: str
+    match_mode: str
+    error: str
+    position: int | None = None
+    lineno: int | None = None
+    colno: int | None = None
+    message: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "index": self.index,
+            "entry_number": self.index + 1,
+            "source": self.source,
+            "match_mode": self.match_mode,
+            "error": self.error,
+            "position": self.position,
+            "lineno": self.lineno,
+            "colno": self.colno,
+            "message": self.message,
+        }
 
 
 def build_glossary_guidance(entries: list[GlossaryEntry]) -> str:
@@ -57,6 +83,8 @@ def matched_glossary_entries(
     for entry in sorted(normalized_entries, key=lambda item: (-len(item.source), item.source.casefold())):
         if entry.level not in allowed_levels:
             continue
+        if entry.pattern_error:
+            continue
         pattern = term_pattern(entry)
         if not any(context_matches(text, entry, start=match.start(), end=match.end()) for match in pattern.finditer(text)):
             continue
@@ -68,11 +96,70 @@ def matched_glossary_entries(
     return matched
 
 
-def normalize_glossary_entries(values: list[GlossaryEntry | dict[str, Any]] | None) -> list[GlossaryEntry]:
-    if values and all(isinstance(item, GlossaryEntry) and item._compiled_pattern is not None for item in values):
+def validate_term_pattern(source: str, match_mode: str) -> tuple[re.Pattern[str] | None, dict[str, Any] | None]:
+    normalized_mode = _normalize_match_mode(match_mode)
+    if normalized_mode == "regex":
+        try:
+            return re.compile(source), None
+        except re.error as exc:
+            return None, {
+                "source": source,
+                "match_mode": normalized_mode,
+                "error": str(exc.msg),
+                "position": exc.pos,
+                "lineno": exc.lineno,
+                "colno": exc.colno,
+                "message": str(exc),
+            }
+    return _compile_non_regex_pattern(source, normalized_mode), None
+
+
+def validate_glossary_entries(values: list[GlossaryEntry | dict[str, Any]] | None) -> list[dict[str, Any]]:
+    issues: list[dict[str, Any]] = []
+    for index, item in enumerate(values or []):
+        if isinstance(item, GlossaryEntry):
+            source = item.source.strip()
+            match_mode = item.match_mode
+        elif isinstance(item, dict):
+            source = str(item.get("source", "") or "").strip()
+            match_mode = _normalize_match_mode(item.get("match_mode") or item.get("match"))
+        else:
+            continue
+        if not source:
+            continue
+        _pattern, error = validate_term_pattern(source, match_mode)
+        if error is not None:
+            issues.append(
+                GlossaryPatternIssue(
+                    index=index,
+                    source=source,
+                    match_mode=error["match_mode"],
+                    error=error["error"],
+                    position=error["position"],
+                    lineno=error["lineno"],
+                    colno=error["colno"],
+                    message=error["message"],
+                ).to_dict()
+            )
+    return issues
+
+
+def normalize_glossary_entries(
+    values: list[GlossaryEntry | dict[str, Any]] | None,
+    *,
+    strict: bool = False,
+) -> list[GlossaryEntry]:
+    if (
+        not strict
+        and values
+        and all(
+            isinstance(item, GlossaryEntry) and (item._compiled_pattern is not None or item.pattern_error is not None)
+            for item in values
+        )
+    ):
         return list(values)
     normalized: list[GlossaryEntry] = []
-    for item in values or []:
+    for index, item in enumerate(values or []):
         if isinstance(item, GlossaryEntry):
             source = item.source.strip()
             target = item.target.strip()
@@ -92,6 +179,11 @@ def normalize_glossary_entries(values: list[GlossaryEntry | dict[str, Any]] | No
             continue
         if not source or not target:
             continue
+        compiled, error = validate_term_pattern(source, match_mode)
+        if error is not None and strict:
+            raise ValueError(
+                f"Invalid glossary regex at entry {index + 1} ({source!r}): {error['message']}"
+            )
         normalized.append(
             GlossaryEntry(
                 source=source,
@@ -100,24 +192,25 @@ def normalize_glossary_entries(values: list[GlossaryEntry | dict[str, Any]] | No
                 match_mode=match_mode,
                 context=context,
                 note=note,
-                _compiled_pattern=_compile_term_pattern(source, match_mode),
+                pattern_error=error["message"] if error is not None else None,
+                _compiled_pattern=compiled,
             )
         )
     return normalized
 
 
-def parse_glossary_json(text: str) -> list[GlossaryEntry]:
+def parse_glossary_json(text: str, *, strict: bool = False) -> list[GlossaryEntry]:
     raw = (text or "").strip()
     if not raw:
         return []
     payload = json.loads(raw)
     if not isinstance(payload, list):
         raise ValueError("glossary_json must be a JSON array")
-    return normalize_glossary_entries(payload)
+    return normalize_glossary_entries(payload, strict=strict)
 
 
 def glossary_hard_entries(entries: list[GlossaryEntry]) -> list[GlossaryEntry]:
-    hard_entries = [entry for entry in entries if entry.level in {"preserve", "canonical"}]
+    hard_entries = [entry for entry in entries if entry.level in {"preserve", "canonical"} and not entry.pattern_error]
     return sorted(
         hard_entries,
         key=lambda entry: (-len(entry.source), 0 if entry.level == "preserve" else 1, entry.source.casefold()),
@@ -127,7 +220,12 @@ def glossary_hard_entries(entries: list[GlossaryEntry]) -> list[GlossaryEntry]:
 def term_pattern(entry: GlossaryEntry) -> re.Pattern[str]:
     if entry._compiled_pattern is not None:
         return entry._compiled_pattern
-    return _compile_term_pattern(entry.source, entry.match_mode)
+    if entry.pattern_error:
+        raise ValueError(f"Invalid glossary regex pattern {entry.source!r}: {entry.pattern_error}")
+    compiled, error = validate_term_pattern(entry.source, entry.match_mode)
+    if error is not None or compiled is None:
+        raise ValueError(f"Invalid glossary regex pattern {entry.source!r}: {error['message'] if error else 'invalid'}")
+    return compiled
 
 
 _ASCII_TRAILING_WORD_RE = re.compile(r"([A-Za-z]{3,})$")
@@ -151,12 +249,7 @@ def _pluralize_escaped_tail(source: str, escaped: str) -> str:
     return f"{escaped}s?"
 
 
-def _compile_term_pattern(source: str, match_mode: str) -> re.Pattern[str]:
-    if match_mode == "regex":
-        try:
-            return re.compile(source)
-        except re.error:
-            return re.compile(r"(?!x)x")
+def _compile_non_regex_pattern(source: str, match_mode: str) -> re.Pattern[str]:
     escaped = re.escape(source)
     if match_mode == "exact" and source and "a" <= source[0] <= "z":
         escaped = f"[{source[0]}{source[0].upper()}]{re.escape(source[1:])}"
@@ -164,6 +257,13 @@ def _compile_term_pattern(source: str, match_mode: str) -> re.Pattern[str]:
     pattern = rf"(?<![{TERM_WORD_CHARS}]){escaped}(?![{TERM_WORD_CHARS}])"
     flags = re.IGNORECASE if match_mode == "case_insensitive" else 0
     return re.compile(pattern, flags)
+
+
+def _compile_term_pattern(source: str, match_mode: str) -> re.Pattern[str]:
+    compiled, error = validate_term_pattern(source, match_mode)
+    if error is not None or compiled is None:
+        raise ValueError(f"Invalid glossary regex pattern {source!r}: {error['message'] if error else 'invalid'}")
+    return compiled
 
 
 def context_matches(text: str, entry: GlossaryEntry, *, start: int, end: int) -> bool:

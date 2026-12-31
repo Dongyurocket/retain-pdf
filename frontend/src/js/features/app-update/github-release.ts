@@ -1,9 +1,24 @@
-import { APP_VERSION, GITHUB_REPO } from "../../generated/app-version.js";
+import {
+  APP_EDITION,
+  APP_VERSION,
+  GITHUB_REPO,
+  RELEASE_TAG_PREFIX,
+} from "../../generated/app-version.js";
 
-const GITHUB_LATEST_RELEASE_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
+const GITHUB_RELEASES_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases`;
+
+function stripReleaseTagPrefix(value = "") {
+  const trimmed = `${value || ""}`.trim();
+  const escaped = RELEASE_TAG_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return trimmed.replace(new RegExp(`^${escaped}`, "i"), "");
+}
 
 function normalizeVersion(value = "") {
-  return `${value || ""}`.trim().replace(/^v/i, "");
+  return stripReleaseTagPrefix(value).replace(/^v/i, "");
+}
+
+export function isLiteReleaseTag(tagName = "") {
+  return `${tagName || ""}`.trim().toLowerCase().startsWith(RELEASE_TAG_PREFIX.toLowerCase());
 }
 
 function numericPart(value = "") {
@@ -73,11 +88,33 @@ function compareVersions(latest, current) {
 }
 
 export function isNewerVersion(latest = "", current = APP_VERSION) {
+  if (!normalizeVersion(latest)) {
+    return false;
+  }
   return compareVersions(latest, current) > 0;
 }
 
+export function selectLatestLiteRelease(releases: any[] = []) {
+  if (!Array.isArray(releases)) {
+    return null;
+  }
+  let best: any = null;
+  for (const item of releases) {
+    if (!item || item.draft) {
+      continue;
+    }
+    if (!isLiteReleaseTag(item.tag_name)) {
+      continue;
+    }
+    if (!best || compareVersions(item.tag_name, best.tag_name) > 0) {
+      best = item;
+    }
+  }
+  return best;
+}
+
 export async function fetchLatestGithubRelease() {
-  const resp = await fetch(GITHUB_LATEST_RELEASE_URL, {
+  const resp = await fetch(GITHUB_RELEASES_URL, {
     headers: {
       Accept: "application/vnd.github+json",
     },
@@ -85,18 +122,34 @@ export async function fetchLatestGithubRelease() {
   if (!resp.ok) {
     throw new Error(`检查更新失败: GitHub ${resp.status}`);
   }
-  return await resp.json();
+  const payload = await resp.json();
+  const selected = Array.isArray(payload)
+    ? selectLatestLiteRelease(payload)
+    : (payload && !payload.draft && isLiteReleaseTag(payload.tag_name) ? payload : null);
+  if (!selected) {
+    return {
+      tag_name: "",
+      name: "RetainPDF Lite",
+      body: "当前尚未发布新的 RetainPDF Lite 版本。",
+      html_url: `https://github.com/${GITHUB_REPO}/releases`,
+      published_at: "",
+    };
+  }
+  return selected;
 }
 
 export function normalizeReleaseInfo(release: any = {}) {
-  const latestVersion = release.tag_name || release.name || "";
+  const rawTag = `${release?.tag_name || release?.name || ""}`.trim();
+  const latestVersion = stripReleaseTagPrefix(rawTag);
   return {
+    edition: APP_EDITION,
+    tagName: rawTag,
     currentVersion: APP_VERSION,
     latestVersion,
-    hasUpdate: isNewerVersion(latestVersion, APP_VERSION),
-    title: release.name || latestVersion || "RetainPDF 更新",
-    body: release.body || "",
-    htmlUrl: release.html_url || `https://github.com/${GITHUB_REPO}/releases`,
-    publishedAt: release.published_at || "",
+    hasUpdate: isNewerVersion(rawTag, APP_VERSION),
+    title: release?.name || (latestVersion ? `RetainPDF Lite ${latestVersion}` : "RetainPDF Lite 更新"),
+    body: release?.body || "",
+    htmlUrl: release?.html_url || `https://github.com/${GITHUB_REPO}/releases`,
+    publishedAt: release?.published_at || "",
   };
 }

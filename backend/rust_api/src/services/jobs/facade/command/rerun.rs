@@ -2,7 +2,7 @@ use crate::error::AppError;
 use crate::models::api::JobSubmissionView;
 use crate::models::domain::{now_iso, JobSnapshot, JobStatusKind, WorkflowKind};
 use crate::models::request::{CreateJobInput, JobSourceInput};
-use crate::services::jobs::stage_plan::resume_plan;
+use crate::services::jobs::stage_plan::{resume_plan_with_root, JobResumePlan};
 use crate::storage_paths::resolve_data_path;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
@@ -28,7 +28,20 @@ impl<'a> JobsFacade<'a> {
     ) -> Result<JobSubmissionView, AppError> {
         let _rerun_guard = lock_in_place_rerun()?;
         let source_job = load_job_or_404(self.command.db, source_job_id)?;
-        if resume_plan(&source_job).resume_workflow == Some(WorkflowKind::Render) {
+        let plan = resume_plan_with_root(&source_job, self.command.control.data_root);
+        if !plan.can_resume {
+            let reason = plan
+                .reason
+                .unwrap_or_else(|| "source job has no reusable checkpoint for rerun".to_string());
+            if matches!(
+                source_job.status,
+                JobStatusKind::Queued | JobStatusKind::Running
+            ) {
+                return Err(AppError::conflict(reason));
+            }
+            return Err(AppError::bad_request(reason));
+        }
+        if plan.resume_workflow == Some(WorkflowKind::Render) {
             let job = prepare_in_place_render_job(source_job, self.command.control.data_root)?;
             let job = match start_job_execution(&self.command.submit.launcher, job.clone()) {
                 Ok(job) => job,
@@ -44,7 +57,7 @@ impl<'a> JobsFacade<'a> {
                 WorkflowKind::Render,
             ));
         }
-        let request = build_rerun_request(&source_job)?;
+        let request = build_rerun_request(&source_job, &plan)?;
         let workflow = request.workflow.clone();
         let job = create_derived_translation_job(&self.command.submit, &request, source_job_id)?;
         // 重跑即链文档（同 retry）：新任务无 upload_id，走源任务反查文档。
@@ -83,6 +96,7 @@ pub(super) fn prepare_in_place_render_job(
     }
 
     let now = now_iso();
+    job.execution_generation = job.execution_generation.saturating_add(1);
     job.workflow = WorkflowKind::Render;
     job.request_payload.workflow = WorkflowKind::Render;
     job.request_payload.source.upload_id.clear();
@@ -178,11 +192,14 @@ fn reset_render_artifacts(job: &mut JobSnapshot) {
     artifacts.total_time_seconds = None;
 }
 
-fn build_rerun_request(source_job: &JobSnapshot) -> Result<CreateJobInput, AppError> {
-    let plan = resume_plan(source_job);
-    let workflow = plan.resume_workflow.ok_or_else(|| {
+fn build_rerun_request(
+    source_job: &JobSnapshot,
+    plan: &JobResumePlan,
+) -> Result<CreateJobInput, AppError> {
+    let workflow = plan.resume_workflow.clone().ok_or_else(|| {
         AppError::bad_request(
             plan.reason
+                .clone()
                 .unwrap_or_else(|| "source job has no reusable checkpoint for rerun".to_string()),
         )
     })?;

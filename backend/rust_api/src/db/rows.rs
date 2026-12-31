@@ -21,7 +21,8 @@ pub(super) const JOB_SELECT_SQL: &str = r#"
         jobs.request_json, jobs.error, jobs.stage, jobs.stage_detail,
         jobs.progress_current, jobs.progress_total, jobs.log_tail_json, jobs.result_json,
         jobs.runtime_json, jobs.failure_json,
-        artifacts.artifacts_json
+        artifacts.artifacts_json,
+        jobs.execution_generation
     FROM jobs
     LEFT JOIN artifacts ON artifacts.job_id = jobs.job_id
 "#;
@@ -31,6 +32,7 @@ pub(super) fn row_to_job_snapshot(row: &Row<'_>) -> rusqlite::Result<JobSnapshot
     let runtime_json: Option<String> = row.get(18)?;
     let failure_json: Option<String> = row.get(19)?;
     let artifacts_json: Option<String> = row.get(20)?;
+    let execution_generation: i64 = row.get::<_, Option<i64>>(21)?.unwrap_or(1);
     let workflow_json: String = row.get(1)?;
     let status_json: String = row.get(2)?;
     let request_json: String = row.get(10)?;
@@ -41,6 +43,7 @@ pub(super) fn row_to_job_snapshot(row: &Row<'_>) -> rusqlite::Result<JobSnapshot
             job_id,
             workflow: parse_json_column(1, "workflow", &workflow_json)?,
             status: parse_json_column(2, "status_json", &status_json)?,
+            execution_generation,
             created_at: row.get(3)?,
             updated_at: row.get(4)?,
             started_at: row.get(5)?,

@@ -26,6 +26,17 @@ from retainpdf_mcp.config import (
 )
 from retainpdf_mcp.server import create_server
 
+RETIRED_KB_QA_TOOLS = {
+    "retainpdf_update_document",
+    "retainpdf_delete_document_or_books",
+    "retainpdf_list_library_books",
+    "retainpdf_manage_collections",
+    "retainpdf_search",
+    "retainpdf_manage_favorites",
+    "retainpdf_reader_chat",
+    "retainpdf_manage_conversations",
+}
+
 EXPECTED_CORE_TOOLS = {
     # Domain A (6)
     "retainpdf_health",
@@ -70,20 +81,11 @@ EXPECTED_CORE_TOOLS = {
     "retainpdf_upsert_glossary",
     "retainpdf_export_glossary",
     "retainpdf_delete_glossary",
-    # Domain G (8)
+    # Domain G — Minimal Source Documents (4)
     "retainpdf_list_documents",
     "retainpdf_get_document",
-    "retainpdf_update_document",
     "retainpdf_translate_document",
     "retainpdf_download_document_media",
-    "retainpdf_delete_document_or_books",
-    "retainpdf_list_library_books",
-    "retainpdf_manage_collections",
-    # Domain H (4)
-    "retainpdf_search",
-    "retainpdf_manage_favorites",
-    "retainpdf_reader_chat",
-    "retainpdf_manage_conversations",
 }
 
 
@@ -254,38 +256,67 @@ def test_shared_async_client_reused_and_rediscovers_on_connect_error(monkeypatch
     asyncio.run(scenario())
 
 
-def test_reader_chat_uses_ai_ask_endpoint(monkeypatch: Any) -> None:
-    async def scenario() -> None:
-        _reset_mcp_state(_make_settings())
-        captured: dict[str, Any] = {}
+def test_runtime_ports_discovery_prefers_lite_with_classic_fallback(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    appdata = tmp_path / "AppData"
+    lite_dir = appdata / "retain-pdf-lite-desktop"
+    classic_dir = appdata / "retain-pdf-desktop"
+    lite_dir.mkdir(parents=True)
+    classic_dir.mkdir(parents=True)
+    (lite_dir / "runtime-ports.json").write_text(
+        json.dumps({"version": 1, "api_port": 41301, "api_base": "http://127.0.0.1:41301"}),
+        encoding="utf-8",
+    )
+    (classic_dir / "runtime-ports.json").write_text(
+        json.dumps({"version": 1, "api_port": 41302, "api_base": "http://127.0.0.1:41302", "ai_port": 41399}),
+        encoding="utf-8",
+    )
 
-        async def fake_json(method: str, path: str, **kwargs: Any) -> Any:
-            captured["method"] = method
-            captured["path"] = path
-            captured["json"] = kwargs.get("json")
-            return {"answer": "ok", "citations": [], "conversation_id": "conv-1"}
+    monkeypatch.delenv("RETAINPDF_RUNTIME_PORTS_FILE", raising=False)
+    monkeypatch.delenv("RETAINPDF_MCP_CONFIG", raising=False)
+    monkeypatch.delenv("RETAINPDF_API_BASE", raising=False)
+    monkeypatch.setattr("retainpdf_mcp.config.sys.platform", "win32")
+    monkeypatch.setenv("APPDATA", str(appdata))
 
-        monkeypatch.setattr(mcp_mod, "_json", fake_json)
-        res = await mcp_mod.retainpdf_reader_chat(
-            job_id="job-123",
-            message="核心结论是什么？",
-            page=3,
-            conversation_id="conv-1",
-        )
-        assert res["answer"] == "ok"
-        assert captured["method"] == "POST"
-        assert captured["path"] == "/api/v1/ai/ask"
-        body = captured["json"]
-        assert body["job_id"] == "job-123"
-        assert body["conversation_id"] == "conv-1"
-        assert body["stream"] is False
-        assert "第 3 页" in body["question"]
-        assert "核心结论是什么？" in body["question"]
-        assert body["llm_model"] == "deepseek-flash"
-        assert body["llm_api_key"] == "sk-deepseek"
-        assert body["llm_base_url"] == "https://api.deepseek.com/v1"
+    candidates = mcp_mod._runtime_ports_files()
+    assert [p.parent.name for p in candidates] == [
+        "retain-pdf-lite-desktop",
+        "RetainPDF Lite",
+        "retain-pdf-desktop",
+        "RetainPDF",
+    ]
+    assert mcp_mod._candidate_api_bases()[:2] == [
+        "http://127.0.0.1:41301",
+        "http://127.0.0.1:41302",
+    ]
 
-    asyncio.run(scenario())
+    # When both Lite and Classic are healthy, Lite wins.
+    class BothHealthyClient:
+        def __init__(self, *, base_url: str, **kwargs: Any) -> None:
+            self.base_url = base_url
+
+        def __enter__(self) -> BothHealthyClient:
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            pass
+
+        def get(self, path: str) -> httpx.Response:
+            return httpx.Response(200, json={"code": 0, "data": {"status": "up"}})
+
+    monkeypatch.setattr("retainpdf_mcp.config.httpx.Client", BothHealthyClient)
+    assert load_settings([]).api_base == "http://127.0.0.1:41301"
+
+    # When Lite is down, falls back cleanly to Classic retain-pdf-desktop.
+    class ClassicOnlyClient(BothHealthyClient):
+        def get(self, path: str) -> httpx.Response:
+            if self.base_url == "http://127.0.0.1:41302":
+                return httpx.Response(200, json={"code": 0, "data": {"status": "up"}})
+            raise httpx.ConnectError("refused")
+
+    monkeypatch.setattr("retainpdf_mcp.config.httpx.Client", ClassicOnlyClient)
+    assert load_settings([]).api_base == "http://127.0.0.1:41302"
 
 
 # =============================================================================
@@ -472,9 +503,10 @@ def test_mcp_tool_roster_counts_profiles_and_annotations() -> None:
         s_full, _, _ = create_server(_make_settings(permission_profile="full", allow_raw_api=False))
         full_tools = await s_full.list_tools()
         full_names = {t.name for t in full_tools}
-        assert len(full_tools) == 49
+        assert len(full_tools) == 41
         assert full_names == EXPECTED_CORE_TOOLS
         assert "retainpdf_api_request" not in full_names
+        assert full_names.isdisjoint(RETIRED_KB_QA_TOOLS)
 
         # Check MCP ToolAnnotations are present and accurate
         by_name = {t.name: t for t in full_tools}
@@ -485,32 +517,35 @@ def test_mcp_tool_roster_counts_profiles_and_annotations() -> None:
         assert del_ann is not None
         assert del_ann.model_dump(by_alias=True)["destructiveHint"] is True
 
-        # full + allow_raw_api=True -> 50 tools
+        # full + allow_raw_api=True -> 42 tools
         s_raw, _, _ = create_server(_make_settings(permission_profile="full", allow_raw_api=True))
         raw_tools = await s_raw.list_tools()
-        assert len(raw_tools) == 50
-        assert "retainpdf_api_request" in {t.name for t in raw_tools}
+        raw_names = {t.name for t in raw_tools}
+        assert len(raw_tools) == 42
+        assert "retainpdf_api_request" in raw_names
+        assert raw_names.isdisjoint(RETIRED_KB_QA_TOOLS)
 
-        # standard profile: excludes pure destructive tools and raw API (47 tools)
+        # standard profile: excludes pure destructive tools and raw API (40 tools)
         s_std, _, _ = create_server(_make_settings(permission_profile="standard", allow_raw_api=True))
         std_names = {t.name for t in await s_std.list_tools()}
-        assert len(std_names) == 47
+        assert len(std_names) == 40
         assert "retainpdf_delete_glossary" not in std_names
-        assert "retainpdf_delete_document_or_books" not in std_names
         assert "retainpdf_api_request" not in std_names
         assert "retainpdf_translate_pdf" in std_names
+        assert std_names.isdisjoint(RETIRED_KB_QA_TOOLS)
 
-        # readonly profile: excludes all pure write & destructive tools (34 tools)
+        # readonly profile: excludes all pure write & destructive tools (28 tools)
         s_ro, _, _ = create_server(_make_settings(permission_profile="readonly", allow_raw_api=True))
         ro_names = {t.name for t in await s_ro.list_tools()}
-        assert len(ro_names) == 34
+        assert len(ro_names) == 28
         assert "retainpdf_translate_pdf" not in ro_names
         assert "retainpdf_upload_pdf" not in ro_names
         assert "retainpdf_delete_glossary" not in ro_names
         assert "retainpdf_api_request" not in ro_names
         assert "retainpdf_health" in ro_names
-        assert "retainpdf_search" in ro_names
-        assert "retainpdf_reader_chat" in ro_names
+        assert "retainpdf_manage_ocr_job" in ro_names
+        assert "retainpdf_list_documents" in ro_names
+        assert ro_names.isdisjoint(RETIRED_KB_QA_TOOLS)
 
         # Resources (2 static + 2 template = 4) and Prompts (3)
         static_res = await s_full.list_resources()
@@ -561,7 +596,7 @@ def test_resources_and_prompts_execution() -> None:
             if req.url.path == "/api/v1/documents/d1":
                 return httpx.Response(200, json={"code": 0, "data": {"document_id": "d1", "title": "Paper"}})
             if req.url.path == "/api/v1/favorites":
-                return httpx.Response(200, json={"code": 0, "data": {"favorites": [{"favorite_id": "f1"}]}})
+                raise AssertionError("RetainPDF Lite overview resource must NOT call retired /api/v1/favorites")
             return httpx.Response(404, json={"code": 40400, "message": "not found"})
 
         mock = MockTransportClient(handler)
@@ -581,15 +616,18 @@ def test_resources_and_prompts_execution() -> None:
 
         doc_res = await server.read_resource("retainpdf://documents/d1/overview")
         doc_data = json.loads(doc_res[0].content)
-        assert doc_data["document"]["document_id"] == "d1"
-        assert doc_data["favorites_count"] == 1
+        assert doc_data == {"document": {"document_id": "d1", "title": "Paper"}}
+        assert "favorites_count" not in doc_data
 
         prompt = await server.get_prompt("translate-academic-pdf", {"file_path": "paper.pdf"})
         assert "paper.pdf" in prompt.messages[0].content.text
         prompt2 = await server.get_prompt("diagnose-and-repair-job", {"job_id": "j1"})
         assert "j1" in prompt2.messages[0].content.text
+        assert "diagnostic-only" in prompt2.messages[0].content.text
+        assert "retainpdf_download_artifact" in prompt2.messages[0].content.text
         prompt3 = await server.get_prompt("rerender-layout-tuning", {"job_id": "j1", "sample_pages": "2,5"})
         assert "create_new_job=False" in prompt3.messages[0].content.text
+        assert "retainpdf_download_artifact" in prompt3.messages[0].content.text
 
         await mock.aclose()
 
@@ -990,64 +1028,73 @@ def test_domain_f_glossaries_and_confirm_guard(tmp_path: Path) -> None:
     asyncio.run(scenario())
 
 
-def test_domain_g_library_delete_guards_and_domain_h_search_ai() -> None:
+def test_domain_g_source_documents_and_health_ai_probe(tmp_path: Path, monkeypatch: Any) -> None:
     async def scenario() -> None:
-        delete_calls: list[str] = []
+        # Simulate dual-install: Lite port file has no ai_port, stale Classic port file has ai_port.
+        appdata = tmp_path / "AppData"
+        (appdata / "retain-pdf-lite-desktop").mkdir(parents=True)
+        (appdata / "retain-pdf-desktop").mkdir(parents=True)
+        (appdata / "retain-pdf-lite-desktop" / "runtime-ports.json").write_text(
+            json.dumps({"version": 1, "api_port": 41000, "api_base": "http://127.0.0.1:41000"}),
+            encoding="utf-8",
+        )
+        (appdata / "retain-pdf-desktop" / "runtime-ports.json").write_text(
+            json.dumps({"version": 1, "api_port": 41999, "api_base": "http://127.0.0.1:41999", "ai_port": 41998}),
+            encoding="utf-8",
+        )
+        monkeypatch.delenv("RETAINPDF_RUNTIME_PORTS_FILE", raising=False)
+        monkeypatch.setattr("retainpdf_mcp.config.sys.platform", "win32")
+        monkeypatch.setenv("APPDATA", str(appdata))
 
         def handler(req: httpx.Request) -> httpx.Response:
-            if req.url.path == "/api/v1/favorites" and req.method == "GET":
-                return httpx.Response(200, json={"code": 0, "data": {"favorites": [{"favorite_id": "f1"}]}})
-            if req.url.path == "/api/v1/documents/doc1" and req.method == "DELETE":
-                delete_calls.append("doc1")
-                return httpx.Response(200, json={"code": 0, "data": {"deleted": True}})
-            if req.url.path == "/api/v1/documents/doc1" and req.method == "PATCH":
-                body = json.loads(req.content)
-                assert body["reading_status"] == "done"
-                return httpx.Response(200, json={"code": 0, "data": {"document_id": "doc1", "reading_status": "done"}})
-            if req.url.path == "/api/v1/search":
-                assert req.url.params["q"] == "transformer"
-                return httpx.Response(200, json={"code": 0, "data": {"query": "transformer", "hits": []}})
-            if req.url.path == "/api/v1/ai/ask":
-                body = json.loads(req.content)
-                # Zero-config mode omits llm_api_key so retainpdf-ai reuses desktop env credentials.
-                assert "llm_api_key" not in body
-                assert body["force_compress"] is True
-                return httpx.Response(200, json={"code": 0, "data": {"answer": "done", "citations": []}})
-            if req.url.path == "/api/v1/collections/c1" and req.method == "DELETE":
-                delete_calls.append("c1")
-                return httpx.Response(200, json={"code": 0, "data": {"deleted": True}})
-            if req.url.path == "/api/v1/ai/conversations/conv1" and req.method == "DELETE":
-                delete_calls.append("conv1")
-                return httpx.Response(200, json={"code": 0, "data": {"deleted": True}})
+            if req.url.path == "/health":
+                return httpx.Response(200, json={"code": 0, "data": {"status": "up", "db": "ok"}})
+            if req.url.path == "/api/v1/capabilities":
+                return httpx.Response(
+                    200,
+                    json={
+                        "code": 0,
+                        "data": {
+                            "desktop_credentials": {
+                                "has_paddle_token": True,
+                                "has_translation_api_key": True,
+                            }
+                        },
+                    },
+                )
+            if req.url.path == "/api/v1/documents/doc1" and req.method == "GET":
+                return httpx.Response(
+                    200,
+                    json={"code": 0, "data": {"document_id": "doc1", "title": "Paper", "active_job_id": "j1"}},
+                )
+            if req.url.path == "/api/v1/documents/doc1/translate" and req.method == "POST":
+                return httpx.Response(200, json={"code": 0, "data": {"job_id": "j-doc1", "status": "queued"}})
+            if req.url.path == "/api/v1/documents/doc1/source.pdf" and req.method == "GET":
+                return httpx.Response(200, content=b"%PDF-source")
             return httpx.Response(404, json={"code": 40400, "message": "not found"})
 
         mock = MockTransportClient(handler)
         mock.bind_loop()
         _, _, tools = create_server(client=mock.client)
 
-        upd = await tools["retainpdf_update_document"](document_id="doc1", reading_status="done")
-        assert upd["reading_status"] == "done"
+        health = await tools["retainpdf_health"](include_ai_probe=True)
+        assert health["status"] == "up"
+        assert health["ai_service"]["status"] == "retired"
+        assert health["ai_service"]["retired"] is True
+        assert health["ai_service"]["enabled"] is False
+        assert health["ai_service"]["translation_affected"] is False
 
-        dry_doc = await tools["retainpdf_delete_document_or_books"](document_id="doc1", force=True, confirm=False)
-        assert dry_doc["confirmation_required"] is True
-        assert dry_doc["target"]["favorites_count"] == 1
-        assert any("409" in w for w in dry_doc["warnings"])
-        assert delete_calls == []
+        doc = await tools["retainpdf_get_document"](document_id="doc1")
+        assert doc["active_job_id"] == "j1"
 
-        await tools["retainpdf_delete_document_or_books"](document_id="doc1", confirm=True)
-        assert delete_calls == ["doc1"]
+        tr_doc = await tools["retainpdf_translate_document"](document_id="doc1")
+        assert tr_doc["job_id"] == "j-doc1"
 
-        dry_col = await tools["retainpdf_manage_collections"](action="delete", collection_id="c1", confirm=False)
-        assert dry_col["confirmation_required"] is True
-        dry_conv = await tools["retainpdf_manage_conversations"](action="delete", conversation_id="conv1", confirm=False)
-        assert dry_conv["confirmation_required"] is True
-        assert delete_calls == ["doc1"]
-
-        s_res = await tools["retainpdf_search"](query="transformer")
-        assert s_res["query"] == "transformer"
-
-        chat = await tools["retainpdf_reader_chat"](document_id="doc1", message="Summary?", force_compress=True)
-        assert chat["answer"] == "done"
+        dl = await tools["retainpdf_download_document_media"](
+            document_id="doc1", media="source.pdf", output_path=str(tmp_path / "src.pdf")
+        )
+        assert dl["media"] == "source.pdf"
+        assert dl["bytes"] == 11
 
         await mock.aclose()
 
@@ -1059,18 +1106,14 @@ def test_permission_profile_runtime_guards_on_mixed_tools() -> None:
         ro_client = RetainPdfClient(_make_settings(permission_profile="readonly"))
         _, _, ro_tools = create_server(client=ro_client)
         with pytest.raises(PermissionError, match="permission_denied"):
-            await ro_tools["retainpdf_manage_collections"](action="create", name="Papers")
-        with pytest.raises(PermissionError, match="permission_denied"):
             await ro_tools["retainpdf_manage_ocr_job"](job_id="o1", action="cancel")
         with pytest.raises(PermissionError, match="permission_denied"):
-            await ro_tools["retainpdf_manage_favorites"](action="delete", favorite_id="f1", confirm=True)
+            await ro_tools["retainpdf_translate_pdf"](file_path="a.pdf")
 
         std_client = RetainPdfClient(_make_settings(permission_profile="standard"))
         _, _, std_tools = create_server(client=std_client)
         with pytest.raises(PermissionError, match="permission_denied"):
-            await std_tools["retainpdf_manage_collections"](action="delete", collection_id="c1", confirm=True)
-        with pytest.raises(PermissionError, match="permission_denied"):
-            await std_tools["retainpdf_manage_conversations"](action="delete", conversation_id="c1", confirm=True)
+            await std_tools["retainpdf_delete_glossary"](glossary_id="g1", confirm=True)
 
     asyncio.run(scenario())
 
@@ -1162,8 +1205,8 @@ def test_mcp_tool_error_preserves_actionable_messages_and_hides_ctx() -> None:
             perm_res = await server._handle_call_tool(
                 None,
                 CallToolRequestParams(
-                    name="retainpdf_manage_collections",
-                    arguments={"action": "create", "name": "Blocked"},
+                    name="retainpdf_manage_ocr_job",
+                    arguments={"job_id": "ocr-1", "action": "cancel"},
                 ),
             )
             assert perm_res.is_error is True
@@ -1177,18 +1220,9 @@ def test_mcp_tool_error_preserves_actionable_messages_and_hides_ctx() -> None:
     asyncio.run(scenario())
 
 
-def test_favorites_empty_block_id_and_list_documents_client_side_query() -> None:
+def test_list_documents_client_side_query() -> None:
     async def scenario() -> None:
         def handler(req: httpx.Request) -> httpx.Response:
-            if req.url.path == "/api/v1/favorites" and req.method == "POST":
-                body = json.loads(req.content)
-                assert body["document_id"] == "doc-source-only"
-                assert body["block_id"] == ""
-                return httpx.Response(200, json={"code": 0, "data": {"favorite_id": "fav-1", "block_id": ""}})
-            if req.url.path == "/api/v1/favorites/fav-1" and req.method == "PATCH":
-                body = json.loads(req.content)
-                assert body == {"note": ""}
-                return httpx.Response(200, json={"code": 0, "data": {"updated": True}})
             if req.url.path == "/api/v1/documents" and req.method == "GET":
                 assert "q" not in req.url.params
                 return httpx.Response(
@@ -1222,28 +1256,6 @@ def test_favorites_empty_block_id_and_list_documents_client_side_query() -> None
         mock.bind_loop()
         _, _, tools = create_server(client=mock.client)
 
-        # Missing both document_id and job_id is rejected
-        with pytest.raises(RetainPdfApiError, match="Either document_id or job_id"):
-            await tools["retainpdf_manage_favorites"](
-                action="create", page_idx=0, quote_text="Figure 1"
-            )
-
-        # Empty block_id is allowed (source-only PDF / figure excerpt)
-        created = await tools["retainpdf_manage_favorites"](
-            action="create",
-            document_id="doc-source-only",
-            page_idx=0,
-            block_id="",
-            quote_text="Figure 1",
-        )
-        assert created["favorite_id"] == "fav-1"
-
-        # update rejects note=None, allows note="" to clear
-        with pytest.raises(RetainPdfApiError, match="note is required"):
-            await tools["retainpdf_manage_favorites"](action="update", favorite_id="fav-1", note=None)
-        cleared = await tools["retainpdf_manage_favorites"](action="update", favorite_id="fav-1", note="")
-        assert cleared["updated"] is True
-
         # list_documents filters client-side when query is provided (does not send dead ?q=)
         filtered = await tools["retainpdf_list_documents"](query="quantum")
         assert filtered["total"] == 1
@@ -1257,3 +1269,135 @@ def test_favorites_empty_block_id_and_list_documents_client_side_query() -> None
         await mock.aclose()
 
     asyncio.run(scenario())
+
+
+def test_batch_translate_glob_semantics_and_edge_cases(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        (tmp_path / "root.pdf").write_bytes(b"%PDF-1.4\n%%EOF\n")
+        (tmp_path / "selected").mkdir()
+        (tmp_path / "selected" / "one.pdf").write_bytes(b"%PDF-1.4\n%%EOF\n")
+        (tmp_path / "selected" / "alpha.pdf").write_bytes(b"%PDF-1.4\n%%EOF\n")
+        (tmp_path / "selected" / "sub").mkdir()
+        (tmp_path / "selected" / "sub" / "two.pdf").write_bytes(b"%PDF-1.4\n%%EOF\n")
+        (tmp_path / "selected" / "sub" / "deep").mkdir()
+        (tmp_path / "selected" / "sub" / "deep" / "four.pdf").write_bytes(b"%PDF-1.4\n%%EOF\n")
+        (tmp_path / "neighbor").mkdir()
+        (tmp_path / "neighbor" / "three.pdf").write_bytes(b"%PDF-1.4\n%%EOF\n")
+        (tmp_path / "empty_dir").mkdir()
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            if req.url.path == "/api/v1/capabilities":
+                return httpx.Response(
+                    200,
+                    json={"code": 0, "data": {"desktop_credentials": {"has_paddle_token": True, "has_translation_api_key": True}}},
+                )
+            if req.url.path == "/api/v1/uploads":
+                return httpx.Response(200, json={"code": 0, "data": {"upload_id": "up-1"}})
+            if req.url.path == "/api/v1/jobs":
+                return httpx.Response(200, json={"code": 0, "data": {"job_id": "j-1", "status": "queued"}})
+            return httpx.Response(404, json={"code": 40400, "message": "not found"})
+
+        mock = MockTransportClient(handler)
+        mock.bind_loop()
+        _, _, tools = create_server(client=mock.client)
+
+        async def rel_submitted(pattern: str) -> list[str]:
+            res = await tools["retainpdf_batch_translate_pdfs"](directory=str(tmp_path), glob_pattern=pattern)
+            assert res["failed"] == 0
+            return [Path(item["file_path"]).relative_to(tmp_path.resolve()).as_posix() for item in res["items"]]
+
+        assert await rel_submitted("*.pdf") == ["root.pdf"]
+        assert await rel_submitted("selected/*.pdf") == ["selected/alpha.pdf", "selected/one.pdf"]
+        assert await rel_submitted("selected\\*.pdf") == ["selected/alpha.pdf", "selected/one.pdf"]
+        assert await rel_submitted("selected/**/*.pdf") == [
+            "selected/alpha.pdf",
+            "selected/one.pdf",
+            "selected/sub/deep/four.pdf",
+            "selected/sub/two.pdf",
+        ]
+        assert await rel_submitted("**/*.pdf") == [
+            "neighbor/three.pdf",
+            "root.pdf",
+            "selected/alpha.pdf",
+            "selected/one.pdf",
+            "selected/sub/deep/four.pdf",
+            "selected/sub/two.pdf",
+        ]
+
+        with pytest.raises(RetainPdfApiError, match="no_files_matched"):
+            await tools["retainpdf_batch_translate_pdfs"](directory=str(tmp_path / "empty_dir"), glob_pattern="*.pdf")
+        with pytest.raises(RetainPdfApiError, match="invalid_glob_pattern"):
+            await tools["retainpdf_batch_translate_pdfs"](directory=str(tmp_path), glob_pattern="../outside/*.pdf")
+
+        await mock.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_install_skills_allowlist_retired_migration_and_verify(tmp_path: Path) -> None:
+    import install_skills as installer
+
+    repo_root = Path(__file__).resolve().parent.parent
+    assert installer.verify_skills(repo_root / "skills", repo_root / "mcp") == 0
+    assert installer.ACTIVE_SKILL_IDS == (
+        "retainpdf-translate",
+        "retainpdf-quality-and-rerender",
+        "retainpdf-ops-and-glossary",
+    )
+    assert installer.RETIRED_SKILL_IDS == ("retainpdf-library-and-qa",)
+
+    # Non-RetainPDF skills are strictly rejected by retired inspection
+    with pytest.raises(ValueError, match="non-retired or non-RetainPDF"):
+        installer.inspect_retired_install(tmp_path, "paperquay-library-manage")
+
+    # Install into a destination that has a PaperQuay skill + user-modified retired skill
+    dest = tmp_path / "skills-dest"
+    pq_dir = dest / "paperquay-library-manage"
+    pq_dir.mkdir(parents=True)
+    (pq_dir / "SKILL.md").write_text("---\nname: paperquay-library-manage\n---\nPaperQuay", encoding="utf-8")
+
+    modified_retired = dest / "retainpdf-library-and-qa"
+    modified_retired.mkdir(parents=True)
+    (modified_retired / "SKILL.md").write_text("custom user edits", encoding="utf-8")
+
+    rc = installer.install_skills(
+        skills_root=repo_root / "skills",
+        dest_root=dest,
+        mode="copy",
+        requested_skills=None,
+        force=False,
+        dry_run=False,
+        prune_retired=True,
+    )
+    assert rc == 0
+    for sid in installer.ACTIVE_SKILL_IDS:
+        assert (dest / sid / "SKILL.md").is_file()
+    # PaperQuay skill and user-modified retired skill MUST be preserved!
+    assert (pq_dir / "SKILL.md").read_text(encoding="utf-8").endswith("PaperQuay")
+    assert (modified_retired / "SKILL.md").read_text(encoding="utf-8") == "custom user edits"
+
+    # Unmodified official retired copy IS safely pruned when --prune-retired is passed
+    official_dest = tmp_path / "skills-official"
+    official_pq = official_dest / "paperquay-knowledge-search"
+    official_pq.mkdir(parents=True)
+    (official_pq / "SKILL.md").write_text("PaperQuay search", encoding="utf-8")
+    official_retired = official_dest / "retainpdf-library-and-qa"
+    official_retired.mkdir(parents=True)
+    # Match an official fingerprint via monkeypatch-free lookup check
+    sample_bytes = b"official retired body\n"
+    sample_hash = hashlib.sha256(sample_bytes).hexdigest()
+    (official_retired / "SKILL.md").write_bytes(sample_bytes)
+    orig_hashes = installer.RETIRED_SKILL_OFFICIAL_SHA256["retainpdf-library-and-qa"]
+    try:
+        installer.RETIRED_SKILL_OFFICIAL_SHA256["retainpdf-library-and-qa"] = orig_hashes | {sample_hash}
+        assert installer.inspect_retired_install(official_dest, "retainpdf-library-and-qa") == "official"
+        statuses = installer.migrate_retired_skills(official_dest, prune_retired=True, dry_run=False)
+        assert statuses == {"retainpdf-library-and-qa": "official"}
+        assert not official_retired.exists()
+        assert (official_pq / "SKILL.md").read_text(encoding="utf-8") == "PaperQuay search"
+    finally:
+        installer.RETIRED_SKILL_OFFICIAL_SHA256["retainpdf-library-and-qa"] = orig_hashes
+
+    # Requesting a retired skill explicitly raises ValueError
+    with pytest.raises(ValueError, match="Retired skill"):
+        installer.discover_skill_dirs(repo_root / "skills", ["retainpdf-library-and-qa"])

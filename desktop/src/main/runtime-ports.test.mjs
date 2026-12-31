@@ -17,20 +17,23 @@ function tempFilePath(name = "runtime-ports.json") {
   return path.join(dir, name);
 }
 
-test("write then read round-trips the resolved ports", () => {
+test("write then read round-trips the resolved Lite ports without ai_port", () => {
   const filePath = tempFilePath();
   const written = writeRuntimePorts(filePath, {
     apiPort: 41200,
     simplePort: 42000,
-    aiPort: 41300,
   });
   assert.equal(written.api_base, "http://127.0.0.1:41200");
+  assert.equal(written.edition, "lite");
+  assert.equal(written.mcp_compatible, true);
+  assert.equal(Object.hasOwn(written, "ai_port"), false);
 
   const parsed = readRuntimePorts(filePath);
   assert.equal(parsed.apiPort, 41200);
   assert.equal(parsed.simplePort, 42000);
-  assert.equal(parsed.aiPort, 41300);
   assert.equal(parsed.apiBase, "http://127.0.0.1:41200");
+  assert.equal(parsed.edition, "lite");
+  assert.equal(parsed.mcpCompatible, true);
   assert.equal(typeof parsed.updatedAt, "string");
 });
 
@@ -75,30 +78,32 @@ test("remove is idempotent", () => {
   removeRuntimePorts(filePath);
 });
 
-test("write and read preserve optional non-secret metadata and stay backward compatible with v1", () => {
+test("write and read preserve Lite non-secret metadata and stay backward compatible with v1", () => {
   const filePath = tempFilePath();
   const written = writeRuntimePorts(filePath, {
     apiPort: 41200,
     simplePort: 42000,
-    aiPort: 41300,
-    appVersion: "5.1.0",
-    dataRoot: "C:/Users/tester/AppData/Roaming/retain-pdf-desktop/data",
+    appVersion: "1.0.0",
+    dataRoot: "C:/Users/tester/AppData/Roaming/retain-pdf-lite-desktop/data",
+    edition: "lite",
     // Extra secret-like fields must never be written to runtime-ports.json.
     modelApiKey: "sk-must-not-appear",
     paddleToken: "paddle-must-not-appear",
   });
-  assert.equal(written.app_version, "5.1.0");
-  assert.equal(written.data_root, "C:/Users/tester/AppData/Roaming/retain-pdf-desktop/data");
+  assert.equal(written.app_version, "1.0.0");
+  assert.equal(written.data_root, "C:/Users/tester/AppData/Roaming/retain-pdf-lite-desktop/data");
   assert.equal(written.mcp_compatible, true);
+  assert.equal(written.edition, "lite");
 
   const rawText = fs.readFileSync(filePath, "utf8");
   assert.equal(rawText.includes("sk-must-not-appear"), false);
   assert.equal(rawText.includes("paddle-must-not-appear"), false);
 
   const parsed = readRuntimePorts(filePath);
-  assert.equal(parsed.appVersion, "5.1.0");
-  assert.equal(parsed.dataRoot, "C:/Users/tester/AppData/Roaming/retain-pdf-desktop/data");
+  assert.equal(parsed.appVersion, "1.0.0");
+  assert.equal(parsed.dataRoot, "C:/Users/tester/AppData/Roaming/retain-pdf-lite-desktop/data");
   assert.equal(parsed.mcpCompatible, true);
+  assert.equal(parsed.edition, "lite");
 
   // Legacy v1 file without new metadata fields still parses cleanly.
   const legacyPath = tempFilePath("legacy-runtime-ports.json");
@@ -120,4 +125,5 @@ test("write and read preserve optional non-secret metadata and stay backward com
   assert.equal(legacyParsed.appVersion, "");
   assert.equal(legacyParsed.dataRoot, "");
   assert.equal(legacyParsed.mcpCompatible, false);
+  assert.equal(legacyParsed.edition, "");
 });

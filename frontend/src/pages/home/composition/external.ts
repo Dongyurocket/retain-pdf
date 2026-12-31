@@ -272,7 +272,7 @@ export {
   normalizeReleaseInfo,
 } from "../../../js/features/app-update/github-release.js";
 export { defaultUpdateCachePort } from "../../../js/features/app-update/state.js";
-export { APP_VERSION } from "../../../js/features/app-update/current-version.js";
+export { APP_EDITION, APP_VERSION, RELEASE_TAG_PREFIX } from "../../../js/features/app-update/current-version.js";
 
 // translation workflow dialog
 export {

@@ -699,26 +699,6 @@ if (!frontendOnly) {
     force: true,
     filter: shouldIncludeBackendScriptPath,
   });
-  // retainpdf-ai：桌面端由 main 进程拉起，Rust 反代 41100
-  const aiServiceSrc = path.join(backendRoot, "ai_service");
-  const aiServiceDst = path.join(outputBackendRoot, "ai_service");
-  if (!fs.existsSync(aiServiceSrc)) {
-    throw new Error(`missing backend/ai_service at ${aiServiceSrc}`);
-  }
-  fs.cpSync(aiServiceSrc, aiServiceDst, {
-    recursive: true,
-    force: true,
-    filter: (sourcePath) => {
-      const base = path.basename(sourcePath);
-      if (base === "__pycache__" || base === ".pytest_cache" || base === "tests" || base === ".env" || base.endsWith(".pyc")) {
-        return false;
-      }
-      return true;
-    },
-  });
-  if (!fs.existsSync(path.join(aiServiceDst, "retainpdf_ai", "__main__.py"))) {
-    throw new Error(`bundled ai_service missing retainpdf_ai/__main__.py under ${aiServiceDst}`);
-  }
   const backendConfigSrc = path.join(backendRoot, "config");
   if (fs.existsSync(backendConfigSrc)) {
     fs.cpSync(backendConfigSrc, path.join(outputBackendRoot, "config"), {
@@ -853,12 +833,20 @@ if (!frontendOnly) {
   if (!fs.existsSync(skillsSrcRoot)) {
     throw new Error(`Missing skills directory: ${skillsSrcRoot}`);
   }
+  const liteSkillIds = new Set([
+    "retainpdf-translate",
+    "retainpdf-quality-and-rerender",
+    "retainpdf-ops-and-glossary",
+  ]);
   const shouldIncludeSkillPath = (sourcePath) => {
     const relativePath = path.relative(skillsSrcRoot, sourcePath);
     if (!relativePath || relativePath.startsWith("..")) {
       return true;
     }
     const parts = relativePath.split(path.sep).filter(Boolean);
+    if (parts.length > 0 && !liteSkillIds.has(parts[0])) {
+      return false;
+    }
     if (parts.some((part) => part.startsWith(".") || part === "__pycache__" || part === "node_modules")) {
       return false;
     }
@@ -881,13 +869,15 @@ if (!frontendOnly) {
   if (bundledSkills.length === 0) {
     throw new Error(`No skills with SKILL.md were staged under ${outputSkillsRoot}`);
   }
-  console.log(`[prepare-app] Staged ${bundledSkills.length} skills: ${bundledSkills.join(", ")}`);
+  console.log(`[prepare-app] Staged ${bundledSkills.length} Lite skills: ${bundledSkills.join(", ")}`);
 
   const manifest = {
     generatedAt: new Date().toISOString(),
+    edition: (process.env.RETAIN_PDF_EDITION || "lite").trim() || "lite",
     version: releaseVersion,
     targetPlatform,
     targetPlatformName,
+    aiServiceBundled: false,
     rustApiBinaryBundled: fs.existsSync(path.join(outputBackendRoot, "bin", rustApiBinary.fileName)),
     rustApiBinaryName: rustApiBinary.fileName,
     pythonBundled,

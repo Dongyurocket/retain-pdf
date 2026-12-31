@@ -18,6 +18,7 @@ const DEFAULT_RENDER_ENGINE: &str = "typst";
 
 #[derive(Debug, Serialize)]
 pub struct CapabilitiesView {
+    pub edition: &'static str,
     pub supports_desktop_credential_ref: bool,
     pub desktop_credentials: DesktopCredentialsView,
     pub defaults: DefaultsView,
@@ -39,6 +40,7 @@ pub struct DefaultsView {
 pub struct AiServiceCapabilitiesView {
     pub configured: bool,
     pub has_llm_api_key: bool,
+    pub retired: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -88,12 +90,13 @@ fn defaults_view(env: &impl Fn(&str) -> Option<String>) -> DefaultsView {
     }
 }
 
-fn ai_service_capabilities(env: &impl Fn(&str) -> Option<String>) -> AiServiceCapabilitiesView {
-    let has_llm_api_key = env_non_empty(env, "RETAIN_AI_LLM_API_KEY").is_some()
-        || env_non_empty(env, "RETAIN_TRANSLATION_API_KEY").is_some();
+fn ai_service_capabilities(_env: &impl Fn(&str) -> Option<String>) -> AiServiceCapabilitiesView {
+    // RetainPDF Lite retires the built-in AI Q&A service; never infer
+    // ai_service.configured from translation credentials.
     AiServiceCapabilitiesView {
-        configured: has_llm_api_key,
-        has_llm_api_key,
+        configured: false,
+        has_llm_api_key: false,
+        retired: true,
     }
 }
 
@@ -168,6 +171,7 @@ fn build_view_with_env(
         );
     }
     CapabilitiesView {
+        edition: "lite",
         supports_desktop_credential_ref: true,
         desktop_credentials: desktop_credentials(&env),
         defaults: defaults_view(&env),
@@ -214,6 +218,7 @@ mod tests {
         };
 
         let empty_view = build_view_with_env(None, &ProviderLimitsConfig::default(), assets.clone(), |_| None);
+        assert_eq!(empty_view.edition, "lite");
         assert_eq!(
             empty_view.defaults,
             DefaultsView {
@@ -228,6 +233,7 @@ mod tests {
             AiServiceCapabilitiesView {
                 configured: false,
                 has_llm_api_key: false,
+                retired: true,
             }
         );
 
@@ -249,6 +255,7 @@ mod tests {
             },
         );
         let serialized = serde_json::to_value(&populated).unwrap();
+        assert_eq!(serialized["edition"], "lite");
         assert_eq!(serialized["defaults"]["ocr_provider"], "mineru");
         assert_eq!(serialized["defaults"]["translation_model"], "deepseek-chat");
         assert_eq!(
@@ -256,8 +263,9 @@ mod tests {
             "https://proxy.example/v1"
         );
         assert_eq!(serialized["defaults"]["render_engine"], "rpr_fit");
-        assert_eq!(serialized["ai_service"]["configured"], true);
-        assert_eq!(serialized["ai_service"]["has_llm_api_key"], true);
+        assert_eq!(serialized["ai_service"]["configured"], false);
+        assert_eq!(serialized["ai_service"]["has_llm_api_key"], false);
+        assert_eq!(serialized["ai_service"]["retired"], true);
         let raw_json = serialized.to_string();
         for forbidden in [
             "secret-paddle-token",
@@ -279,8 +287,9 @@ mod tests {
         assert_eq!(
             translation_only,
             AiServiceCapabilitiesView {
-                configured: true,
-                has_llm_api_key: true,
+                configured: false,
+                has_llm_api_key: false,
+                retired: true,
             }
         );
 
@@ -291,8 +300,9 @@ mod tests {
         assert_eq!(
             ai_only,
             AiServiceCapabilitiesView {
-                configured: true,
-                has_llm_api_key: true,
+                configured: false,
+                has_llm_api_key: false,
+                retired: true,
             }
         );
 
@@ -305,6 +315,7 @@ mod tests {
             AiServiceCapabilitiesView {
                 configured: false,
                 has_llm_api_key: false,
+                retired: true,
             }
         );
     }

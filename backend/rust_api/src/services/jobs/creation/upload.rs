@@ -15,6 +15,15 @@ pub struct UploadedPdfInput {
     pub developer_mode: bool,
 }
 
+#[derive(Debug)]
+pub struct SpooledUploadedPdfInput {
+    pub filename: String,
+    pub temp_path: PathBuf,
+    pub bytes: u64,
+    pub content_hash: String,
+    pub developer_mode: bool,
+}
+
 pub(super) fn load_upload_or_404(db: &Db, upload_id: &str) -> Result<UploadRecord, AppError> {
     db.get_upload(upload_id)
         .map_err(|_| AppError::not_found(format!("upload not found: {upload_id}")))
@@ -107,6 +116,87 @@ pub async fn store_pdf_upload(
     .await;
 
     if result.is_err() {
+        let _ = tokio::fs::remove_dir_all(&upload_dir).await;
+    }
+    result
+}
+
+pub async fn store_spooled_pdf_upload(
+    db: &Db,
+    uploads_dir: &Path,
+    upload_max_bytes: u64,
+    upload_max_pages: u32,
+    python_bin: &str,
+    upload: SpooledUploadedPdfInput,
+) -> Result<UploadRecord, AppError> {
+    let SpooledUploadedPdfInput {
+        filename,
+        temp_path,
+        bytes: byte_count,
+        content_hash,
+        developer_mode,
+    } = upload;
+    if !filename.to_lowercase().ends_with(".pdf") {
+        let _ = tokio::fs::remove_file(&temp_path).await;
+        return Err(AppError::bad_request("uploaded file must be a PDF"));
+    }
+    let safe_filename = match sanitize_upload_filename(&filename) {
+        Ok(name) => name,
+        Err(err) => {
+            let _ = tokio::fs::remove_file(&temp_path).await;
+            return Err(err);
+        }
+    };
+    if byte_count == 0 {
+        let _ = tokio::fs::remove_file(&temp_path).await;
+        return Err(AppError::bad_request("empty upload"));
+    }
+    if upload_max_bytes > 0 && byte_count > upload_max_bytes {
+        let _ = tokio::fs::remove_file(&temp_path).await;
+        return Err(AppError::bad_request(format!(
+            "当前服务限制：PDF 文件大小必须不超过 {:.2}MB",
+            upload_max_bytes as f64 / 1024.0 / 1024.0
+        )));
+    }
+
+    let upload_id = build_job_id();
+    let upload_dir = uploads_dir.join(&upload_id);
+    tokio::fs::create_dir_all(&upload_dir).await?;
+    let upload_path: PathBuf = upload_dir.join(&safe_filename);
+
+    let result: Result<UploadRecord, AppError> = async {
+        if tokio::fs::rename(&temp_path, &upload_path).await.is_err() {
+            tokio::fs::copy(&temp_path, &upload_path).await?;
+            let _ = tokio::fs::remove_file(&temp_path).await;
+        }
+
+        let page_count = load_pdf_page_count_or_repair(&upload_path, python_bin).await?;
+
+        if upload_max_pages > 0 && page_count > upload_max_pages {
+            return Err(AppError::bad_request(format!(
+                "当前服务限制：PDF 页数必须不超过 {} 页",
+                upload_max_pages
+            )));
+        }
+
+        let record = UploadRecord {
+            upload_id,
+            filename,
+            stored_path: upload_path.to_string_lossy().to_string(),
+            bytes: byte_count,
+            page_count,
+            uploaded_at: now_iso(),
+            developer_mode,
+            content_hash,
+        };
+        db.save_upload(&record)?;
+        db.upsert_document_from_upload(&record)?;
+        Ok(record)
+    }
+    .await;
+
+    if result.is_err() {
+        let _ = tokio::fs::remove_file(&temp_path).await;
         let _ = tokio::fs::remove_dir_all(&upload_dir).await;
     }
     result

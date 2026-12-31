@@ -125,7 +125,7 @@ const PANE_HEADS = {
   api: { title: "API 设置", desc: "配置 OCR 令牌、翻译模型与接口，以及并发、超时、重试和思考强度，保存后立即生效。" },
   glossary: { title: "术语表", desc: "维护固定译法、保留词和专业术语偏好。" },
   appearance: { title: "外观", desc: "选择界面配色，立即生效并记住本机选择。" },
-  update: { title: "更新", desc: "查看当前版本，并从 GitHub Releases 重新检查更新。" },
+  update: { title: "更新", desc: "查看 RetainPDF Lite 当前版本，并从独立发布通道（lite-v*）重新检查更新。" },
 };
 
 function PaneHead({ tab }: { tab: keyof typeof PANE_HEADS }) {

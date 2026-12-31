@@ -80,7 +80,6 @@ assertExists("src/js/runtime/vendor-url.ts", repoFrontendRoot);
 assertExists("src/js/reader/pdf-document.ts", repoFrontendRoot);
 assertExists("src/js/features/upload/pdf-page-count.ts", repoFrontendRoot);
 assertExists("src/js/desktop/index.ts", repoFrontendRoot);
-assertExists("src/js/reader/ai/config.ts", repoFrontendRoot);
 
 // Vendor copies used by packaged file:// loads
 assertExists("vendor/pdfjs-dist/build/pdf.mjs");
@@ -132,13 +131,16 @@ if (!readerPdfDocument.includes("runtime/vendor-url")) {
   fail("Desktop reader/pdf-document.ts is missing runtime vendor resolver");
 }
 
-// AI key gate: settings-only (not runtime secret fallback)
-const readerAiConfig = readFile("src/js/reader/ai/config.ts", repoFrontendRoot);
-if (!readerAiConfig.includes("readSettingsModelApiKey")) {
-  fail("Desktop reader AI config missing settings-only model key helper");
-}
-if (!readerAiConfig.includes("CREDENTIALS_CHANGED_EVENT")) {
-  fail("Desktop reader AI config missing credentials-changed event");
+// Optional legacy AI config gate when present in source tree.
+const readerAiConfigPath = path.join(repoFrontendRoot, "src/js/reader/ai/config.ts");
+if (fs.existsSync(readerAiConfigPath)) {
+  const readerAiConfig = fs.readFileSync(readerAiConfigPath, "utf8");
+  if (!readerAiConfig.includes("readSettingsModelApiKey")) {
+    fail("Desktop reader AI config missing settings-only model key helper");
+  }
+  if (!readerAiConfig.includes("CREDENTIALS_CHANGED_EVENT")) {
+    fail("Desktop reader AI config missing credentials-changed event");
+  }
 }
 
 const appBundleJs = readFile("dist/app.bundle.js");
@@ -147,9 +149,6 @@ if (!appBundleJs.includes("./vendor/") && !appBundleJs.includes("vendor/pdfjs"))
 }
 if (!appBundleJs.includes("credentials-changed") && !appBundleJs.includes("retainpdf:credentials-changed")) {
   fail("Desktop app bundle missing credentials-changed gate refresh");
-}
-if (!appBundleJs.includes("home-ask")) {
-  fail("Desktop app bundle missing home AI ask feature");
 }
 if (appBundleJs.includes("../../../vendor/pdfjs-dist/build/pdf.mjs")) {
   fail("Desktop app bundle still contains module-depth pdfjs vendor path");

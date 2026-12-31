@@ -19,7 +19,7 @@ import { usePageRowSync } from "../pdf/usePageRowSync.js";
 import { useReadingAnchor } from "../pdf/useReadingAnchor.js";
 import { useUrlAnchorJump } from "./use-url-anchor-jump.js";
 import type { PageRowHeights } from "../pdf/usePageRowSync.js";
-import type { ReaderMode, ReaderSessionState } from "./use-reader-session.js";
+import type { ReaderMode, ReaderPaneLoadState, ReaderSessionState } from "./use-reader-session.js";
 import type { ProtectedPdfFile } from "../pdf/useProtectedPdfFile.js";
 import type { ReaderPaneModel } from "./use-reader-pane-model.js";
 import type { ReaderAnnotationsApi } from "./use-reader-annotations.js";
@@ -46,6 +46,9 @@ export type ReaderReactController = {
     translatedUrl: string;
     sourceFile: ProtectedPdfFile | null;
     translatedFile: ProtectedPdfFile | null;
+    sourceState: ReaderPaneLoadState;
+    translatedState: ReaderPaneLoadState;
+    retryPane: (pane: "source" | "translated") => void;
   };
   rowHeights: PageRowHeights;
   currentPage: number;
@@ -122,10 +125,11 @@ export function useReaderReactController(): ReaderReactController {
     goToPageWithTotal(page, total);
   }, [goToPageWithTotal, panes.hudNumPages, panes.primaryNumPages, panes.numPagesByPane]);
 
-  // 收藏 / 搜索回跳：URL ?page_idx= → 页码（0 基 → 1 基）
+  // 深链回跳：支持 ?page_idx=0 与仅 ?block_id=
   useUrlAnchorJump({
     enabled: !session.boot.loading && !session.boot.failed && session.assetsReady,
     numPages: panes.hudNumPages || 0,
+    jobId: session.jobId,
     goToPage,
   });
 
@@ -221,6 +225,9 @@ export function useReaderReactController(): ReaderReactController {
       translatedUrl: session.translatedUrl,
       sourceFile: session.sourceFile,
       translatedFile: session.translatedFile,
+      sourceState: session.sourceState,
+      translatedState: session.translatedState,
+      retryPane: session.retryPane,
     },
     rowHeights,
     currentPage,

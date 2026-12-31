@@ -71,7 +71,7 @@ export function createAppUpdateViewFeature() {
       statusText: "",
       panel: panelOf({
         title: "检查更新",
-        body: "点击“重新检查”从 GitHub Releases 获取最新版本。",
+        body: "点击“重新检查”从 RetainPDF Lite 发布通道（lite-v*）获取最新版本。",
       }),
     },
     actions: {
@@ -106,7 +106,7 @@ export function createAppUpdateViewFeature() {
       statusText: "",
       panel: panelOf({
         title: "检查更新",
-        body: "点击“重新检查”从 GitHub Releases 获取最新版本。",
+        body: "点击“重新检查”从 RetainPDF Lite 发布通道（lite-v*）获取最新版本。",
       }),
     }),
     // 抄自 view.js:117-133(setUpdateAvailable)
@@ -116,7 +116,7 @@ export function createAppUpdateViewFeature() {
       buttonTitle: `发现新版本 ${info.latestVersion}`,
       statusText: "发现新版本",
       panel: panelOf({
-        title: info.title || `RetainPDF ${info.latestVersion}`,
+        title: info.title || `RetainPDF Lite ${info.latestVersion}`,
         body: info.body,
         latestVersion: info.latestVersion,
         currentVersion: info.currentVersion,
@@ -131,7 +131,7 @@ export function createAppUpdateViewFeature() {
       statusText: "已是最新版本",
       panel: panelOf({
         title: "已是最新版本",
-        body: "当前版本已经是 GitHub Releases 上的最新版本。",
+        body: "当前版本已经是 RetainPDF Lite 发布通道上的最新版本。",
         latestVersion: info?.latestVersion || APP_VERSION,
         currentVersion: info?.currentVersion || APP_VERSION,
         htmlUrl: info?.htmlUrl || "",

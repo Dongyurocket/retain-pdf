@@ -1,7 +1,8 @@
-use axum::extract::{Path as AxumPath, State};
+use axum::extract::{Extension, Path as AxumPath, State};
 use axum::http::HeaderMap;
 use axum::Json;
 
+use crate::app::IdempotencyLink;
 use crate::error::AppError;
 use crate::models::api::{
     ApiResponse, JobSubmissionView, RetryStageRequest, RetryStageSubmissionView, StageActionsView,
@@ -25,23 +26,38 @@ pub async fn resume_job(
     State(state): State<AppState>,
     AxumPath(job_id): AxumPath<String>,
     headers: HeaderMap,
+    idempotency: Option<Extension<IdempotencyLink>>,
 ) -> Result<Json<ApiResponse<JobSubmissionView>>, AppError> {
-    resume_job_response(build_jobs_route_deps(&state), &headers, &job_id)
+    let response = resume_job_response(build_jobs_route_deps(&state), &headers, &job_id)?;
+    if let Some(Extension(link)) = idempotency {
+        link.record_job_id(&response.0.data.job_id);
+    }
+    Ok(response)
 }
 
 pub async fn rerun_job(
     State(state): State<AppState>,
     AxumPath(job_id): AxumPath<String>,
     headers: HeaderMap,
+    idempotency: Option<Extension<IdempotencyLink>>,
 ) -> Result<Json<ApiResponse<JobSubmissionView>>, AppError> {
-    rerun_job_response(build_jobs_route_deps(&state), &headers, &job_id)
+    let response = rerun_job_response(build_jobs_route_deps(&state), &headers, &job_id)?;
+    if let Some(Extension(link)) = idempotency {
+        link.record_job_id(&response.0.data.job_id);
+    }
+    Ok(response)
 }
 
 pub async fn retry_stage(
     State(state): State<AppState>,
     AxumPath(job_id): AxumPath<String>,
     headers: HeaderMap,
+    idempotency: Option<Extension<IdempotencyLink>>,
     Json(request): Json<RetryStageRequest>,
 ) -> Result<Json<ApiResponse<RetryStageSubmissionView>>, AppError> {
-    retry_stage_response(build_jobs_route_deps(&state), &headers, &job_id, request)
+    let response = retry_stage_response(build_jobs_route_deps(&state), &headers, &job_id, request)?;
+    if let Some(Extension(link)) = idempotency {
+        link.record_job_id(&response.0.data.job_id);
+    }
+    Ok(response)
 }

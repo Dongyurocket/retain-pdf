@@ -87,9 +87,16 @@ def _drain_translation_tail_queue(
             touched_pages = result_applier.apply_batch([tail_item.item], translated)
             completed += 1
             stats["completed"] = completed
+            record_applied = getattr(flush_state, "record_applied_batches", None)
+            if callable(record_applied):
+                record_applied(1)
+            progress_completed = base_completed + completed if update_total_batches else None
             if update_total_batches:
                 flush_state.record_progress(base_completed + completed, touched_pages, substage="translation_tail_retry")
-            flush_state.flush_if_due(completed, label=f"flushed after {label_prefix} {completed}/{len(tail_items)}")
+            flush_state.flush_if_due(
+                progress_completed,
+                label=f"flushed after {label_prefix} {completed}/{len(tail_items)}",
+            )
         stats["elapsed_ms"] = int(round((time.perf_counter() - started) * 1000))
         return stats
 
@@ -112,9 +119,16 @@ def _drain_translation_tail_queue(
             touched_pages = result_applier.apply_batch([tail_item.item], translated)
             completed += 1
             stats["completed"] = completed
+            record_applied = getattr(flush_state, "record_applied_batches", None)
+            if callable(record_applied):
+                record_applied(1)
+            progress_completed = base_completed + completed if update_total_batches else None
             if update_total_batches:
                 flush_state.record_progress(base_completed + completed, touched_pages, substage="translation_tail_retry")
-            flush_state.flush_if_due(completed, label=f"flushed after {label_prefix} {completed}/{len(tail_items)}")
+            flush_state.flush_if_due(
+                progress_completed,
+                label=f"flushed after {label_prefix} {completed}/{len(tail_items)}",
+            )
     stats["elapsed_ms"] = int(round((time.perf_counter() - started) * 1000))
     return stats
 

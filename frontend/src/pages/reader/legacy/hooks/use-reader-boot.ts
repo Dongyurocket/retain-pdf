@@ -46,8 +46,6 @@ import {
   jumpToReaderAnchor,
   resolveSelectionQuote,
 } from "../../../../js/reader/region-interactions.js";
-import { createReaderAiContext } from "../../../../js/reader/ai-context.js";
-import { createReaderAskAnswerer } from "../../../../js/reader/ai/ask-answerer.js";
 import { createReaderChromeController } from "../../../../js/reader/chrome-controller.js";
 import { createReaderColumnResizer } from "../../../../js/reader/column-resizer.js";
 import { createReaderMarkdownPreview } from "../../../../js/reader/markdown-preview.js";
@@ -64,29 +62,6 @@ import { mountReaderPdfPair } from "../../../../js/reader/viewer-mount-flow.js";
 import type { ReaderMetadata, RegionsPayload } from "../../../../js/reader/types.js";
 
 let bootStarted = false;
-
-// 引用点击跳原文锚点(与收藏跳转同一套定位),抽屉保持打开;
-// 引用属于其他文档时,导航到那篇文档的阅读器并带上锚点参数
-function jumpToCitationFactory(jobId) {
-  return (citation) => {
-    const citationJobId = `${citation?.job_id || ""}`.trim();
-    if (citationJobId && citationJobId !== jobId) {
-      const params = new URLSearchParams({ job_id: citationJobId });
-      if (Number.isFinite(Number(citation?.page_idx))) {
-        params.set("page_idx", `${citation.page_idx}`);
-      }
-      if (citation?.block_id) {
-        params.set("block_id", `${citation.block_id}`);
-      }
-      window.location.href = `reader.html?${params.toString()}`;
-      return true;
-    }
-    return jumpToReaderAnchor({
-      pageIdx: citation?.page_idx,
-      blockId: citation?.block_id,
-    });
-  };
-}
 
 // URL 带锚点(?page_idx=&block_id=)时跳过去。页面/regions 异步挂载,且启动布局
 // 流程会在挂载后把滚动位置重置回顶部——jump 一次成功不算数,必须按"目标页是否
@@ -264,14 +239,7 @@ async function initializeReader({ drawerStore, publish }) {
   createReaderColumnResizer({ onResize: () => scheduleScaleRefresh() }).bindEvents();
   // 左右栏折叠把手(先应用持久折叠态)
   panelCollapse.bindEvents();
-  // 默认展开右栏(AI 问答)。必须晚于 chromeController.bindEvents(),见文件头时序契约;
-  // 若用户上次折叠了右栏则由 CSS 保持折叠。
-  // 源文档只读态没有 job → AI/批注/Markdown 都不可用,不展开右栏(否则会挂着一个
-  // 永远"正在准备…"的空面板)。
-  if (!sourceOnly) {
-    drawerStore.open("ai");
-  }
-  // 启动 open 完成后,后续用户点顶栏工具才允许自动展开右栏
+  // RetainPDF Lite 已退役阅读器 AI 问答：启动时不再自动展开 AI 抽屉。
   allowAutoExpandRight = true;
 
   setReaderBootLoading(true);
@@ -383,24 +351,9 @@ async function initializeReader({ drawerStore, publish }) {
       loadMarkdownPayload: defaultReaderDataPort.loadMarkdownPayload,
     });
 
-    const readerAiContext = createReaderAiContext({
-      drawerController: drawerStore,
-    });
-    readerAiContext.bindEvents();
-
-    // React 侧一次性注入:下载菜单 context、批注端口、AI chat 端口
+    // React 侧一次性注入:下载菜单 context、批注端口（Lite 已移除 AI chat）
     publish({
       annotations: annotationPorts,
-      chat: {
-        aiContext: readerAiContext,
-        jobId,
-        jumpToCitation: jumpToCitationFactory(jobId),
-        loadMarkdownPayload: defaultReaderDataPort.loadMarkdownPayload,
-        remoteAnswerer: createReaderAskAnswerer({
-          jobId,
-          resolveQuote: resolveSelectionQuote,
-        }),
-      },
       downloads: {
         fetchProtected: defaultReaderDataPort.fetchProtected,
         jobId,

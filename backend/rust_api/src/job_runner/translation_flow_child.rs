@@ -63,6 +63,22 @@ pub(super) fn create_ocr_child_job(
 ) -> Result<JobRuntimeState> {
     let ocr_job_id = format!("{}-ocr", parent_job.job_id);
     let mut ocr_request = parent_job.request_payload.clone();
+    let chunk_policy = if crate::ocr_provider::paddle::is_paddle_local_chunking_eligible(
+        &parent_job.request_payload.workflow,
+        &parent_job.request_payload.source.source_url,
+        &parent_job.request_payload.ocr.page_ranges,
+        &parent_job.request_payload.ocr.paddle_api_url,
+        &parent_job.request_payload.ocr.options,
+        true,
+    ) {
+        crate::ocr_provider::paddle::PADDLE_CHUNK_POLICY_BOUNDED_LOCAL
+    } else {
+        crate::ocr_provider::paddle::PADDLE_CHUNK_POLICY_SINGLE_UPLOAD
+    };
+    ocr_request.ocr.options.insert(
+        crate::ocr_provider::paddle::PADDLE_CHUNK_POLICY_OPTION_KEY.to_string(),
+        serde_json::json!(chunk_policy),
+    );
     ocr_request.workflow = WorkflowKind::Ocr;
     ocr_request.job_id = ocr_job_id.clone();
     ocr_request.source.upload_id = source.upload_id.clone();

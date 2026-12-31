@@ -53,7 +53,7 @@ const VIEW_TEXT = Object.freeze({
 /** 每页条数:与 recent-jobs 引擎 RECENT_JOBS_PAGE_SIZE 保持一致(24)。 */
 export const LIBRARY_PAGE_SIZE = 24;
 
-export function RecentJobsLibrary({ onBatchModeChange }: any = {}) {
+export function RecentJobsLibrary({ batchMode: controlledBatchMode, onBatchModeChange }: any = {}) {
   const services = useHomeServices();
   const { viewPort, recentJobsStore, actions } = services.library;
 
@@ -67,14 +67,14 @@ export function RecentJobsLibrary({ onBatchModeChange }: any = {}) {
   const [statusFilter, setStatusFilter] = useState("all");
   const [tagFilter, setTagFilter] = useState("");
 
-  // 批量选择(#31):选中态用 document_id 做 key(和网格主键一致);批量模式
-  // 开关经 onBatchModeChange 上报给 HomeApp,由它把底部栏(AppBottomBar)用
-  // CSS 隐藏(batchMode 期间让位给这条批量工具栏——两者都固定在底部居中)。
-  const [batchMode, setBatchModeState] = useState(false);
+  // 批量选择：统一为单一真相（父级传 batchMode 时受控，否则本地回退）；
+  // 卸载时强制通知父级关闭，避免切换视图后底部栏（AppBottomBar）被永久隐藏。
+  const isControlledBatch = typeof controlledBatchMode === "boolean";
+  const [uncontrolledBatchMode, setUncontrolledBatchMode] = useState(false);
+  const batchMode = isControlledBatch ? controlledBatchMode : uncontrolledBatchMode;
   const [selectedIds, setSelectedIds] = useState(() => new Set<string>());
   const [batchBusy, setBatchBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [collections, setCollections] = useState([]);
 
   async function handleRefresh() {
     if (refreshing) return;
@@ -88,11 +88,34 @@ export function RecentJobsLibrary({ onBatchModeChange }: any = {}) {
     }
   }
 
-  function setBatchMode(next) {
-    setBatchModeState(next);
-    if (!next) setSelectedIds(new Set());
-    onBatchModeChange?.(next);
-  }
+  const setBatchMode = useCallback((next: boolean) => {
+    const normalized = Boolean(next);
+    if (!isControlledBatch) {
+      setUncontrolledBatchMode(normalized);
+    }
+    if (!normalized) {
+      setSelectedIds(new Set());
+    }
+    onBatchModeChange?.(normalized);
+  }, [isControlledBatch, onBatchModeChange]);
+
+  useEffect(() => {
+    if (!batchMode) {
+      setSelectedIds(new Set());
+      return undefined;
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented) {
+        setBatchMode(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [batchMode, setBatchMode]);
+
+  useEffect(() => () => {
+    onBatchModeChange?.(false);
+  }, [onBatchModeChange]);
   // useCallback:稳定引用——传给每张卡片当 onToggleSelect,不然
   // areCardPropsEqual 里的 onToggleSelect 每次 render 都判不相等,
   // RecentJobsLibrary 一重渲就拖着所有卡片一起重渲(memo 白做)。
@@ -104,15 +127,6 @@ export function RecentJobsLibrary({ onBatchModeChange }: any = {}) {
       return next;
     });
   }, []);
-
-  useEffect(() => {
-    if (!batchMode) return;
-    services.collections?.controller?.listCollections().then((list) => {
-      const rows = Array.isArray(list?.collections) ? list.collections : (Array.isArray(list) ? list : []);
-      setCollections(rows);
-    }).catch(() => {});
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [batchMode]);
 
   const items = Array.isArray(recentJobs.items) ? recentJobs.items : [];
 
@@ -168,21 +182,6 @@ export function RecentJobsLibrary({ onBatchModeChange }: any = {}) {
     }
   }
 
-  async function handleBatchAddToCollection(collectionId) {
-    const ids = [...selectedIds];
-    if (!ids.length || batchBusy) return;
-    setBatchBusy(true);
-    try {
-      await services.collections.controller.addDocuments(collectionId, ids);
-      toast.success(`已加入合集，共 ${ids.length} 篇`);
-      setBatchMode(false);
-    } catch (err) {
-      toast.error(err?.message || "加入合集失败，请稍后重试");
-    } finally {
-      setBatchBusy(false);
-    }
-  }
-
   const hasItems = items.length > 0;
   const isLoading = homeState.recentJobsLoadingState === HOME_LOADING_STATES.LOADING;
   const isErrorState = !hasItems
@@ -217,14 +216,25 @@ export function RecentJobsLibrary({ onBatchModeChange }: any = {}) {
   }
 
   return (
-    <section id="library-view" className="library-view" aria-label="图书馆">
+    <section id="library-view" className="library-view" aria-label="任务历史">
       <div id="recent-jobs-scroll-body" className="library-scroll-body" ref={scrollBodyRef}>
         <div id="recent-jobs-summary" className="status-panel-note library-summary">{summary.text}</div>
         <div id="recent-jobs-empty" className={mode === "list" ? "hidden" : undefined}>
           {mode === "loading" ? (
             <div className="events-empty">正在加载最近任务…</div>
           ) : mode === "error" ? (
-            <div className="events-empty">{errorMessage}</div>
+            <div className="events-empty recent-jobs-error-state" role="alert">
+              <p>{errorMessage}</p>
+              <button
+                id="recent-jobs-retry-btn"
+                type="button"
+                className="app-button secondary recent-jobs-retry-btn"
+                disabled={refreshing}
+                onClick={() => void handleRefresh()}
+              >
+                {refreshing ? "正在重试…" : "重试加载"}
+              </button>
+            </div>
           ) : (
             <EmptyState
               instrument="microscope"
@@ -320,8 +330,6 @@ export function RecentJobsLibrary({ onBatchModeChange }: any = {}) {
           onSelectAll={handleSelectAllToggle}
           onCancel={() => setBatchMode(false)}
           onDelete={handleBatchDelete}
-          collections={collections}
-          onAddToCollection={handleBatchAddToCollection}
           busy={batchBusy}
         />
       ) : null}

@@ -7,11 +7,17 @@ use crate::models::{
     JobStage, JobStatusKind, ProcessResult, ResolvedJobSpec, WorkflowKind,
 };
 
+fn default_execution_generation() -> i64 {
+    1
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct JobRecord {
     pub job_id: String,
     pub workflow: WorkflowKind,
     pub status: JobStatusKind,
+    #[serde(default = "default_execution_generation")]
+    pub execution_generation: i64,
     pub created_at: String,
     pub updated_at: String,
     pub started_at: Option<String>,
@@ -82,6 +88,7 @@ impl JobSnapshot {
                 job_id,
                 workflow: request_payload.workflow.clone(),
                 status: JobStatusKind::Queued,
+                execution_generation: 1,
                 created_at: now.clone(),
                 updated_at: now,
                 started_at: None,

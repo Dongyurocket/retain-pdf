@@ -674,3 +674,128 @@ def test_without_fonttools_the_layout_is_kept_without_fonts(tmp_path: Path, monk
     assert diagnostics["rpr_fit_reader_layout"]["fonts_skipped"] == "fonttools_missing"
     manifest = json.loads((_reader_layout(context) / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["fonts"] == [] and len(manifest["pages"]) == 2
+
+
+def test_fit_report_flags_horizontal_and_bidirectional_overflow_with_directions() -> None:
+    report = {
+        "schema": "rpr_fit_report_v1",
+        "engine": {"version": "x"},
+        "blocks": [
+            {
+                "id": "p001-b0001",
+                "item_id": "p001-b001",
+                "page": 0,
+                "kind": "body",
+                "seed_font_size": 10.0,
+                "final_font_size": 10.0,
+                "lines": 1,
+                "overflow_pt": 0.5,
+                "overflow_right_pt": 0.5,
+            },
+            {
+                "id": "p001-b0002",
+                "item_id": "p001-b002",
+                "page": 0,
+                "kind": "body",
+                "seed_font_size": 10.0,
+                "final_font_size": 10.0,
+                "lines": 1,
+                "overflow_pt": 0.0,
+                "overflow_right_pt": 2.0,
+            },
+            {
+                "id": "p001-b0003",
+                "item_id": "p001-b003",
+                "page": 0,
+                "kind": "body",
+                "seed_font_size": 10.0,
+                "final_font_size": 9.5,
+                "lines": 2,
+                "overflow_pt": 1.25,
+                "overflow_right_pt": 3.5,
+            },
+        ],
+        "invariants": {"line_overlaps": 0, "obstacle_hits": 0, "vector_hits": 0},
+        "math": {"formulas": 0, "failed": []},
+        "body_font": {"shared": 10.0},
+    }
+    payload = build_rpr_fit_fit_report_payload(report, render_path="rpr_fit_overlay", engine_elapsed_seconds=0.2)
+    boundary, horizontal_only, both = payload["blocks"]
+    assert boundary["overflow"] is False and boundary["overflow_directions"] == []
+    assert horizontal_only["overflow"] is True
+    assert horizontal_only["overflow_pt"] == 0.0
+    assert horizontal_only["overflow_right_pt"] == 2.0
+    assert horizontal_only["overflow_directions"] == ["horizontal"]
+    assert both["overflow"] is True
+    assert both["overflow_directions"] == ["vertical", "horizontal"]
+    assert payload["summary"]["overflow_count"] == 2
+    assert payload["summary"]["overflow_item_ids"] == ["p001-b002", "p001-b003"]
+    assert payload["summary"]["overflow_blocks"] == [
+        {
+            "block_id": "p001-b0002",
+            "item_id": "p001-b002",
+            "page": 1,
+            "directions": ["horizontal"],
+            "overflow_pt": 0.0,
+            "overflow_right_pt": 2.0,
+        },
+        {
+            "block_id": "p001-b0003",
+            "item_id": "p001-b003",
+            "page": 1,
+            "directions": ["vertical", "horizontal"],
+            "overflow_pt": 1.25,
+            "overflow_right_pt": 3.5,
+        },
+    ]
+
+
+def test_failed_typst_fallback_preserves_existing_rpr_pdf_and_reader_layout(tmp_path: Path, monkeypatch) -> None:
+    install_fake_rpr_engine(tmp_path / "engine", monkeypatch)
+    source_pdf, document_path, translated = _job(tmp_path, texts=("Abc $x^2$", "xyz"))
+    context = _context(tmp_path, document_path=document_path, indent_detection_pdf_path=source_pdf)
+    _pages, _diagnostics, calls = _dispatch(context, mode="typst", source_pdf_path=source_pdf, translated_pages=translated)
+    assert calls == []
+    layout_dir = _reader_layout(context)
+    assert (layout_dir / "manifest.json").is_file()
+    assert (layout_dir / "math" / "00112233aabbccdd.svg").is_file()
+    original_pdf_bytes = context.output_pdf_path.read_bytes()
+    original_manifest_bytes = (layout_dir / "manifest.json").read_bytes()
+
+    # Now RPR fails (missing document) and falls back to Typst, which also fails mid-write:
+    # previous working RPR PDF and reader-layout (manifest, SVGs, pages) must remain intact!
+    failing_context = _context(tmp_path, document_path=None, indent_detection_pdf_path=source_pdf)
+
+    def failing_typst():
+        failing_context.output_pdf_path.write_bytes(b"corrupted-partial")
+        raise RuntimeError("typst compile crashed")
+
+    with pytest.raises(RuntimeError, match="typst compile crashed"):
+        dispatch_with_render_engine(
+            mode="typst",
+            source_pdf_path=source_pdf,
+            translated_pages=translated,
+            context=failing_context,
+            extract_selected_pages=False,
+            typst_dispatch=failing_typst,
+        )
+
+    assert failing_context.output_pdf_path.read_bytes() == original_pdf_bytes
+    assert (layout_dir / "manifest.json").read_bytes() == original_manifest_bytes
+    assert (layout_dir / "math" / "00112233aabbccdd.svg").is_file()
+
+    # Once Typst finally succeeds, stale RPR reader-layout is cleaned up cleanly.
+    def succeeding_typst():
+        failing_context.output_pdf_path.write_bytes(b"%PDF-1.4 typst-ok")
+        return len(translated), {"render_mode": "typst"}
+
+    dispatch_with_render_engine(
+        mode="typst",
+        source_pdf_path=source_pdf,
+        translated_pages=translated,
+        context=failing_context,
+        extract_selected_pages=False,
+        typst_dispatch=succeeding_typst,
+    )
+    assert failing_context.output_pdf_path.read_bytes() == b"%PDF-1.4 typst-ok"
+    assert not layout_dir.exists()

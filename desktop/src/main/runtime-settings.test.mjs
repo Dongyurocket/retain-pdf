@@ -1,11 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { EventEmitter } from "node:events";
+
 const require = createRequire(import.meta.url);
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const desktopPackagePath = join(__dirname, "..", "..", "package.json");
 const { normalizeDesktopRuntimeSettings } = require("./runtime-settings.js");
 const { createDesktopConfigStore } = require("./desktop-config.js");
 const { buildBackendEnv } = require("./backend-env.js");
@@ -17,6 +21,15 @@ const settings = { trustEnvProxy: false, deepseekStream: true, allowPrivateProvi
 const envOptions = { backendRoot: "C:/backend", pythonRuntime: { command: "python" },
   scriptsDir: "C:/scripts", typstBin: "C:/missing/typst.exe", typstPackagePath: "C:/missing/packages" };
 
+test("desktop package identity is isolated as RetainPDF Lite", () => {
+  const pkg = JSON.parse(readFileSync(desktopPackagePath, "utf8"));
+  assert.equal(pkg.name, "retain-pdf-lite-desktop");
+  assert.equal(pkg.build.appId, "com.wxyhgk.retainpdf.lite");
+  assert.equal(pkg.build.productName, "RetainPDF Lite");
+  assert.equal(pkg.build.win.artifactName, "RetainPDF-Lite-Windows-${version}.${ext}");
+  assert.equal(pkg.build.nsis.artifactName, "RetainPDF-Lite-Windows-${version}-Setup.${ext}");
+});
+
 test("desktop runtime defaults, invalid fallback, whitelist and disk round trip", () => {
   assert.deepEqual(normalizeDesktopRuntimeSettings(), defaults);
   assert.deepEqual(normalizeDesktopRuntimeSettings({ maxRunningJobs: 0, translationCacheTtlDays: 0,
@@ -24,17 +37,13 @@ test("desktop runtime defaults, invalid fallback, whitelist and disk round trip"
   const root = mkdtempSync(join(tmpdir(), "retainpdf-phase3-"));
   try {
     const store = createDesktopConfigStore({ getPath: () => root });
-    const ai = { useSeparateModel: true, model: "ask-model", apiKey: "ask-secret",
-      baseUrl: "https://ask.example/v1", url: "https://ask.example/full" };
-    store.saveDesktopConfig({ desktopRuntimeConfig: { ...settings, RUST_API_KEYS: "unsafe" }, aiAskConfig: ai });
+    store.saveDesktopConfig({ desktopRuntimeConfig: { ...settings, RUST_API_KEYS: "unsafe" } });
     const response = store.buildDesktopConfigResponse(store.loadDesktopConfig());
     assert.deepEqual(response.desktopRuntimeConfig, settings);
     assert.equal(response.browserConfig.desktopRuntimeConfig, undefined);
     assert.equal(response.runtimeConfig.desktopRuntimeConfig, undefined);
-    assert.deepEqual(response.browserConfig.aiAskConfig, ai);
-    assert.deepEqual(response.runtimeConfig.aiAskConfig, ai);
-    store.saveDesktopConfig({ modelApiKey: "translation-key" });
-    assert.deepEqual(store.loadDesktopConfig().aiAskConfig, ai);
+    assert.equal(response.browserConfig.aiAskConfig, undefined);
+    assert.equal(response.runtimeConfig.aiAskConfig, undefined);
     store.saveDesktopConfig({ desktopRuntimeConfig: { maxRunningJobs: 2 } });
     assert.deepEqual(store.loadDesktopConfig().desktopRuntimeConfig, { ...settings, maxRunningJobs: 2 });
   } finally { rmSync(root, { recursive: true, force: true }); }

@@ -119,6 +119,7 @@ export {
 // —— 服务端收藏面板 ——
 export { API_PREFIX } from "../../js/config/api-constants.js";
 export { fetchReaderRegions } from "../../js/api/reader.js";
+export { normalizeBlockKey } from "../../js/reader/region-interactions.js";
 export { createFavorite, patchFavorite, deleteFavorite, fetchFavorites } from "../../js/api/favorites.js";
 export {
   createReaderServerFavoritesPort,

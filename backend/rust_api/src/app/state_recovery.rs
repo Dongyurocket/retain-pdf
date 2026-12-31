@@ -33,6 +33,17 @@ enum StaleReason {
 }
 
 pub(super) fn reconcile_stale_running_jobs(config: &AppConfig, db: &Db) -> Result<usize> {
+    match db.recover_stale_processing_idempotency_keys() {
+        Ok((deleted, marked)) if deleted > 0 || marked > 0 => {
+            warn!(
+                "startup reconciliation recovered idempotency keys: deleted={deleted} unlinked, marked={marked} job-linked"
+            );
+        }
+        Ok(_) => {}
+        Err(error) => {
+            warn!("startup failed to reconcile stale idempotency keys: {error:#}");
+        }
+    }
     let running_jobs = db.list_job_process_records_with_status(&JobStatusKind::Running)?;
     let queued_jobs = db.list_job_process_records_with_status(&JobStatusKind::Queued)?;
     let stale_jobs: Vec<_> = running_jobs

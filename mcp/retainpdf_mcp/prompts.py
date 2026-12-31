@@ -37,7 +37,7 @@ def register_prompts(server: FastMCP) -> None:
 
     @server.prompt(
         name="diagnose-and-repair-job",
-        description="Triage failed or imperfect RetainPDF jobs and apply the lowest-cost repair (single-item replay, cached retry, or resume).",
+        description="Triage failed or imperfect RetainPDF jobs and apply the lowest-cost repair (diagnostic replay, cached/bypassed stage retry, or resume).",
     )
     def diagnose_and_repair_job(job_id: str, symptom: str = "") -> str:
         symptom_line = f"Reported symptom: {symptom}\n" if symptom.strip() else ""
@@ -46,14 +46,19 @@ def register_prompts(server: FastMCP) -> None:
             f"{symptom_line}"
             "1. Call retainpdf_get_job(job_id=..., compact=True), retainpdf_get_job_diagnostics(job_id=...), "
             "and retainpdf_get_stage_actions(job_id=...).\n"
-            "2. Classify the root cause: OCR issue vs translation issue vs rendering/layout issue.\n"
+            "2. Classify the root cause: OCR issue vs translation issue vs rendering/layout issue. "
+            "Use retainpdf_read_markdown (with offset_chars/max_chars) and retainpdf_get_reader_regions "
+            "(with page_start/page_end) for job-scoped text/coordinate inspection.\n"
             "3. If only isolated blocks failed or remained untranslated, inspect them with "
-            "retainpdf_list_translation_items / retainpdf_get_translation_item and fix surgically with "
-            "retainpdf_replay_translation_item.\n"
-            "4. If glossary/model/prompt settings need re-translation, call retainpdf_retry_stage(stage='translation', "
-            "bypass_cache=True, overrides=...).\n"
-            "5. If the job failed mid-pipeline with reusable OCR/translation artifacts, prefer retainpdf_resume_or_rerun_job(action='resume').\n"
-            "6. Poll to completion with retainpdf_wait_for_job and verify the fix."
+            "retainpdf_list_translation_items / retainpdf_get_translation_item and optionally test a single block with "
+            "retainpdf_replay_translation_item (diagnostic-only: replay does NOT rewrite the published PDF).\n"
+            "4. To deliver an updated PDF after translation/glossary/model fixes, call retainpdf_retry_stage("
+            "stage='translation', create_new_job=True, bypass_cache=True, overrides=...) and track the new job_id. "
+            "For layout-only fixes, call retainpdf_retry_stage(stage='render', create_new_job=False, overrides={'render': {...}}).\n"
+            "5. If the job failed mid-pipeline with reusable OCR/translation artifacts, prefer retainpdf_resume_or_rerun_job(action='resume'). "
+            "Under the 'readonly' permission profile, report diagnosis and note that 'standard' or 'full' profile is required for write/retry actions.\n"
+            "6. Poll the active/new job_id to completion with retainpdf_wait_for_job, verify via retainpdf_render_page_preview, "
+            "and re-download the updated deliverable via retainpdf_download_artifact."
         )
 
     @server.prompt(
@@ -76,5 +81,6 @@ def register_prompts(server: FastMCP) -> None:
             "toc_mode, symbol_replace, rpr_font_weight).\n"
             "3. Trigger zero-cost in-place re-render via retainpdf_retry_stage(job_id=..., stage='render', "
             "create_new_job=False, overrides={'render': {...}}) — this preserves .previous.pdf backup automatically.\n"
-            "4. Poll with retainpdf_wait_for_job and re-render previews of the same pages to confirm visual improvement."
+            "4. Poll with retainpdf_wait_for_job, re-render previews of the same pages to confirm visual improvement, "
+            "and re-download the updated PDF via retainpdf_download_artifact."
         )

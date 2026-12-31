@@ -268,13 +268,14 @@
   const REFERENCE_WORDS = new Set("图表式节章题例第页");
   const COUNTERS = new Set("章节页条款卷期部篇次");
   const ALNUM = /[A-Za-z0-9\u00c0-\u024f\u0370-\u03ff]/;
-  const HAN = /\p{Script=Han}/u;
+  const HAN = /[\p{Script=Han}\u{20000}-\u{2A6DF}\u{2A700}-\u{2B73F}\u{2B740}-\u{2B81F}\u{2B820}-\u{2CEAF}\u{2CEB0}-\u{2EBEF}\u{2EBF0}-\u{2EE5F}\u{2F800}-\u{2FA1F}\u{30000}-\u{3134F}\u{31350}-\u{323AF}]/u;
   // A break at `k` (between text[k - 1] and text[k]) that would split a
   // number range, a unit, a bond or a locant.
   function keepTogether(text, k) {
     if (k <= 0 || k >= text.length) return false;
     const before = text[k - 1];
-    const after = text[k];
+    const afterCp = text.codePointAt(k);
+    const after = String.fromCodePoint(afterCp);
     // after a dash or slash: "10–|20", "kJ/|mol", "C—|H"
     if (JOIN_DASHES.has(before) && k >= 2 && ALNUM.test(text[k - 2]) && ALNUM.test(after)) return true;
     // before a dash or slash: "C|—H", "kJ|/mol"
@@ -531,13 +532,17 @@
   // Justifiable gaps of a line the way Typst stretches a justified line:
   // after every space and CJK character except the last glyph (Latin letters
   // and formula boxes are not stretched).
-  const CJK_JUSTIFIABLE = /[　-〿㐀-鿿豈-﫿＀-￯]/;
+  const CJK_JUSTIFIABLE = /[\u3000-\u303F\u3400-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF\p{Script=Han}\u{20000}-\u{2A6DF}\u{2A700}-\u{2B73F}\u{2B740}-\u{2B81F}\u{2B820}-\u{2CEAF}\u{2CEB0}-\u{2EBEF}\u{2EBF0}-\u{2EE5F}\u{2F800}-\u{2FA1F}\u{30000}-\u{3134F}\u{31350}-\u{323AF}]/u;
   function justifiableGaps(p, start, end) {
     const e = trimmedEnd(p, start, end);
     let gaps = 0;
-    for (let i = start; i < e - 1; i++) {
-      const c = p.text[i];
+    for (let i = start; i < e;) {
+      const cp = p.text.codePointAt(i);
+      const step = cp > 0xffff ? 2 : 1;
+      if (i + step >= e) break;
+      const c = String.fromCodePoint(cp);
       if (isSpace(c) || CJK_JUSTIFIABLE.test(c)) gaps += 1;
+      i += step;
     }
     return gaps;
   }
@@ -626,8 +631,11 @@
     if (p.hasHan === undefined) p.hasHan = HAN.test(p.text);
     if (!p.hasHan || start === 0) return false;
     let visible = 0;
-    for (let i = start; i < end; i++) {
-      const c = p.text[i];
+    for (let i = start; i < end;) {
+      const cp = p.text.codePointAt(i);
+      const step = cp > 0xffff ? 2 : 1;
+      const c = String.fromCodePoint(cp);
+      i += step;
       if (isSpace(c) || c === LINE_SEPARATOR || c === "\n") continue;
       visible += 1;
       if (visible > CJK_RUNT_CHARS) return false;

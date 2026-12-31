@@ -1,5 +1,5 @@
 // runtime-ports.json：桌面端把本次实际绑定的端口写到 userData 下，
-// 供 MCP 桥等外部进程发现真实端口（端口已动态化，硬编码 41000 不可靠）。
+// 供 MCP 桥与 PaperQuay 等外部进程发现真实端口（端口已动态化，硬编码 41000 不可靠）。
 //
 // 文件只作为"发现线索"：消费者必须自行 health-check 验证可用性，
 // 因为桌面端异常退出时文件可能残留。
@@ -8,6 +8,7 @@ const fs = require("fs");
 const path = require("path");
 
 const RUNTIME_PORTS_FILENAME = "runtime-ports.json";
+const DEFAULT_EDITION = "lite";
 
 function resolveRuntimePortsPath(app) {
   return path.join(app.getPath("userData"), RUNTIME_PORTS_FILENAME);
@@ -43,13 +44,13 @@ function readRuntimePorts(filePath) {
   return {
     apiPort,
     simplePort: normalizePort(raw.simple_port),
-    aiPort: normalizePort(raw.ai_port),
     apiBase: typeof raw.api_base === "string" ? raw.api_base : "",
     pid: Number.isInteger(raw.pid) ? raw.pid : null,
     updatedAt: typeof raw.updated_at === "string" ? raw.updated_at : "",
     appVersion: typeof raw.app_version === "string" ? raw.app_version : "",
     dataRoot: typeof raw.data_root === "string" ? raw.data_root : "",
     mcpCompatible: typeof raw.mcp_compatible === "boolean" ? raw.mcp_compatible : false,
+    edition: normalizeOptionalString(raw.edition),
   };
 }
 
@@ -62,6 +63,7 @@ function writeRuntimePorts(filePath, payload = {}) {
   }
   const appVersion = normalizeOptionalString(payload.appVersion ?? payload.app_version);
   const dataRoot = normalizeOptionalString(payload.dataRoot ?? payload.data_root);
+  const edition = normalizeOptionalString(payload.edition) || DEFAULT_EDITION;
   const mcpCompatible = typeof payload.mcpCompatible === "boolean"
     ? payload.mcpCompatible
     : typeof payload.mcp_compatible === "boolean"
@@ -73,7 +75,6 @@ function writeRuntimePorts(filePath, payload = {}) {
     updated_at: new Date().toISOString(),
     api_port: apiPort,
     simple_port: normalizePort(payload.simplePort),
-    ai_port: normalizePort(payload.aiPort),
     api_base:
       typeof payload.apiBase === "string" && payload.apiBase.trim()
         ? payload.apiBase.trim()
@@ -81,6 +82,7 @@ function writeRuntimePorts(filePath, payload = {}) {
     ...(appVersion ? { app_version: appVersion } : {}),
     ...(dataRoot ? { data_root: dataRoot } : {}),
     mcp_compatible: mcpCompatible,
+    edition,
   };
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tmpPath = `${filePath}.${process.pid}.tmp`;
@@ -99,6 +101,7 @@ function removeRuntimePorts(filePath) {
 }
 
 module.exports = {
+  DEFAULT_EDITION,
   RUNTIME_PORTS_FILENAME,
   readRuntimePorts,
   removeRuntimePorts,

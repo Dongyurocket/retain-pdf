@@ -115,6 +115,38 @@ def _sha256(payload: bytes) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
+def chunk_cache_digest(
+    payload: bytes,
+    *,
+    model: str,
+    base_url: str,
+    optional_payload: dict[str, Any] | None,
+) -> str:
+    """Compute cache identity from PDF chunk bytes, model, endpoint, and result-affecting options."""
+    identity = {
+        "pdf_sha256": _sha256(payload),
+        "model": paddle_api.normalize_model_name(model or ""),
+        "base_url": (base_url or paddle_api.PADDLE_BASE_URL).strip().rstrip("/").lower(),
+        "optional_payload": optional_payload or {},
+    }
+    encoded = json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f".{path.name}.tmp-{os.getpid()}-{time.time_ns()}")
+    try:
+        tmp_path.write_text(
+            json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+            encoding="utf-8",
+        )
+        os.replace(tmp_path, path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
 def _env_number(name: str, default: float) -> float:
     try:
         return float(os.environ.get(name, "") or default)
@@ -129,25 +161,39 @@ def _env_workers() -> int:
         return DEFAULT_WORKERS
 
 
-def merge_paddle_chunks(chunks: list[tuple[int, dict[str, Any]]]) -> dict[str, Any]:
+def merge_paddle_chunks(
+    chunks: list[tuple[int, dict[str, Any]]],
+    *,
+    expected_pages: int | None = None,
+) -> dict[str, Any]:
     """Merge ordered chunk results and remap local page indices and block IDs globally."""
     ordered = sorted(chunks, key=lambda item: item[0])
     layout: list[dict[str, Any]] = []
     page_metadata: list[Any] = []
     chunk_metadata: list[dict[str, Any]] = []
     first_info: dict[str, Any] = {}
+    all_page_meta_complete = True
+    expected_next_start = 0
     for start_page, raw_payload in ordered:
+        if start_page != expected_next_start:
+            raise RuntimeError(
+                f"Paddle chunk merge gap/overlap at page {expected_next_start + 1}: "
+                f"next chunk starts at page {start_page + 1}"
+            )
         payload = json.loads(json.dumps(raw_payload))
         if not first_info:
             first_info = dict(payload.get("dataInfo") or {})
-        pages = payload.get("layoutParsingResults") or []
-        for local_index, page in enumerate(pages):
+        raw_pages = payload.get("layoutParsingResults") or []
+        pages: list[dict[str, Any]] = []
+        for local_index, page in enumerate(raw_pages):
             if not isinstance(page, dict):
-                continue
+                page = {}
             global_index = start_page + local_index
             for key in ("pageIndex", "page_index", "page_idx"):
                 if key in page:
                     page[key] = global_index
+            if "pageIndex" not in page and "page_index" not in page and "page_idx" not in page:
+                page["pageIndex"] = global_index
             for key in ("pageNo", "page_no", "pageNumber"):
                 if key in page:
                     page[key] = global_index + 1
@@ -159,9 +205,28 @@ def merge_paddle_chunks(chunks: list[tuple[int, dict[str, Any]]]) -> dict[str, A
                 for key in ("global_block_id", "global_group_id"):
                     if isinstance(block.get(key), int):
                         block[key] += offset
+            pages.append(page)
         layout.extend(pages)
-        page_metadata.extend((payload.get("dataInfo") or {}).get("pages") or [])
+        raw_chunk_pages_meta = (payload.get("dataInfo") or {}).get("pages") or []
+        if isinstance(raw_chunk_pages_meta, list) and len(raw_chunk_pages_meta) == len(pages):
+            page_metadata.extend(raw_chunk_pages_meta)
+        else:
+            all_page_meta_complete = False
+            for idx in range(len(pages)):
+                entry = (
+                    raw_chunk_pages_meta[idx]
+                    if isinstance(raw_chunk_pages_meta, list) and idx < len(raw_chunk_pages_meta) and isinstance(raw_chunk_pages_meta[idx], dict)
+                    else {}
+                )
+                page_metadata.append(entry)
         chunk_metadata.append(dict(payload.get("_meta") or {}))
+        expected_next_start = start_page + len(pages)
+
+    if expected_pages is not None and len(layout) != expected_pages:
+        raise RuntimeError(
+            f"Paddle merged result is missing pages: received {len(layout)} of {expected_pages} pages"
+        )
+
     first_info.pop("pages", None)
     first_info["numPages"] = len(layout)
     first_info["pages"] = page_metadata
@@ -171,7 +236,9 @@ def merge_paddle_chunks(chunks: list[tuple[int, dict[str, Any]]]) -> dict[str, A
         "_meta": {
             "source": "paddle_jsonl",
             "transport": "chunked_local_upload",
-            "dataInfoComplete": len(page_metadata) == len(layout)
+            "dataInfoComplete": all_page_meta_complete
+            and len(page_metadata) == len(layout)
+            and all(bool(entry) for entry in page_metadata)
             and all(meta.get("dataInfoComplete", True) for meta in chunk_metadata),
             "chunks": chunk_metadata,
         },
@@ -204,7 +271,12 @@ def request_chunks(
     runs: list[_ChunkRun] = []
     with tempfile.TemporaryDirectory(prefix="retainpdf-paddle-chunks-") as temp_dir:
         for index, (start, end, payload) in enumerate(page_chunks):
-            digest = _sha256(payload)
+            digest = chunk_cache_digest(
+                payload,
+                model=model,
+                base_url=base_url,
+                optional_payload=optional_payload,
+            )
             chunk_path = Path(temp_dir) / f"chunk-{index:04d}.pdf"
             upload_bytes = (
                 payload + f"\n% retain-pdf no-cache bust {time.time_ns()}-{index}\n".encode("ascii")
@@ -270,10 +342,11 @@ def request_chunks(
                                 "finished without a result URL"
                             )
                         payload = download(jsonl_url=jsonl_url)
-                        if len(payload.get("layoutParsingResults") or []) != chunk.pages:
+                        actual_pages = len(payload.get("layoutParsingResults") or [])
+                        if actual_pages != chunk.pages:
                             raise RuntimeError(
                                 f"Paddle chunk pages {chunk.start + 1}-{chunk.end} "
-                                f"returned an unexpected page count (expected {chunk.pages})"
+                                f"returned {actual_pages} pages, expected {chunk.pages}"
                             )
                         meta = dict(payload.get("_meta") or {})
                         meta.update({"taskId": job_id, "traceId": trace_id})
@@ -281,10 +354,7 @@ def request_chunks(
                         chunk.payload = payload
                         chunk.jobs.clear()
                         if not no_cache:
-                            (raw_dir / f"chunk-{chunk.digest}.json").write_text(
-                                json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
-                                encoding="utf-8",
-                            )
+                            _atomic_write_json(raw_dir / f"chunk-{chunk.digest}.json", payload)
                     elif state == "failed":
                         chunk.jobs.remove((job_id, trace_id, submitted_at))
                         if not chunk.jobs:
@@ -356,11 +426,13 @@ def run_paddle_chunked(
         workers=workers,
         hedge_seconds=hedge_seconds,
     )
-    return merge_paddle_chunks(results)
+    expected_pages = sum(end - start for start, end, _payload in page_chunks)
+    return merge_paddle_chunks(results, expected_pages=expected_pages)
 
 
 __all__ = [
     "DEFAULT_MAX_CHUNK_BYTES",
+    "chunk_cache_digest",
     "configured_chunk_pages",
     "merge_paddle_chunks",
     "page_subset_bytes",

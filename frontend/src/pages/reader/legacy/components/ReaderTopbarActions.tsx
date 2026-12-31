@@ -9,7 +9,6 @@ const TOOL_BUTTONS = [
   { key: "markdown", id: "reader-markdown-toggle-btn", controls: "reader-markdown-drawer", label: "Markdown" },
   { key: "favorites", id: "reader-favorites-toggle-btn", controls: "reader-favorites-drawer", label: "摘录" },
   { key: "annotations", id: "reader-annotations-toggle-btn", controls: "reader-annotations-drawer", label: "批注" },
-  { key: "ai", id: "reader-ai-toggle-btn", controls: "reader-ai-drawer", label: "AI 问答" },
 ];
 
 export function ReaderTopbarActions({ drawerStore, downloadContext }) {

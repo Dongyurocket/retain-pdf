@@ -34,6 +34,31 @@ export function normalizeControlMode(value, fallback) {
   return choice(migrated, [fallback, "all", "off"], fallback);
 }
 
+export function normalizeHttpUrl(raw: unknown): string {
+  if (typeof raw !== "string") {
+    return "";
+  }
+  const trimmed = raw.trim();
+  if (!trimmed || /\s/.test(trimmed)) {
+    return "";
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return "";
+    }
+    if (!parsed.hostname) {
+      return "";
+    }
+    if (parsed.pathname === "/" && !parsed.search && !parsed.hash && !trimmed.endsWith("/")) {
+      return parsed.href.replace(/\/$/, "");
+    }
+    return parsed.href;
+  } catch {
+    return "";
+  }
+}
+
 export function buildDeveloperConfigWithDefaults({
   saved,
   normalizeWorkflow,
@@ -59,7 +84,7 @@ export function buildDeveloperConfigWithDefaults({
     mathMode: normalizeMathMode(source.mathMode),
     model: source.model || defaultModelName(),
     baseUrl: source.baseUrl || defaultModelBaseUrl(),
-    url: typeof source.url === "string" && /^https?:\/\/\S+$/.test(source.url.trim()) ? source.url.trim() : "",
+    url: normalizeHttpUrl(source.url),
     temperature: boundedNumber(source.temperature, 0.2, 0, 2),
     topP: boundedNumber(source.topP, 1, 0, 1),
     maxRetries: nonNegativeInteger(source.maxRetries, 2),

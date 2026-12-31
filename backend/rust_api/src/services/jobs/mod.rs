@@ -19,7 +19,9 @@ pub(crate) use creation::context::{
     CommandJobsDeps, ControlDeps, JobSubmitDeps, QueryJobsDeps, ReplayDeps, SnapshotBuildDeps,
     UploadStoreDeps,
 };
-pub(crate) use creation::{store_pdf_upload, UploadedPdfInput};
+pub(crate) use creation::{
+    store_pdf_upload, store_spooled_pdf_upload, SpooledUploadedPdfInput, UploadedPdfInput,
+};
 pub(crate) use downloads::{DocumentDownloadKind, FileDownload, MarkdownDownload};
 pub(crate) use facade::build_jobs_facade;
 pub use facade::JobsFacade;

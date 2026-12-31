@@ -1,6 +1,7 @@
 import { PdfDocumentPane } from "../../pdf/PdfDocumentPane.js";
 import type { ProtectedPdfFile } from "../../pdf/useProtectedPdfFile.js";
 import type { PageRowHeights } from "../../pdf/usePageRowSync.js";
+import type { ReaderPaneLoadState } from "../../hooks/use-reader-session.js";
 import {
   READER_SCROLL_SHELL_CLASS,
   READER_SCROLL_SHELL_ID,
@@ -26,6 +27,9 @@ export type ReaderCompareGridProps = {
   translatedUrl: string;
   sourceFile: ProtectedPdfFile | null;
   translatedFile: ProtectedPdfFile | null;
+  sourceState?: ReaderPaneLoadState;
+  translatedState?: ReaderPaneLoadState;
+  onRetryPane?: (pane: "source" | "translated") => void;
   onMetrics: () => void;
   onNumPagesChange: (pages: number, pane: "source" | "translated") => void;
 };
@@ -48,6 +52,9 @@ export function ReaderCompareGrid(props: ReaderCompareGridProps) {
     translatedUrl,
     sourceFile,
     translatedFile,
+    sourceState,
+    translatedState,
+    onRetryPane,
     onMetrics,
     onNumPagesChange,
   } = props;
@@ -68,6 +75,8 @@ export function ReaderCompareGrid(props: ReaderCompareGridProps) {
             pane="source"
             url={sourceUrl}
             preloadedFile={sourceFile}
+            paneState={sourceState}
+            onRetry={onRetryPane ? () => onRetryPane("source") : undefined}
             userZoom={userZoom}
             visible={showSource}
             scrollRoot={shellEl}
@@ -87,6 +96,8 @@ export function ReaderCompareGrid(props: ReaderCompareGridProps) {
             pane="translated"
             url={translatedUrl}
             preloadedFile={translatedFile}
+            paneState={translatedState}
+            onRetry={onRetryPane ? () => onRetryPane("translated") : undefined}
             userZoom={userZoom}
             visible={showTranslated}
             scrollRoot={shellEl}

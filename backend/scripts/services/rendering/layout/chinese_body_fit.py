@@ -8,7 +8,12 @@ from services.rendering.layout.text_analysis import analyze_text
 from services.rendering.layout.text_analysis import TextTokenKind
 
 
-ZH_CHAR_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+ZH_CHAR_RE = re.compile(
+    r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff"
+    r"\U00020000-\U0002a6df\U0002a700-\U0002b73f\U0002b740-\U0002b81f"
+    r"\U0002b820-\U0002ceaf\U0002ceb0-\U0002ebef\U0002ebf0-\U0002ee5f"
+    r"\U0002f800-\U0002fa1f\U00030000-\U0003134f\U00031350-\U000323af]"
+)
 ASCII_WORD_RE = re.compile(r"[A-Za-z0-9]+(?:[-_./][A-Za-z0-9]+)*")
 PUNCTUATION_RE = re.compile(r"[，。！？；：、,.!?;:()\[\]{}<>《》“”‘’\"']")
 WHITESPACE_RE = re.compile(r"\s+")

@@ -1,6 +1,6 @@
-// 阅读器工具定义（对齐 legacy 顶栏四件套 + 下载在 FAB 另区）
+// 阅读器工具定义（RetainPDF Lite：本地批注 + Markdown 预览/导出，下载在 FAB 另区）
 
-export type ReaderToolId = "notes" | "favorites" | "markdown" | "ai";
+export type ReaderToolId = "notes" | "markdown";
 
 export type ReaderToolDef = {
   id: ReaderToolId;
@@ -12,7 +12,6 @@ export type ReaderToolDef = {
   needsJob: boolean;
 };
 
-/** 与 legacy ReaderTopbarActions.TOOL_BUTTONS 同一套能力 */
 export const READER_TOOLS: readonly ReaderToolDef[] = Object.freeze([
   {
     id: "notes",
@@ -22,23 +21,9 @@ export const READER_TOOLS: readonly ReaderToolDef[] = Object.freeze([
     needsJob: false,
   },
   {
-    id: "favorites",
-    label: "摘录",
-    subIdle: "本书云端收藏",
-    subOpen: "关闭悬浮窗",
-    needsJob: false,
-  },
-  {
     id: "markdown",
     label: "Markdown",
     subIdle: "识别 / 译文文本",
-    subOpen: "关闭悬浮窗",
-    needsJob: true,
-  },
-  {
-    id: "ai",
-    label: "AI 问答",
-    subIdle: "基于文档提问",
     subOpen: "关闭悬浮窗",
     needsJob: true,
   },

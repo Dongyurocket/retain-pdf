@@ -2,14 +2,13 @@ use std::fs;
 
 use axum::body::to_bytes;
 use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::{Method, Request, StatusCode};
 use tower::util::ServiceExt;
 
 use super::jobs_common::{minimal_pdf_bytes, test_state};
 use crate::app::build_app;
 use crate::db::documents::sha256_hex;
 use crate::models::domain::{now_iso, UploadRecord};
-use crate::models::api::FtsBlockRow;
 
 fn seed_document(state: &crate::AppState, content: &[u8]) -> String {
     let hash = sha256_hex(content);
@@ -19,8 +18,6 @@ fn seed_document(state: &crate::AppState, content: &[u8]) -> String {
     if let Some(parent) = absolute.parent() {
         fs::create_dir_all(parent).expect("upload dir");
     }
-    // Prefer a tiny real PDF when content is not already PDF bytes so cover
-    // rendering (PyMuPDF) and source download both work in integration tests.
     let file_bytes = if content.starts_with(b"%PDF") {
         content.to_vec()
     } else {
@@ -52,6 +49,41 @@ async fn json_response(response: axum::response::Response) -> serde_json::Value 
     serde_json::from_slice(&bytes).expect("parse json")
 }
 
+async fn assert_retired(
+    app: axum::Router,
+    method: Method,
+    uri: &str,
+    expected_feature: &str,
+) {
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("X-API-Key", "test-key")
+                .header("content-type", "application/json")
+                .body(Body::from("{}"))
+                .expect("request"),
+        )
+        .await
+        .expect("retired response");
+    assert_eq!(
+        response.status(),
+        StatusCode::GONE,
+        "expected 410 Gone for {uri}"
+    );
+    let payload = json_response(response).await;
+    assert_eq!(payload["code"], "feature_retired");
+    assert_eq!(payload["data"]["feature"], expected_feature);
+    assert_eq!(payload["data"]["replacement"], "PaperQuay");
+    assert!(
+        payload["message"]
+            .as_str()
+            .is_some_and(|text| !text.trim().is_empty()),
+        "retired response must include human-readable message for {uri}"
+    );
+}
+
 #[tokio::test]
 async fn documents_list_and_patch_roundtrip() {
     let state = test_state("library-documents");
@@ -72,7 +104,6 @@ async fn documents_list_and_patch_roundtrip() {
     assert_eq!(response.status(), StatusCode::OK);
     let payload = json_response(response).await;
     assert_eq!(payload["data"]["documents"][0]["document_id"], document_id);
-    // total 是跨页总数,前端分页 hasMore 判断依赖它(缺它会退化为只看第一页)
     assert_eq!(payload["data"]["total"], 1);
     assert_eq!(
         payload["data"]["documents"][0]["source_pdf_url"],
@@ -109,12 +140,7 @@ async fn documents_list_and_patch_roundtrip() {
     assert_eq!(response.status(), StatusCode::OK);
     let payload = json_response(response).await;
     assert_eq!(payload["data"]["reading_status"], "reading");
-    assert!(payload["data"]["source_pdf_url"]
-        .as_str()
-        .unwrap_or("")
-        .contains("/source.pdf"));
 
-    // 非法状态被拒绝
     let response = app
         .clone()
         .oneshot(
@@ -134,129 +160,83 @@ async fn documents_list_and_patch_roundtrip() {
 }
 
 #[tokio::test]
-async fn favorites_crud_and_job_reference_guard() {
-    let state = test_state("library-favorites");
-    let app = build_app(state.clone());
-    let document_id = seed_document(&state, b"doc favorites");
-    state
-        .db
-        .set_document_active_job(&document_id, "job-active", None)
-        .expect("set active job");
-
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/v1/favorites")
-                .header("X-API-Key", "test-key")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({
-                        "document_id": document_id,
-                        "page_idx": 4,
-                        "block_id": "p005-b0008",
-                        "quote_text": "reaction rate increases",
-                        "translated_quote_text": "反应速率随温度上升"
-                    })
-                    .to_string(),
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("create response");
-    assert_eq!(response.status(), StatusCode::OK);
-    let payload = json_response(response).await;
-    // 未显式给 job_id 时锚定到 active_job_id
-    assert_eq!(payload["data"]["job_id"], "job-active");
-    let favorite_id = payload["data"]["favorite_id"]
-        .as_str()
-        .expect("favorite id")
-        .to_string();
-
-    assert_eq!(
-        state
-            .db
-            .favorites_referencing_job("job-active")
-            .expect("count"),
-        1
-    );
-
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("DELETE")
-                .uri(format!("/api/v1/favorites/{favorite_id}"))
-                .header("X-API-Key", "test-key")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("delete response");
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(state.db.list_favorites(None).expect("list").len(), 0);
-}
-
-#[tokio::test]
-async fn search_returns_anchored_hits() {
-    let state = test_state("library-search");
-    let app = build_app(state.clone());
-    let document_id = seed_document(&state, b"doc search");
-    state
-        .db
-        .replace_document_fts(
-            &document_id,
-            "job-1",
-            &[FtsBlockRow {
-                page_idx: 7,
-                block_id: "p008-b0002".to_string(),
-                source_text: "halogen lithium exchange selectivity".to_string(),
-                translated_text: "卤素锂交换的选择性研究".to_string(),
-            }],
-        )
-        .expect("seed fts");
-
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/api/v1/search?q=%E5%8D%A4%E7%B4%A0%E9%94%82%E4%BA%A4%E6%8D%A2")
-                .header("X-API-Key", "test-key")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("search response");
-    assert_eq!(response.status(), StatusCode::OK);
-    let payload = json_response(response).await;
-    let hit = &payload["data"]["hits"][0];
-    assert_eq!(hit["document_id"], document_id);
-    assert_eq!(hit["job_id"], "job-1");
-    assert_eq!(hit["page_idx"], 7);
-    assert_eq!(hit["block_id"], "p008-b0002");
-}
-
-#[tokio::test]
-async fn ai_proxy_returns_bad_gateway_when_upstream_is_down() {
-    // 指向必死端口:代理应干净地报 502,而不是挂起或 500
-    std::env::set_var("RUST_API_AI_SERVICE_BASE", "http://127.0.0.1:9");
-    let state = test_state("ai-proxy-down");
+async fn retired_kb_and_qa_routes_return_honest_410_gone() {
+    let state = test_state("retired-kb-qa-routes");
     let app = build_app(state);
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/v1/ai/ask")
-                .header("X-API-Key", "test-key")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"question":"q"}"#))
-                .expect("request"),
-        )
-        .await
-        .expect("proxy response");
-    std::env::remove_var("RUST_API_AI_SERVICE_BASE");
-    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+
+    let cases = [
+        (Method::POST, "/api/v1/ai/ask", "ai_ask"),
+        (
+            Method::POST,
+            "/api/v1/jobs/job-1/reader/ai/chat",
+            "reader_ai_chat",
+        ),
+        (Method::GET, "/api/v1/search?q=test", "library_search"),
+        (Method::GET, "/api/v1/favorites", "favorites"),
+        (Method::POST, "/api/v1/favorites", "favorites"),
+        (Method::PATCH, "/api/v1/favorites/fav-1", "favorites"),
+        (Method::DELETE, "/api/v1/favorites/fav-1", "favorites"),
+        (Method::GET, "/api/v1/collections", "collections"),
+        (Method::POST, "/api/v1/collections", "collections"),
+        (Method::PATCH, "/api/v1/collections/col-1", "collections"),
+        (Method::DELETE, "/api/v1/collections/col-1", "collections"),
+        (
+            Method::POST,
+            "/api/v1/collections/col-1/documents",
+            "collections",
+        ),
+        (
+            Method::DELETE,
+            "/api/v1/collections/col-1/documents/doc-1",
+            "collections",
+        ),
+        (Method::GET, "/api/v1/ai/conversations", "ai_conversations"),
+        (Method::POST, "/api/v1/ai/conversations", "ai_conversations"),
+        (
+            Method::GET,
+            "/api/v1/ai/conversations/conv-1",
+            "ai_conversations",
+        ),
+        (
+            Method::PATCH,
+            "/api/v1/ai/conversations/conv-1",
+            "ai_conversations",
+        ),
+        (
+            Method::DELETE,
+            "/api/v1/ai/conversations/conv-1",
+            "ai_conversations",
+        ),
+        (
+            Method::POST,
+            "/api/v1/ai/conversations/conv-1/messages",
+            "ai_conversations",
+        ),
+        (Method::POST, "/api/v1/assets", "assets"),
+        (Method::GET, "/api/v1/assets/deadbeef", "assets"),
+        (Method::GET, "/api/v1/library/books", "library_books"),
+        (Method::POST, "/api/v1/library/books/delete", "library_books"),
+        (Method::GET, "/api/v1/library/books/job-1", "library_books"),
+        (
+            Method::DELETE,
+            "/api/v1/library/books/job-1",
+            "library_books",
+        ),
+        (
+            Method::GET,
+            "/api/v1/library/books/job-1/cover",
+            "library_books",
+        ),
+        (
+            Method::GET,
+            "/api/v1/library/books/job-1/thumbnail",
+            "library_books",
+        ),
+    ];
+
+    for (method, uri, feature) in cases {
+        assert_retired(app.clone(), method, uri, feature).await;
+    }
 }
 
 #[tokio::test]
@@ -264,7 +244,6 @@ async fn document_lookup_by_historical_job_id() {
     let state = test_state("library-job-lookup");
     let app = build_app(state.clone());
     let document_id = seed_document(&state, b"doc job lookup");
-    // 历史 job:归属该文档但不是 active run
     state
         .db
         .set_document_active_job(&document_id, "job-new", None)
@@ -293,696 +272,6 @@ async fn document_lookup_by_historical_job_id() {
     assert_eq!(response.status(), StatusCode::OK);
     let payload = json_response(response).await;
     assert_eq!(payload["data"]["documents"][0]["document_id"], document_id);
-
-    // 只带 job_id 创建收藏:锚定到历史 run 的块空间,文档由后端解析
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/v1/favorites")
-                .header("X-API-Key", "test-key")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({
-                        "job_id": "job-old",
-                        "page_idx": 2,
-                        "block_id": "p003-b0001",
-                        "quote_text": "historical quote"
-                    })
-                    .to_string(),
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("create response");
-    assert_eq!(response.status(), StatusCode::OK);
-    let payload = json_response(response).await;
-    assert_eq!(payload["data"]["document_id"], document_id);
-    assert_eq!(payload["data"]["job_id"], "job-old");
-}
-
-#[tokio::test]
-async fn favorite_note_patch_updates_in_place() {
-    let state = test_state("library-fav-patch");
-    let app = build_app(state.clone());
-    let document_id = seed_document(&state, b"doc patch note");
-    state
-        .db
-        .set_document_active_job(&document_id, "job-x", None)
-        .expect("set active");
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/v1/favorites")
-                .header("X-API-Key", "test-key")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({
-                        "document_id": document_id,
-                        "page_idx": 1,
-                        "block_id": "p002-b0001",
-                        "quote_text": "q"
-                    })
-                    .to_string(),
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("create");
-    let favorite_id = json_response(response).await["data"]["favorite_id"]
-        .as_str()
-        .expect("id")
-        .to_string();
-
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("PATCH")
-                .uri(format!("/api/v1/favorites/{favorite_id}"))
-                .header("X-API-Key", "test-key")
-                .header("content-type", "application/json")
-                .body(Body::from(serde_json::json!({"note": "改后的笔记"}).to_string()))
-                .expect("request"),
-        )
-        .await
-        .expect("patch");
-    assert_eq!(response.status(), StatusCode::OK);
-    let favorites = state.db.list_favorites(Some(&document_id)).expect("list");
-    // favorite_id 不变,note 原子更新
-    assert_eq!(favorites[0].favorite_id, favorite_id);
-    assert_eq!(favorites[0].note, "改后的笔记");
-    let response = app.oneshot(Request::builder().method("PATCH")
-        .uri(format!("/api/v1/favorites/{favorite_id}"))
-        .header("X-API-Key", "test-key").header("content-type", "application/json")
-        .body(Body::from(r#"{"note":""}"#)).unwrap()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(state.db.list_favorites(Some(&document_id)).unwrap()[0].note, "");
-}
-
-#[tokio::test]
-async fn source_only_document_favorites_survive_note_edits_and_delete() {
-    let state = test_state("source-only-favorites");
-    let document_id = seed_document(&state, b"source-only-excerpt");
-    let app = build_app(state.clone());
-    let response = app.clone().oneshot(Request::builder().method("POST")
-        .uri("/api/v1/favorites").header("X-API-Key", "test-key")
-        .header("content-type", "application/json")
-        .body(Body::from(serde_json::json!({
-            "document_id": document_id, "page_idx": 2, "block_id": "page-2",
-            "quote_text": "source PDF selection"
-        }).to_string())).unwrap()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let payload = json_response(response).await;
-    assert_eq!(payload["data"]["job_id"], "");
-    assert_eq!(payload["data"]["page_idx"], 2);
-    let favorite_id = payload["data"]["favorite_id"].as_str().unwrap();
-    let response = app.clone().oneshot(Request::builder().method("PATCH")
-        .uri(format!("/api/v1/favorites/{favorite_id}"))
-        .header("X-API-Key", "test-key").header("content-type", "application/json")
-        .body(Body::from(r#"{"note":"server note"}"#)).unwrap()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let records = state.db.list_favorites(Some(&document_id)).unwrap();
-    assert_eq!(records[0].note, "server note");
-    assert_eq!(records[0].favorite_id, favorite_id);
-    let response = app.oneshot(Request::builder().method("DELETE")
-        .uri(format!("/api/v1/favorites/{favorite_id}"))
-        .header("X-API-Key", "test-key").body(Body::empty()).unwrap()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    assert!(state.db.list_favorites(Some(&document_id)).unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn asset_upload_dedupes_and_serves_immutable() {
-    let state = test_state("library-assets");
-    let app = build_app(state.clone());
-    let png: &[u8] = b"\x89PNG\r\n\x1a\nfake-png-bytes-for-test";
-    let boundary = "XBOUNDARY";
-    let mut body_bytes: Vec<u8> = Vec::new();
-    body_bytes.extend_from_slice(
-        format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"clip.png\"\r\nContent-Type: image/png\r\n\r\n"
-        )
-        .as_bytes(),
-    );
-    body_bytes.extend_from_slice(png);
-    body_bytes.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-    let body = body_bytes;
-    let upload = |app: axum::Router| {
-        let body = body.clone();
-        async move {
-            app.oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/v1/assets")
-                    .header("X-API-Key", "test-key")
-                    .header(
-                        "content-type",
-                        format!("multipart/form-data; boundary={boundary}"),
-                    )
-                    .body(Body::from(body))
-                    .expect("request"),
-            )
-            .await
-            .expect("upload response")
-        }
-    };
-
-    let first = json_response(upload(app.clone()).await).await;
-    let second = json_response(upload(app.clone()).await).await;
-    // 内容寻址:同字节两次上传同一 asset_id
-    assert_eq!(first["data"]["asset_id"], second["data"]["asset_id"]);
-    let asset_id = first["data"]["asset_id"].as_str().expect("asset id");
-
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri(format!("/api/v1/assets/{asset_id}"))
-                .header("X-API-Key", "test-key")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("download response");
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        response.headers().get("content-type").unwrap(),
-        "image/png"
-    );
-    assert!(response
-        .headers()
-        .get("cache-control")
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .contains("immutable"));
-
-    // 收藏挂图:kind=figure + asset_id + rect_json
-    let document_id = seed_document(&state, b"doc with figure");
-    state
-        .db
-        .set_document_active_job(&document_id, "job-f", None)
-        .expect("set active");
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/v1/favorites")
-                .header("X-API-Key", "test-key")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({
-                        "document_id": document_id,
-                        "page_idx": 3,
-                        "block_id": "p004-b0001",
-                        "kind": "figure",
-                        "quote_text": "figure clip",
-                        "asset_id": asset_id,
-                        "rect_json": "{\"x\":10,\"y\":20,\"w\":300,\"h\":200}"
-                    })
-                    .to_string(),
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("favorite response");
-    assert_eq!(response.status(), StatusCode::OK);
-    let payload = json_response(response).await;
-    assert_eq!(payload["data"]["asset_id"], asset_id);
-    assert!(payload["data"]["rect_json"].as_str().unwrap().contains("300"));
-
-    // 未上传的 asset_id 被拒绝
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/v1/favorites")
-                .header("X-API-Key", "test-key")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({
-                        "document_id": document_id,
-                        "page_idx": 1,
-                        "block_id": "p002-b0001",
-                        "quote_text": "q",
-                        "asset_id": "deadbeef00"
-                    })
-                    .to_string(),
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("bad favorite response");
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-}
-
-#[tokio::test]
-async fn conversation_lifecycle_and_message_appending() {
-    let state = test_state("library-conversations");
-    let app = build_app(state.clone());
-    let document_id = seed_document(&state, b"doc conv");
-
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/v1/ai/conversations")
-                .header("X-API-Key", "test-key")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({"document_id": document_id}).to_string(),
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("create conversation");
-    assert_eq!(response.status(), StatusCode::OK);
-    let conversation_id = json_response(response).await["data"]["conversation_id"]
-        .as_str()
-        .expect("id")
-        .to_string();
-
-    for (role, content) in [("user", "溴锂交换的选择性由什么决定?"), ("assistant", "由共轭效应决定 [1]。")] {
-        let response = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(format!("/api/v1/ai/conversations/{conversation_id}/messages"))
-                    .header("X-API-Key", "test-key")
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        serde_json::json!({
-                            "role": role, "content": content,
-                            "citations_json": if role == "assistant" { "[{\"ref\":1}]" } else { "" }
-                        })
-                        .to_string(),
-                    ))
-                    .expect("request"),
-            )
-            .await
-            .expect("append message");
-        assert_eq!(response.status(), StatusCode::OK);
-    }
-
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri(format!("/api/v1/ai/conversations/{conversation_id}"))
-                .header("X-API-Key", "test-key")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("detail");
-    let payload = json_response(response).await;
-    // 标题自动取首问前缀;消息按 seq 正序;引用快照原样保存
-    assert!(payload["data"]["title"].as_str().unwrap().contains("溴锂交换"));
-    assert_eq!(payload["data"]["message_count"], 2);
-    assert_eq!(payload["data"]["messages"][0]["role"], "user");
-    assert_eq!(payload["data"]["messages"][1]["seq"], 2);
-    assert!(payload["data"]["messages"][1]["citations_json"]
-        .as_str()
-        .unwrap()
-        .contains("ref"));
-    // head 落在最后一条;assistant 的 parent 为 user
-    assert_eq!(
-        payload["data"]["head_id"].as_str().unwrap(),
-        payload["data"]["messages"][1]["message_id"].as_str().unwrap()
-    );
-    let user_id = payload["data"]["messages"][0]["message_id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    assert_eq!(
-        payload["data"]["messages"][1]["parent_id"].as_str().unwrap(),
-        user_id
-    );
-
-    // 分支:同 parent 再挂一条 assistant,并 PATCH head 切回第一条
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(format!("/api/v1/ai/conversations/{conversation_id}/messages"))
-                .header("X-API-Key", "test-key")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({
-                        "role": "assistant",
-                        "content": "分支回答 B",
-                        "parent_id": user_id,
-                        "message_id": "msg-branch-b",
-                    })
-                    .to_string(),
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("branch message");
-    assert_eq!(response.status(), StatusCode::OK);
-    let branch_payload = json_response(response).await;
-    assert_eq!(branch_payload["data"]["message_id"], "msg-branch-b");
-
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("PATCH")
-                .uri(format!("/api/v1/ai/conversations/{conversation_id}"))
-                .header("X-API-Key", "test-key")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({ "head_id": user_id }).to_string(),
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("patch head");
-    // head 不能指向 user 若我们允许任何消息——我们允许任意 message_id 在会话内
-    assert_eq!(response.status(), StatusCode::OK);
-
-    // 非法 role 被拒
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(format!("/api/v1/ai/conversations/{conversation_id}/messages"))
-                .header("X-API-Key", "test-key")
-                .header("content-type", "application/json")
-                .body(Body::from(serde_json::json!({"role": "tool", "content": "x"}).to_string()))
-                .expect("request"),
-        )
-        .await
-        .expect("bad role");
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-
-    // 删除级联清消息
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("DELETE")
-                .uri(format!("/api/v1/ai/conversations/{conversation_id}"))
-                .header("X-API-Key", "test-key")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("delete");
-    assert_eq!(response.status(), StatusCode::OK);
-    assert!(state
-        .db
-        .list_messages(&conversation_id, 10)
-        .expect("messages")
-        .is_empty());
-}
-
-#[tokio::test]
-async fn collections_crud_and_document_membership_roundtrip() {
-    let state = test_state("library-collections");
-    let app = build_app(state.clone());
-    let document_id = seed_document(&state, b"collections doc one");
-
-    // 创建
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/v1/collections")
-                .header("X-API-Key", "test-key")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({"name": "化学"}).to_string(),
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("create response");
-    assert_eq!(response.status(), StatusCode::OK);
-    let payload = json_response(response).await;
-    assert_eq!(payload["data"]["name"], "化学");
-    assert_eq!(payload["data"]["document_count"], 0);
-    let collection_id = payload["data"]["collection_id"]
-        .as_str()
-        .expect("collection_id")
-        .to_string();
-
-    // 空名字被拒绝
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/v1/collections")
-                .header("X-API-Key", "test-key")
-                .header("content-type", "application/json")
-                .body(Body::from(serde_json::json!({"name": "  "}).to_string()))
-                .expect("request"),
-        )
-        .await
-        .expect("empty name response");
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-
-    // 列表能看到刚创建的文件夹
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/api/v1/collections")
-                .header("X-API-Key", "test-key")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("list response");
-    assert_eq!(response.status(), StatusCode::OK);
-    let payload = json_response(response).await;
-    assert_eq!(payload["data"]["collections"][0]["collection_id"], collection_id);
-
-    // 改名
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("PATCH")
-                .uri(format!("/api/v1/collections/{collection_id}"))
-                .header("X-API-Key", "test-key")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({"name": "有机化学"}).to_string(),
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("patch response");
-    assert_eq!(response.status(), StatusCode::OK);
-    let payload = json_response(response).await;
-    assert_eq!(payload["data"]["name"], "有机化学");
-
-    // 加入文档,document_count 同步更新
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(format!("/api/v1/collections/{collection_id}/documents"))
-                .header("X-API-Key", "test-key")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({"document_ids": [document_id]}).to_string(),
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("add documents response");
-    assert_eq!(response.status(), StatusCode::OK);
-    let payload = json_response(response).await;
-    assert_eq!(payload["data"]["document_count"], 1);
-
-    // 不存在的文档被拒绝
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(format!("/api/v1/collections/{collection_id}/documents"))
-                .header("X-API-Key", "test-key")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({"document_ids": ["no-such-doc"]}).to_string(),
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("add missing document response");
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-
-    // GET /api/v1/documents?collection_id= 能过滤出这篇文档
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri(format!("/api/v1/documents?collection_id={collection_id}"))
-                .header("X-API-Key", "test-key")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("documents by collection response");
-    assert_eq!(response.status(), StatusCode::OK);
-    let payload = json_response(response).await;
-    assert_eq!(payload["data"]["documents"][0]["document_id"], document_id);
-
-    // 移除文档
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("DELETE")
-                .uri(format!(
-                    "/api/v1/collections/{collection_id}/documents/{document_id}"
-                ))
-                .header("X-API-Key", "test-key")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("remove document response");
-    assert_eq!(response.status(), StatusCode::OK);
-
-    // 重复移除报 404
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("DELETE")
-                .uri(format!(
-                    "/api/v1/collections/{collection_id}/documents/{document_id}"
-                ))
-                .header("X-API-Key", "test-key")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("remove again response");
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-
-    // 删除文件夹本身
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("DELETE")
-                .uri(format!("/api/v1/collections/{collection_id}"))
-                .header("X-API-Key", "test-key")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("delete collection response");
-    assert_eq!(response.status(), StatusCode::OK);
-
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/api/v1/collections")
-                .header("X-API-Key", "test-key")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("list after delete response");
-    let payload = json_response(response).await;
-    assert!(payload["data"]["collections"]
-        .as_array()
-        .expect("collections array")
-        .is_empty());
-}
-
-#[tokio::test]
-async fn library_books_job_ids_filter_returns_only_requested_jobs() {
-    use crate::models::{CreateJobInput, JobSnapshot};
-
-    let state = test_state("library-books-job-ids");
-    for job_id in ["job-alpha", "job-beta", "job-gamma"] {
-        let job = JobSnapshot::new(
-            job_id.to_string(),
-            CreateJobInput::default(),
-            vec!["python".to_string()],
-        );
-        state.db.save_job(&job).expect("save job");
-    }
-    let app = build_app(state.clone());
-
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/api/v1/library/books?job_ids=job-alpha,job-gamma")
-                .header("X-API-Key", "test-key")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("filtered response");
-    assert_eq!(response.status(), StatusCode::OK);
-    let payload = json_response(response).await;
-    let items = payload["data"]["items"].as_array().expect("items array");
-    let ids: Vec<&str> = items
-        .iter()
-        .map(|item| item["job_id"].as_str().expect("job_id"))
-        .collect();
-    assert_eq!(ids.len(), 2);
-    assert_eq!(payload["data"]["total"].as_u64(), Some(2));
-    assert!(ids.contains(&"job-alpha"));
-    assert!(ids.contains(&"job-gamma"));
-    assert!(!ids.contains(&"job-beta"));
-
-    // 不传 job_ids 时行为不变:三个 job 都在
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/api/v1/library/books")
-                .header("X-API-Key", "test-key")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("unfiltered response");
-    let payload = json_response(response).await;
-    assert_eq!(payload["data"]["items"].as_array().expect("items").len(), 3);
-    assert_eq!(payload["data"]["total"].as_u64(), Some(3));
-
-    // 真分页:total 始终是过滤后总数,offset/limit 只影响当前页 items。
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/api/v1/library/books?limit=1&offset=1")
-                .header("X-API-Key", "test-key")
-                .body(Body::empty())
-                .expect("paged response"),
-        )
-        .await
-        .expect("paged response");
-    assert_eq!(response.status(), StatusCode::OK);
-    let payload = json_response(response).await;
-    assert_eq!(payload["data"]["items"].as_array().expect("paged items").len(), 1);
-    assert_eq!(payload["data"]["total"].as_u64(), Some(3));
 }
 
 #[tokio::test]
@@ -1012,7 +301,6 @@ async fn document_source_pdf_and_media_urls_work_without_job() {
         .expect("read body");
     assert!(bytes.starts_with(b"%PDF"));
 
-    // Cover needs a real PDF page (seed_document writes minimal_pdf_bytes when content is not PDF)
     let document_id = seed_document(&state, b"cover-doc-bytes");
     let response = app
         .clone()
@@ -1025,7 +313,6 @@ async fn document_source_pdf_and_media_urls_work_without_job() {
         )
         .await
         .expect("cover response");
-    // Cover rendering depends on local PyMuPDF; accept 200 or skip soft if python missing.
     if response.status() == StatusCode::OK {
         assert_eq!(
             response.headers().get("content-type").unwrap(),
@@ -1122,74 +409,9 @@ async fn document_translate_rejects_ocr_only_workflow() {
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
 
-// P0-2:删单个 job 后,悬空的 active_job_id 被 reconcile(重指剩余 job 或 NULL)
 #[tokio::test]
-async fn deleting_a_job_reconciles_document_active_job() {
-    use crate::models::{CreateJobInput, JobSnapshot, JobStatusKind};
-
-    let state = test_state("library-reconcile-active");
-    let app = build_app(state.clone());
-    let document_id = seed_document(&state, b"doc reconcile");
-    for (job_id, finished) in [("job-a", "2026-01-01"), ("job-b", "2026-02-01")] {
-        let mut job = JobSnapshot::new(
-            job_id.to_string(),
-            CreateJobInput::default(),
-            vec!["python".to_string()],
-        );
-        job.status = JobStatusKind::Succeeded;
-        job.sync_runtime_state();
-        state.db.save_job(&job).expect("save job");
-        let conn = rusqlite::Connection::open(state.config.jobs_db_path.clone()).expect("open db");
-        conn.execute(
-            "UPDATE jobs SET document_id = ?1, finished_at = ?2 WHERE job_id = ?3",
-            rusqlite::params![document_id, finished, job_id],
-        )
-        .expect("link job to document");
-    }
-    // active 指向 job-b(finished_at 更晚)
-    state
-        .db
-        .set_document_active_job(&document_id, "job-b", None)
-        .expect("set active");
-
-    // 删 job-b —— reconcile 应把 active 重指到剩余的 job-a
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("DELETE")
-                .uri("/api/v1/library/books/job-b")
-                .header("X-API-Key", "test-key")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("delete job-b");
-    assert_eq!(response.status(), StatusCode::OK);
-    let doc = state.db.get_document(&document_id).expect("doc still exists");
-    assert_eq!(doc.active_job_id.as_deref(), Some("job-a"));
-
-    // 再删 job-a —— 没有剩余 book job,active 降级为 NULL(干净馆藏,非僵尸)
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("DELETE")
-                .uri("/api/v1/library/books/job-a")
-                .header("X-API-Key", "test-key")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("delete job-a");
-    assert_eq!(response.status(), StatusCode::OK);
-    let doc = state.db.get_document(&document_id).expect("doc still exists");
-    assert_eq!(doc.active_job_id, None);
-}
-
-// P0-1:DELETE /documents/:id 删除文档行 + jobs + uploads + 文件;收藏引用 → 409
-#[tokio::test]
-async fn delete_document_removes_everything_and_guards_favorites() {
+async fn delete_document_removes_everything_and_guards_existing_favorites() {
+    use crate::models::api::FavoriteRecord;
     use crate::models::{CreateJobInput, JobSnapshot, JobStatusKind};
 
     let state = test_state("library-delete-document");
@@ -1216,32 +438,28 @@ async fn delete_document_removes_everything_and_guards_favorites() {
         .set_document_active_job(&document_id, "job-x", None)
         .expect("set active");
 
-    // 先挂一条收藏 → 删文档应 409
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/v1/favorites")
-                .header("X-API-Key", "test-key")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({
-                        "document_id": document_id,
-                        "page_idx": 1,
-                        "block_id": "p002-b0001",
-                        "quote_text": "q"
-                    })
-                    .to_string(),
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("create favorite");
-    let favorite_id = json_response(response).await["data"]["favorite_id"]
-        .as_str()
-        .expect("fav id")
-        .to_string();
+    // Seed a legacy favorite row directly in DB to ensure the DB-level safety guard stays intact.
+    let now = now_iso();
+    state
+        .db
+        .save_favorite(&FavoriteRecord {
+            favorite_id: "fav-legacy-1".to_string(),
+            document_id: document_id.clone(),
+            job_id: "job-x".to_string(),
+            page_idx: 1,
+            block_id: "p002-b0001".to_string(),
+            char_start: None,
+            char_end: None,
+            kind: "sentence".to_string(),
+            quote_text: "q".to_string(),
+            translated_quote_text: String::new(),
+            note: String::new(),
+            asset_id: String::new(),
+            rect_json: String::new(),
+            created_at: now.clone(),
+            updated_at: now,
+        })
+        .expect("seed legacy favorite");
 
     let response = app
         .clone()
@@ -1257,18 +475,7 @@ async fn delete_document_removes_everything_and_guards_favorites() {
         .expect("delete blocked");
     assert_eq!(response.status(), StatusCode::CONFLICT);
 
-    // 移除收藏后可删
-    app.clone()
-        .oneshot(
-            Request::builder()
-                .method("DELETE")
-                .uri(format!("/api/v1/favorites/{favorite_id}"))
-                .header("X-API-Key", "test-key")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("remove favorite");
+    state.db.delete_favorite("fav-legacy-1").expect("clear fav");
 
     let response = app
         .clone()
@@ -1291,7 +498,6 @@ async fn delete_document_removes_everything_and_guards_favorites() {
         .iter()
         .any(|v| v == "job-x"));
 
-    // 文档行、job 行、upload 行都没了
     assert!(state.db.get_document(&document_id).is_err());
     assert!(state.db.get_job("job-x").is_err());
     assert!(state
@@ -1300,7 +506,6 @@ async fn delete_document_removes_everything_and_guards_favorites() {
         .expect("uploads query")
         .is_empty());
 
-    // 删不存在的文档 → 404
     let response = app
         .oneshot(
             Request::builder()
@@ -1315,15 +520,12 @@ async fn delete_document_removes_everything_and_guards_favorites() {
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
-// 孤儿治理:root-cause(retention 保护)+ 列表过滤 + 启动清理
 #[tokio::test]
 async fn ingest_only_document_survives_and_orphans_are_hidden() {
     let state = test_state("library-orphan");
     let app = build_app(state.clone());
 
-    // 一篇"只入库"文档:有 upload、无 job(合法,必须保留可见)
     let ingest_only = seed_document(&state, b"ingest only doc");
-    // 一个孤儿文档:直接建 documents 行,不建任何 upload(源文件已丢)
     {
         let conn = rusqlite::Connection::open(state.config.jobs_db_path.clone()).expect("open db");
         conn.execute(
@@ -1334,7 +536,6 @@ async fn ingest_only_document_survives_and_orphans_are_hidden() {
         .expect("insert orphan");
     }
 
-    // 列表:只入库文档在,孤儿被过滤掉
     let response = app
         .clone()
         .oneshot(
@@ -1362,7 +563,6 @@ async fn retention_preserves_document_backed_uploads() {
     use crate::models::domain::UploadRecord;
 
     let state = test_state("library-retention-guard");
-    // 一个陈旧的、无 job 引用、但被 document 支撑的 upload(只入库场景)
     let hash = crate::db::documents::sha256_hex(b"retained ingest doc");
     let upload = UploadRecord {
         upload_id: "up-old-ingest".to_string(),
@@ -1370,14 +570,13 @@ async fn retention_preserves_document_backed_uploads() {
         stored_path: "uploads/up-old-ingest/keep.pdf".to_string(),
         bytes: 3,
         page_count: 1,
-        uploaded_at: "2020-01-01T00:00:00Z".to_string(), // 远早于任何保留期
+        uploaded_at: "2020-01-01T00:00:00Z".to_string(),
         developer_mode: false,
         content_hash: hash.clone(),
     };
     state.db.save_upload(&upload).expect("save upload");
     state.db.upsert_document_from_upload(&upload).expect("upsert doc");
 
-    // 一个陈旧、无 job、也无 document 支撑的 upload(真正的废上传,应被 GC)
     let junk = UploadRecord {
         upload_id: "up-old-junk".to_string(),
         filename: "junk.pdf".to_string(),
@@ -1395,8 +594,37 @@ async fn retention_preserves_document_backed_uploads() {
         .cleanup_orphaned_uploads(48)
         .expect("cleanup orphaned uploads");
     let removed_ids: Vec<&str> = removed.iter().map(|u| u.upload_id.as_str()).collect();
-    // 废上传被清,document-backed 的被保护
     assert!(removed_ids.contains(&"up-old-junk"));
     assert!(!removed_ids.contains(&"up-old-ingest"));
     assert!(state.db.get_upload("up-old-ingest").is_ok());
+}
+
+#[tokio::test]
+async fn db_init_does_not_backfill_blocks_fts_in_lite() {
+    let state = test_state("lite-no-fts-backfill");
+    let document_id = seed_document(&state, b"no fts backfill");
+    let job_dir = state.config.data_root.join("jobs/job-fts-skip/translated");
+    fs::create_dir_all(&job_dir).unwrap();
+    fs::write(
+        job_dir.join("translation-manifest.json"),
+        r#"{"pages":[{"page_index":0,"path":"page_001.json"}]}"#,
+    )
+    .unwrap();
+    fs::write(
+        job_dir.join("page_001.json"),
+        r#"[{"block_id":"p1-b1","source_text":"hello","translated_text":"你好"}]"#,
+    )
+    .unwrap();
+    state
+        .db
+        .set_document_active_job(&document_id, "job-fts-skip", None)
+        .unwrap();
+
+    // Re-running Db::init must NOT backfill blocks_fts in RetainPDF Lite.
+    state.db.init().expect("re-init db");
+    let conn = rusqlite::Connection::open(&state.config.jobs_db_path).expect("open db");
+    let fts_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM blocks_fts", [], |row| row.get(0))
+        .expect("count blocks_fts");
+    assert_eq!(fts_count, 0, "Db::init must not backfill blocks_fts in Lite");
 }

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::Path;
 use std::result::Result as StdResult;
@@ -9,6 +10,7 @@ use reqwest::{multipart, Client, Response};
 use serde_json::{json, Value};
 
 use crate::config::PaddleRuntimeConfig;
+use crate::models::domain::WorkflowKind;
 use crate::ocr_provider::paddle::errors::PaddleProviderError;
 use crate::ocr_provider::paddle::models::{
     PaddleJsonlLine, PaddlePollData, PaddlePollEnvelope, PaddleSubmitEnvelope,
@@ -16,6 +18,9 @@ use crate::ocr_provider::paddle::models::{
 use crate::ocr_provider::types::OcrProviderCapabilities;
 
 pub const OFFICIAL_PADDLE_API_URL: &str = "https://paddleocr.aistudio-app.com";
+pub const PADDLE_CHUNK_POLICY_OPTION_KEY: &str = "paddle_chunk_policy";
+pub const PADDLE_CHUNK_POLICY_BOUNDED_LOCAL: &str = "bounded_local_chunks";
+pub const PADDLE_CHUNK_POLICY_SINGLE_UPLOAD: &str = "single_upload";
 
 /// Treats the official AIStudio default domain (ignoring surrounding whitespace,
 /// ASCII case, and trailing slashes) identically to an empty `paddle_api_url`,
@@ -24,6 +29,39 @@ pub const OFFICIAL_PADDLE_API_URL: &str = "https://paddleocr.aistudio-app.com";
 pub fn is_default_or_empty_paddle_api_url(raw: &str) -> bool {
     let normalized = raw.trim().trim_end_matches('/');
     normalized.is_empty() || normalized.eq_ignore_ascii_case(OFFICIAL_PADDLE_API_URL)
+}
+
+/// Shared eligibility rule for bounded local Paddle chunked upload so validation,
+/// parent->child OCR handoff, and transport enforce the exact same decision.
+pub fn is_paddle_local_chunking_eligible(
+    workflow: &WorkflowKind,
+    source_url: &str,
+    page_ranges: &str,
+    paddle_api_url: &str,
+    options: &BTreeMap<String, Value>,
+    ocr_then_translation: bool,
+) -> bool {
+    let official_cli = options
+        .get("transport")
+        .and_then(Value::as_str)
+        .is_some_and(|transport| transport.trim().eq_ignore_ascii_case("official_cli"));
+    let explicit_policy = options
+        .get(PADDLE_CHUNK_POLICY_OPTION_KEY)
+        .and_then(Value::as_str)
+        .map(str::trim);
+    let workflow_allowed = match explicit_policy {
+        Some(PADDLE_CHUNK_POLICY_BOUNDED_LOCAL) => true,
+        Some(PADDLE_CHUNK_POLICY_SINGLE_UPLOAD) => false,
+        _ => {
+            ocr_then_translation
+                && matches!(workflow, WorkflowKind::Book | WorkflowKind::Translate)
+        }
+    };
+    workflow_allowed
+        && source_url.trim().is_empty()
+        && page_ranges.trim().is_empty()
+        && is_default_or_empty_paddle_api_url(paddle_api_url)
+        && !official_cli
 }
 
 #[derive(Debug, Clone)]
@@ -396,7 +434,7 @@ async fn parse_json_response<T: serde::de::DeserializeOwned>(
 
 fn combine_jsonl_payload(text: &str) -> Result<Value> {
     let mut layout_results = Vec::new();
-    let mut data_info = Value::Object(Default::default());
+    let mut line_records: Vec<(usize, Option<serde_json::Map<String, Value>>)> = Vec::new();
     let mut line_count = 0usize;
     for line in text.lines() {
         let trimmed = line.trim();
@@ -413,18 +451,24 @@ fn combine_jsonl_payload(text: &str) -> Result<Value> {
         let Some(result) = parsed.result else {
             continue;
         };
-        if let Some(items) = result
+        let line_layout_count = match result
             .get("layoutParsingResults")
             .and_then(|v| v.as_array())
         {
-            layout_results.extend(items.iter().cloned());
-        }
-        if result.get("dataInfo").is_some()
-            && data_info.as_object().map(|m| m.is_empty()).unwrap_or(true)
-        {
-            data_info = result.get("dataInfo").cloned().unwrap_or_else(|| json!({}));
-        }
+            Some(items) => {
+                layout_results.extend(items.iter().cloned());
+                items.len()
+            }
+            None => 0,
+        };
+        let line_data_info = result
+            .get("dataInfo")
+            .and_then(Value::as_object)
+            .filter(|map| !map.is_empty())
+            .cloned();
+        line_records.push((line_layout_count, line_data_info));
     }
+    let data_info = merge_jsonl_data_info(&line_records, layout_results.len());
     Ok(json!({
         "layoutParsingResults": layout_results,
         "dataInfo": data_info,
@@ -435,15 +479,91 @@ fn combine_jsonl_payload(text: &str) -> Result<Value> {
     }))
 }
 
+fn extract_line_data_info_pages(info: &serde_json::Map<String, Value>) -> Vec<Value> {
+    if let Some(pages) = info.get("pages").and_then(Value::as_array) {
+        return pages.clone();
+    }
+    if info.contains_key("width") || info.contains_key("height") {
+        let mut page = serde_json::Map::new();
+        for key in ["width", "height"] {
+            if let Some(value) = info.get(key) {
+                page.insert(key.to_string(), value.clone());
+            }
+        }
+        return vec![Value::Object(page)];
+    }
+    Vec::new()
+}
+
+fn merge_jsonl_data_info(
+    line_records: &[(usize, Option<serde_json::Map<String, Value>>)],
+    total_layout_pages: usize,
+) -> Value {
+    let infos: Vec<(usize, &serde_json::Map<String, Value>)> = line_records
+        .iter()
+        .filter_map(|(layout_count, info)| info.as_ref().map(|map| (*layout_count, map)))
+        .collect();
+    if infos.is_empty() {
+        return Value::Object(Default::default());
+    }
+
+    // Case 1: Single full dataInfo (typically on the first line) or repeated identical
+    // full document dataInfo covering all layout pages.
+    let first_pages = extract_line_data_info_pages(infos[0].1);
+    let first_covers_whole_doc = total_layout_pages > 0
+        && first_pages.len() == total_layout_pages
+        && (infos.len() == 1
+            || infos
+                .iter()
+                .all(|(_, map)| extract_line_data_info_pages(map) == first_pages));
+    if first_covers_whole_doc || (infos.len() == 1 && first_pages.len() > infos[0].0) {
+        let mut merged = infos[0].1.clone();
+        if !first_pages.is_empty() {
+            merged.insert("pages".to_string(), Value::Array(first_pages));
+        }
+        return Value::Object(merged);
+    }
+
+    // Case 2: Per-line dataInfo. Align page metadata strictly to each line's
+    // layoutParsingResults slot count so missing metadata on an earlier line
+    // never shifts dimensions of later pages.
+    let mut merged = infos[0].1.clone();
+    let mut merged_pages = Vec::with_capacity(total_layout_pages);
+    for (line_layout_count, info_opt) in line_records {
+        let line_pages = info_opt
+            .as_ref()
+            .map(extract_line_data_info_pages)
+            .unwrap_or_default();
+        if *line_layout_count == 0 {
+            if total_layout_pages == 0 {
+                merged_pages.extend(line_pages);
+            }
+            continue;
+        }
+        for idx in 0..*line_layout_count {
+            if let Some(page) = line_pages.get(idx) {
+                merged_pages.push(page.clone());
+            } else {
+                merged_pages.push(Value::Object(Default::default()));
+            }
+        }
+    }
+    if !merged_pages.is_empty() {
+        merged.insert("numPages".to_string(), json!(merged_pages.len()));
+        merged.insert("pages".to_string(), Value::Array(merged_pages));
+    }
+    Value::Object(merged)
+}
+
 #[cfg(test)]
 mod tests {
     use super::combine_jsonl_payload;
     use super::normalize_model_name;
 
     #[test]
-    fn combine_jsonl_payload_merges_layout_results_and_data_info() {
+    fn combine_jsonl_payload_merges_first_line_full_data_info() {
         let payload = r#"
-{"result":{"layoutParsingResults":[{"page":1}],"dataInfo":{"pages":[{"width":100}]}}}
+{"result":{"layoutParsingResults":[{"page":1}],"dataInfo":{"numPages":2,"pages":[{"width":100,"height":200},{"width":300,"height":400}]}}}
 {"result":{"layoutParsingResults":[{"page":2}]}}
 "#;
 
@@ -453,9 +573,47 @@ mod tests {
             merged["layoutParsingResults"].as_array().map(|v| v.len()),
             Some(2)
         );
+        assert_eq!(merged["dataInfo"]["pages"].as_array().map(|v| v.len()), Some(2));
         assert_eq!(merged["dataInfo"]["pages"][0]["width"], 100);
+        assert_eq!(merged["dataInfo"]["pages"][1]["width"], 300);
         assert_eq!(merged["_meta"]["source"], "paddle_jsonl");
         assert_eq!(merged["_meta"]["lineCount"], 2);
+    }
+
+    #[test]
+    fn combine_jsonl_payload_merges_per_line_data_info_with_mixed_dimensions_and_blank_pages() {
+        let payload = r#"
+{"result":{"layoutParsingResults":[{"prunedResult":{"parsing_res_list":[{"block_content":"p1"}]}}],"dataInfo":{"numPages":1,"pages":[{"width":595,"height":842}]}}}
+{"result":{"layoutParsingResults":[{"prunedResult":{"parsing_res_list":[]}}],"dataInfo":{"numPages":1,"pages":[{"width":842,"height":595}]}}}
+{"result":{"layoutParsingResults":[{"prunedResult":{"parsing_res_list":[{"block_content":"p3"}]}}],"dataInfo":{"numPages":1,"pages":[{"width":612,"height":792}]}}}
+"#;
+
+        let merged = combine_jsonl_payload(payload).expect("merged payload");
+        let layouts = merged["layoutParsingResults"].as_array().expect("layouts");
+        let pages = merged["dataInfo"]["pages"].as_array().expect("pages");
+        assert_eq!(layouts.len(), 3);
+        assert_eq!(pages.len(), 3);
+        assert_eq!(merged["dataInfo"]["numPages"], 3);
+        assert_eq!(pages[0]["width"], 595);
+        assert_eq!(pages[0]["height"], 842);
+        assert_eq!(pages[1]["width"], 842);
+        assert_eq!(pages[1]["height"], 595);
+        assert_eq!(pages[2]["width"], 612);
+        assert_eq!(pages[2]["height"], 792);
+    }
+
+    #[test]
+    fn combine_jsonl_payload_pads_missing_line_data_info_without_shifting_later_pages() {
+        let payload = r#"
+{"result":{"layoutParsingResults":[{"page":1}]}}
+{"result":{"layoutParsingResults":[{"page":2}],"dataInfo":{"pages":[{"width":842,"height":595}]}}}
+"#;
+        let merged = combine_jsonl_payload(payload).expect("merged payload");
+        let pages = merged["dataInfo"]["pages"].as_array().expect("pages");
+        assert_eq!(pages.len(), 2);
+        assert_eq!(pages[0], serde_json::json!({}));
+        assert_eq!(pages[1]["width"], 842);
+        assert_eq!(pages[1]["height"], 595);
     }
 
     #[test]

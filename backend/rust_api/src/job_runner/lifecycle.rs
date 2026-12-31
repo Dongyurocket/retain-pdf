@@ -1,7 +1,9 @@
 use anyhow::Result;
 use tracing::error;
 
-use crate::job_events::{persist_job_with_resources, persist_runtime_job_with_resources};
+use crate::job_events::{
+    persist_job_with_resources_guarded, persist_runtime_job_with_resources_guarded,
+};
 use crate::models::domain::{now_iso, JobRuntimeState, JobSnapshot, JobStatusKind, WorkflowKind};
 
 use super::{
@@ -18,14 +20,32 @@ use super::{
 
 pub(crate) fn spawn_job(deps: ProcessRuntimeDeps, job_id: String) {
     tokio::spawn(async move {
-        if let Err(err) = run_job(deps.clone(), job_id.clone()).await {
+        let started_generation = deps
+            .db
+            .get_job(&job_id)
+            .ok()
+            .map(|job| job.execution_generation);
+        if let Err(err) = run_job(deps.clone(), job_id.clone(), started_generation).await {
             error!("job {} failed to run: {}", job_id, err);
-            if let Ok(job) = deps.db.get_job(&job_id) {
-                if !matches!(job.status, JobStatusKind::Canceled) {
+            if let Ok(mut job) = deps.db.get_job(&job_id) {
+                let same_generation = started_generation
+                    .map(|expected| job.execution_generation == expected)
+                    .unwrap_or(true);
+                if same_generation && !matches!(job.status, JobStatusKind::Canceled) {
+                    if let Some(expected) = started_generation {
+                        job.execution_generation = expected;
+                    }
                     let _ = persist_failed_job(&deps, job, &err);
                 }
             }
-            clear_job_cancel_request(&deps, &job_id).await;
+            if started_generation.is_none_or(|expected| {
+                deps.db
+                    .get_job(&job_id)
+                    .ok()
+                    .is_some_and(|job| job.execution_generation == expected)
+            }) {
+                clear_job_cancel_request(&deps, &job_id).await;
+            }
         }
     });
 }
@@ -34,8 +54,17 @@ async fn clear_job_cancel_request(deps: &ProcessRuntimeDeps, job_id: &str) {
     clear_cancel_request_with_registry(deps.canceled_jobs.as_ref(), job_id).await;
 }
 
-async fn should_skip_job_execution(deps: &ProcessRuntimeDeps, job_id: &str) -> Result<bool> {
+async fn should_skip_job_execution(
+    deps: &ProcessRuntimeDeps,
+    job_id: &str,
+    expected_generation: Option<i64>,
+) -> Result<bool> {
     let job = deps.db.get_job(job_id)?;
+    if let Some(expected) = expected_generation {
+        if job.execution_generation != expected {
+            return Ok(true);
+        }
+    }
     if is_cancel_requested_with_registry(deps.canceled_jobs.as_ref(), job_id).await
         || matches!(job.status, JobStatusKind::Canceled)
     {
@@ -45,20 +74,19 @@ async fn should_skip_job_execution(deps: &ProcessRuntimeDeps, job_id: &str) -> R
     Ok(false)
 }
 
-fn persist_queued_job(deps: &ProcessRuntimeDeps, job: &mut JobSnapshot) -> Result<()> {
+fn persist_queued_job(deps: &ProcessRuntimeDeps, job: &mut JobSnapshot) -> Result<bool> {
     job.status = JobStatusKind::Queued;
     job.stage = Some("queued".to_string());
     job.stage_detail = Some("任务排队中，等待可用执行槽位".to_string());
     job.updated_at = now_iso();
     job.sync_runtime_state();
     job.replace_failure_info(None);
-    persist_job_with_resources(
+    persist_job_with_resources_guarded(
         deps.db.as_ref(),
         &deps.persist.data_root,
         &deps.persist.output_root,
         job,
-    )?;
-    Ok(())
+    )
 }
 
 async fn dispatch_workflow(
@@ -88,7 +116,7 @@ fn persist_failed_job(
     job.finished_at = Some(now_iso());
     job.sync_runtime_state();
     job.replace_failure_info(crate::job_failure::classify_job_failure(&job));
-    persist_job_with_resources(
+    let _ = persist_job_with_resources_guarded(
         deps.db.as_ref(),
         &deps.persist.data_root,
         &deps.persist.output_root,
@@ -97,12 +125,22 @@ fn persist_failed_job(
     Ok(())
 }
 
-async fn run_job(deps: ProcessRuntimeDeps, job_id: String) -> Result<()> {
-    if should_skip_job_execution(&deps, &job_id).await? {
+async fn run_job(
+    deps: ProcessRuntimeDeps,
+    job_id: String,
+    expected_generation: Option<i64>,
+) -> Result<()> {
+    if should_skip_job_execution(&deps, &job_id, expected_generation).await? {
         return Ok(());
     }
     let mut job = deps.db.get_job(&job_id)?;
-    persist_queued_job(&deps, &mut job)?;
+    let run_generation = expected_generation.unwrap_or(job.execution_generation);
+    if job.execution_generation != run_generation {
+        return Ok(());
+    }
+    if !persist_queued_job(&deps, &mut job)? {
+        return Ok(());
+    }
 
     let _permit = match wait_for_execution_slot(
         deps.db.as_ref(),
@@ -116,25 +154,31 @@ async fn run_job(deps: ProcessRuntimeDeps, job_id: String) -> Result<()> {
         None => return Ok(()),
     };
 
-    if should_skip_job_execution(&deps, &job_id).await? {
+    if should_skip_job_execution(&deps, &job_id, Some(run_generation)).await? {
         return Ok(());
     }
-    let finished_job =
-        dispatch_workflow(deps.clone(), deps.db.get_job(&job_id)?.into_runtime()).await?;
-    persist_runtime_job_with_resources(
+    let runtime_job = deps.db.get_job(&job_id)?;
+    if runtime_job.execution_generation != run_generation {
+        return Ok(());
+    }
+    let mut finished_job = dispatch_workflow(deps.clone(), runtime_job.into_runtime()).await?;
+    finished_job.execution_generation = run_generation;
+    let applied = persist_runtime_job_with_resources_guarded(
         deps.db.as_ref(),
         &deps.persist.data_root,
         &deps.persist.output_root,
         &finished_job,
     )?;
+    if !applied {
+        return Ok(());
+    }
     update_document_after_job(&deps, &finished_job);
     clear_job_cancel_request(&deps, &job_id).await;
     Ok(())
 }
 
-/// 任务终态后的图书馆维护:job 归属 document、置 active_job_id、重建
-/// 该文档的 FTS 全文索引。全部尽力而为——FTS 是可重建的派生索引,
-/// 这里失败只记日志,绝不影响任务状态。
+/// 任务终态后的源文档维护：job 归属 document、置 active_job_id。
+/// RetainPDF Lite 已退役内置知识库全文检索，不再写入/重建 `blocks_fts`。
 fn update_document_after_job(deps: &ProcessRuntimeDeps, job: &JobRuntimeState) {
     let Some(upload_id) = job.upload_id.as_deref().filter(|id| !id.is_empty()) else {
         return;
@@ -155,16 +199,5 @@ fn update_document_after_job(deps: &ProcessRuntimeDeps, job: &JobRuntimeState) {
     }
     if let Err(error) = deps.db.set_document_active_job(&document_id, &job.job_id, None) {
         error!("library: set active job for {document_id} failed: {error}");
-    }
-    let job_root = deps.persist.output_root.join(&job.job_id);
-    match crate::db::documents::build_fts_rows_from_job_dir(&job_root) {
-        Ok(rows) => {
-            if let Err(error) = deps.db.replace_document_fts(&document_id, &job.job_id, &rows) {
-                error!("library: fts rebuild for {document_id} failed: {error}");
-            }
-        }
-        Err(error) => {
-            error!("library: fts rows from {} failed: {error}", job_root.display());
-        }
     }
 }

@@ -197,22 +197,13 @@ test("buildScopedQuestion:页/选区范围以前缀写进 question 文本", () =
 // ===== chat 渲染:引用可点击、模型文本不注入 HTML =====
 
 test("chat:agentic 回答渲染 [n] 可点击引用与脚注,模型文本 XSS 安全", async () => {
-  // Phase 2b:AI 问答 UI 迁入 React(ReaderAiChat),本测试改为渲染组件、
-  // 经 DOM 提交驱动;渲染语义断言(过程提示/XSS/引用按钮/脚注)保持不变。
+  // RetainPDF Lite 退役了 ReaderAiChat 交互，直接验证底层富文本渲染与引用点击/XSS 边界。
   const { JSDOM } = await import("jsdom");
   const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "http://localhost/" });
   for (const k of ["window", "document", "HTMLElement", "CustomEvent", "Event", "Node", "MutationObserver"]) {
     Object.defineProperty(globalThis, k, { value: dom.window[k] ?? dom.window, writable: true, configurable: true });
   }
   globalThis.window = dom.window;
-  globalThis.requestAnimationFrame = (cb) => setTimeout(() => cb(0), 0);
-  // Radix Presence/Tabs(阶段 B 引入)在 jsdom 下需要 cancelAnimationFrame
-  // (TabsContent 的 mount 动画计时器清理)和 getComputedStyle(Presence 读取
-  // animation-name 判断退场动画是否结束)——jsdom 的 window 上有实现,只是没有
-  // 像 requestAnimationFrame 一样被复制到裸 global 上,这里一并补上。
-  globalThis.cancelAnimationFrame = (id) => clearTimeout(id);
-  globalThis.getComputedStyle = dom.window.getComputedStyle.bind(dom.window);
-  globalThis.IS_REACT_ACT_ENVIRONMENT = false;
   const documentRef = dom.window.document;
   const citation = {
     ref: 1,
@@ -223,64 +214,25 @@ test("chat:agentic 回答渲染 [n] 可点击引用与脚注,模型文本 XSS �
     snippet: "命中片段文本",
   };
   const jumps = [];
-  const progressTexts = [];
-  const { createRoot } = await import("react-dom/client");
-  const React = await import("react");
-  const { ReaderAiChat } = await import("../src/pages/reader/legacy/components/ReaderAiChat.jsx");
-  const host = documentRef.createElement("div");
-  documentRef.body.appendChild(host);
-  createRoot(host).render(React.createElement(ReaderAiChat, {
-    ports: {
-      jobId: "job-x",
-      historyStore: { load: () => ({ messages: [], history: [] }), save() {}, clear() {} },
-      jumpToCitation: (target) => jumps.push(target),
-      remoteAnswerer: {
-        answer: async ({ onToolEvent }) => {
-          onToolEvent?.({ type: "tool", round: 1, tool: "search_fulltext" });
-          progressTexts.push(documentRef.querySelector(".reader-ai-message-assistant .reader-ai-message-body-el").textContent);
-          return {
-            answer: '答案见 [1]。<img src=x onerror="alert(1)">',
-            citations: [citation],
-            rounds: 2,
-          };
-        },
-        ensureLoaded: async () => true,
-      },
-    },
-  }));
+  const { createMessageView, renderRichAnswer } = await import("../src/pages/reader/legacy/ai/answer-view.js");
+  const container = documentRef.createElement("div");
+  const body = documentRef.createElement("div");
+  container.appendChild(body);
+  documentRef.body.appendChild(container);
+  const view = createMessageView();
+  view.attachRoot(container);
+  view.attachBody(body);
 
-  const waitFor = async (predicate, description) => {
-    const deadline = Date.now() + 3000;
-    while (Date.now() < deadline) {
-      if (predicate()) {
-        return;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 15));
-    }
-    assert.fail(`等待超时:${description}`);
-  };
-  await waitFor(() => documentRef.getElementById("reader-ai-input"), "composer 挂载");
-  const input = documentRef.getElementById("reader-ai-input");
-  const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, "value").set;
-  setter.call(input, "Molassembler 是什么?");
-  input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
-  documentRef.querySelector("[data-reader-ai-composer]")
-    .dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
-  await waitFor(
-    () => documentRef.querySelector(".reader-ai-citations .reader-ai-citation-item"),
-    "回答 finalize(脚注出现)",
-  );
+  await renderRichAnswer(view, '答案见 [1]。<img src=x onerror="alert(1)">', [citation], {
+    jumpToCitation: (target) => jumps.push(target),
+  });
 
-  const assistant = documentRef.querySelector(".reader-ai-message-assistant");
-  assert.deepEqual(progressTexts, ["正在检索文档内容…"], "tool 事件应渲染为过程提示行");
-  assert.ok(!assistant.className.includes("reader-ai-message-progress"), "完成后应移除过程态样式");
-  assert.ok(!assistant.innerHTML.includes("<img"), "模型文本必须按纯文本插入");
-  assert.match(assistant.textContent, /<img src=x/);
-
-  const refButton = assistant.querySelector("button.reader-ai-citation-ref");
+  assert.ok(!container.innerHTML.includes("<img"), "模型文本必须按纯文本插入");
+  assert.match(container.textContent, /<img src=x/);
+  const refButton = container.querySelector("button.reader-ai-citation-ref");
   assert.equal(refButton.textContent, "[1]");
   refButton.click();
-  const footerButtons = assistant.querySelectorAll(".reader-ai-citations .reader-ai-citation-item");
+  const footerButtons = container.querySelectorAll(".reader-ai-citations .reader-ai-citation-item");
   assert.equal(footerButtons.length, 1);
   assert.match(footerButtons[0].textContent, /^\[1\] 命中片段文本 · 第 4 页$/);
   footerButtons[0].click();

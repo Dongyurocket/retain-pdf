@@ -21,6 +21,100 @@ impl Db {
         Ok(job)
     }
 
+    pub fn list_jobs_with_filters(
+        &self,
+        limit: u32,
+        offset: u32,
+        status: Option<&JobStatusKind>,
+        workflow: Option<&WorkflowKind>,
+        provider: Option<&str>,
+        q: Option<&str>,
+        job_ids: &[String],
+    ) -> Result<Vec<JobSnapshot>> {
+        let conn = self.connect()?;
+        let mut clauses: Vec<String> = Vec::new();
+        let mut args: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
+
+        if let Some(status) = status {
+            clauses.push("jobs.status_json = ?".to_string());
+            args.push(Box::new(serde_json::to_string(status)?));
+        }
+        if let Some(workflow) = workflow {
+            clauses.push("jobs.workflow = ?".to_string());
+            args.push(Box::new(serde_json::to_string(workflow)?));
+        }
+        if !job_ids.is_empty() {
+            let placeholders = vec!["?"; job_ids.len()].join(", ");
+            clauses.push(format!("jobs.job_id IN ({placeholders})"));
+            for job_id in job_ids {
+                args.push(Box::new(job_id.clone()));
+            }
+        }
+        if let Some(provider) = provider.map(str::trim).filter(|value| !value.is_empty()) {
+            clauses.push(
+                "LOWER(COALESCE(
+                    json_extract(artifacts.artifacts_json, '$.ocr_provider_diagnostics.provider'),
+                    json_extract(jobs.request_json, '$.ocr.provider'),
+                    ''
+                )) = LOWER(?)"
+                    .to_string(),
+            );
+            args.push(Box::new(provider.to_string()));
+        }
+        if let Some(needle) = q.map(str::trim).filter(|value| !value.is_empty()) {
+            let escaped = needle
+                .to_lowercase()
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            let pattern = format!("%{escaped}%");
+            clauses.push(
+                "(LOWER(jobs.job_id) LIKE ? ESCAPE '\\'
+                  OR LOWER(COALESCE(uploads.filename, '')) LIKE ? ESCAPE '\\'
+                  OR LOWER(COALESCE(jobs.stage, '')) LIKE ? ESCAPE '\\'
+                  OR LOWER(COALESCE(jobs.stage_detail, '')) LIKE ? ESCAPE '\\'
+                  OR LOWER(COALESCE(jobs.error, '')) LIKE ? ESCAPE '\\'
+                  OR LOWER(COALESCE(json_extract(jobs.request_json, '$.source.source_url'), '')) LIKE ? ESCAPE '\\'
+                  OR LOWER(COALESCE(json_extract(jobs.request_json, '$.render.translated_pdf_name'), '')) LIKE ? ESCAPE '\\')"
+                    .to_string(),
+            );
+            for _ in 0..7 {
+                args.push(Box::new(pattern.clone()));
+            }
+        }
+
+        let mut query = format!(
+            "{JOB_SELECT_SQL} LEFT JOIN uploads ON uploads.upload_id = jobs.upload_id"
+        );
+        if !clauses.is_empty() {
+            query.push_str(" WHERE ");
+            query.push_str(&clauses.join(" AND "));
+        }
+        query.push_str(
+            " ORDER BY jobs.updated_at DESC, jobs.created_at DESC, jobs.job_id DESC LIMIT ? OFFSET ?",
+        );
+        args.push(Box::new(limit as i64));
+        args.push(Box::new(offset as i64));
+
+        let mut stmt = conn.prepare(&query)?;
+        let rows = stmt.query_map(
+            rusqlite::params_from_iter(args.iter().map(|value| value.as_ref())),
+            row_to_job_snapshot,
+        )?;
+        let mut jobs = Vec::new();
+        for row in rows {
+            match row {
+                Ok(job) => jobs.push(job),
+                Err(error) => {
+                    eprintln!(
+                        "[db] skipping malformed job row during list_jobs_with_filters: {error}"
+                    );
+                }
+            }
+        }
+        Ok(jobs)
+    }
+
     pub fn list_jobs(
         &self,
         limit: u32,

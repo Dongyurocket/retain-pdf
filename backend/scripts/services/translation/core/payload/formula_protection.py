@@ -458,9 +458,13 @@ def protect_inline_formulas_in_segments(
     records: list[_SegmentRecord] = []
     cursor = 0
     for index, segment in enumerate(segments):
-        content = segment.get("content", "").strip()
-        if not content:
+        raw_content = segment.get("content", "").strip()
+        if not raw_content:
             continue
+        segment_type = str(segment.get("type", "") or "")
+        # Normalize non-equation segments before computing offsets so segment spans
+        # stay aligned with the final assembled string after space insertion.
+        content = raw_content if segment_type == "inline_equation" else _prepare_text(raw_content)
         if chunks:
             chunks.append(" ")
             cursor += 1
@@ -470,13 +474,13 @@ def protect_inline_formulas_in_segments(
         records.append(
             _SegmentRecord(
                 index=index,
-                segment_type=str(segment.get("type", "") or ""),
+                segment_type=segment_type,
                 content=content,
                 start=start,
                 end=cursor,
             )
         )
-    text = _prepare_text("".join(chunks))
+    text = "".join(chunks)
     formula_spans: list[_Span] = []
     consumed_indexes: set[int] = set()
     for position, record in enumerate(records):

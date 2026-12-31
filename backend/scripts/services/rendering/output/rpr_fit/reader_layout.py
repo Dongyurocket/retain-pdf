@@ -42,6 +42,7 @@ import hashlib
 import json
 import os
 import shutil
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -411,6 +412,25 @@ def _manifest_fonts(fonts: list[dict]) -> list[dict]:
     ]
 
 
+def _replace_directory_atomically(staging: Path, target: Path) -> None:
+    """Swap a fully built staging directory into ``target``, restoring the old directory on failure."""
+    backup: Path | None = None
+    if target.exists():
+        backup = target.parent / f".{target.name}.prev-{os.getpid()}-{time.time_ns()}"
+        os.replace(target, backup)
+    try:
+        os.replace(staging, target)
+    except Exception:
+        if backup is not None and backup.exists() and not target.exists():
+            try:
+                os.replace(backup, target)
+            except OSError:
+                pass
+        raise
+    if backup is not None and backup.exists():
+        shutil.rmtree(backup, ignore_errors=True)
+
+
 def save_reader_layout(
     *,
     layout_path: Path,
@@ -428,50 +448,53 @@ def save_reader_layout(
     ``restored_regions``：公式查不过、盖回原件的块 ``(原文页号, 框)``；``font_dirs``：引擎找字体的目录
     （``--font-path`` 加引擎自带的后备字体目录），按版面里的文件名找字体切子集。
 
-    每页另加 ``erase``（要抹掉的原字）和 ``tables``（先是空的，表格那一遍 :func:`add_reader_layout_tables` 补）。"""
+    每页另加 ``erase``（要抹掉的原字）和 ``tables``（先是空的，表格那一遍 :func:`add_reader_layout_tables` 补）。
+    整套目录先写入同级暂存目录，全部就绪后再原子切换，避免写到一半或回退失败时破坏上一代版面。"""
     layout = json.loads(Path(layout_path).read_text(encoding="utf-8"))
     if not isinstance(layout, dict) or layout.get("schema") != LAYOUT_SCHEMA:
         raise ValueError(f"not a {LAYOUT_SCHEMA} file: {layout_path}")
     target = reader_layout_dir(output_pdf_path)
-    (target / PAGES_DIR).mkdir(parents=True, exist_ok=True)
-    ordered = sorted(int(page["index"]) for page in layout.get("pages") or [])
-    background = _save_background(
-        target=target,
-        source_pdf_path=source_pdf_path,
-        original_pdf_path=original_pdf_path,
-        page_indices=ordered,
-        restored_regions=list(restored_regions or []),
-    )
-    erase = _erase_by_page(original_pdf_path, background, target, layout)
-    pages: list[dict[str, object]] = []
-    written: set[str] = set()
-    raw_bytes = 0
-    stored_bytes = 0
-    for page in layout.get("pages") or []:
-        page = {**page, "erase": erase.get(int(page["index"]), []), "tables": []}
-        entry, raw, stored = _write_page(target, page)
-        pages.append(entry)
-        written.add(Path(str(entry["file"])).name)
-        raw_bytes += raw
-        stored_bytes += stored
-    for stale in (target / PAGES_DIR).glob("*.json.gz"):
-        if stale.name not in written:
-            stale.unlink(missing_ok=True)
-    math_count = _save_math(target, layout, Path(layout_path).parent)
-    fonts, fonts_skipped = _save_fonts(target, layout, list(font_dirs or []))
-    manifest = {
-        "schema": READER_LAYOUT_SCHEMA,
-        "layout_schema": LAYOUT_SCHEMA,
-        "engine_version": engine_version,
-        "engine_commit": engine_commit,
-        "output_pdf": Path(output_pdf_path).name,
-        "features": list(FEATURES),
-        "pages": sorted(pages, key=lambda page: int(page["index"])),
-        "background": background,
-        "fonts": _manifest_fonts(fonts),
-    }
-    _write_manifest(target, manifest)
-    background_bytes = (target / BACKGROUND_FILE).stat().st_size if background else 0
+    target.parent.mkdir(parents=True, exist_ok=True)
+    staging = target.parent / f".{target.name}.stage-{os.getpid()}-{time.time_ns()}"
+    try:
+        (staging / PAGES_DIR).mkdir(parents=True, exist_ok=True)
+        ordered = sorted(int(page["index"]) for page in layout.get("pages") or [])
+        background = _save_background(
+            target=staging,
+            source_pdf_path=source_pdf_path,
+            original_pdf_path=original_pdf_path,
+            page_indices=ordered,
+            restored_regions=list(restored_regions or []),
+        )
+        erase = _erase_by_page(original_pdf_path, background, staging, layout)
+        pages: list[dict[str, object]] = []
+        raw_bytes = 0
+        stored_bytes = 0
+        for page in layout.get("pages") or []:
+            page = {**page, "erase": erase.get(int(page["index"]), []), "tables": []}
+            entry, raw, stored = _write_page(staging, page)
+            pages.append(entry)
+            raw_bytes += raw
+            stored_bytes += stored
+        math_count = _save_math(staging, layout, Path(layout_path).parent)
+        fonts, fonts_skipped = _save_fonts(staging, layout, list(font_dirs or []))
+        manifest = {
+            "schema": READER_LAYOUT_SCHEMA,
+            "layout_schema": LAYOUT_SCHEMA,
+            "engine_version": engine_version,
+            "engine_commit": engine_commit,
+            "output_pdf": Path(output_pdf_path).name,
+            "features": list(FEATURES),
+            "pages": sorted(pages, key=lambda page: int(page["index"])),
+            "background": background,
+            "fonts": _manifest_fonts(fonts),
+        }
+        _write_manifest(staging, manifest)
+        background_bytes = (staging / BACKGROUND_FILE).stat().st_size if background else 0
+        _replace_directory_atomically(staging, target)
+    except Exception:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
     return {
         "pages": len(pages),
         "raw_bytes": raw_bytes,

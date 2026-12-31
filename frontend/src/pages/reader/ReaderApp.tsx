@@ -8,7 +8,6 @@ import { ReaderLeftNav } from "./legacy/components/ReaderLeftNav.jsx";
 import { ReaderColumnChrome } from "./legacy/components/ReaderColumnChrome.jsx";
 import { ReaderScrollShell } from "./legacy/components/ReaderScrollShell.jsx";
 import {
-  ReaderAiDrawer,
   ReaderAnnotationsDrawer,
   ReaderFavoritesDrawer,
   ReaderMarkdownDrawer,
@@ -60,7 +59,6 @@ function ReaderAppLegacy() {
       <ReaderFavoritesDrawer drawerStore={drawerStore} />
       <ReaderAnnotationsDrawer drawerStore={drawerStore} ports={runtime.annotations} />
       <ReaderMarkdownDrawer drawerStore={drawerStore} />
-      <ReaderAiDrawer drawerStore={drawerStore} chatPorts={runtime.chat} />
       <DownloadToastHost />
     </>
   );

@@ -30,8 +30,8 @@ ALLOWLISTED_TRANSLATION_CREDENTIAL_REF = "env:RETAIN_TRANSLATION_API_KEY"
 
 VALID_PERMISSION_PROFILES = ("full", "standard", "readonly")
 
-# Electron userData uses package.json name ("retain-pdf-desktop") or productName ("RetainPDF").
-_USERDATA_DIR_NAMES = ("retain-pdf-desktop", "RetainPDF")
+# Prefer RetainPDF Lite userData first, falling back to Classic RetainPDF for backward compatibility.
+_USERDATA_DIR_NAMES = ("retain-pdf-lite-desktop", "RetainPDF Lite", "retain-pdf-desktop", "RetainPDF")
 
 _SECRET_KEY_SUBSTRINGS = (
     "api_key",
@@ -261,6 +261,9 @@ def _candidate_desktop_executables() -> list[Path]:
             base = Path(root)
             candidates.extend(
                 [
+                    base / "Programs" / "RetainPDF Lite" / "RetainPDF Lite.exe",
+                    base / "Programs" / "retain-pdf-lite-desktop" / "RetainPDF Lite.exe",
+                    base / "RetainPDF Lite" / "RetainPDF Lite.exe",
                     base / "Programs" / "RetainPDF" / "RetainPDF.exe",
                     base / "Programs" / "retain-pdf-desktop" / "RetainPDF.exe",
                     base / "RetainPDF" / "RetainPDF.exe",

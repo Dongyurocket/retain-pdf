@@ -120,3 +120,84 @@ def test_canonicalize_batch_result_leaves_placeholder_mode_untouched() -> None:
         {"p001-b002": {"decision": "translate", "translated_text": "速率常数$k$随温度上升。"}},
     )
     assert result["p001-b002"]["translated_text"] == "速率常数$k$随温度上升。"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        r"$$\begin{matrix}a&b\\c&d\end{matrix}$$",
+        r"$$\begin{pmatrix}a&b\\c&d\end{pmatrix}$$",
+        r"$$\begin{cases}x & x>0 \\ y & x \le 0\end{cases}$$",
+        r"$$\begin{aligned}a &= b \\ c &= d\end{aligned}$$",
+        r"$$\begin{array}{cc}a & b \\ c & d\end{array}$$",
+        r"$$\begin{gather}a = b \\ c = d\end{gather}$$",
+        r"$$\begin{eqnarray}a &=& b \\ c &=& d\end{eqnarray}$$",
+    ],
+)
+def test_normalize_direct_typst_preserves_matrix_and_multiline_env_row_separators(source: str) -> None:
+    once = normalize_direct_typst_translation(source)
+    twice = normalize_direct_typst_translation(once)
+    assert once == source
+    assert twice == once
+
+
+def test_normalize_direct_typst_fixes_stray_double_backslash_outside_matrix_only() -> None:
+    source = r"$$\\alpha + \begin{matrix}a&b\\c&d\end{matrix} + \\beta$$"
+    expected = r"$$\alpha + \begin{matrix}a&b\\c&d\end{matrix} + \beta$$"
+    once = normalize_direct_typst_translation(source)
+    assert once == expected
+    assert normalize_direct_typst_translation(once) == once
+
+
+def test_currency_vs_math_boundary_and_balance_unified_with_text_tokens() -> None:
+    from services.pipeline_shared.direct_typst_math import escape_currency
+    from services.rendering.layout.text_tokens import TextTokenKind
+    from services.rendering.layout.text_tokens import iter_text_tokens
+
+    # 1. `$1 - x$` is valid inline math in both balance checker and rendering tokenizer.
+    assert escape_currency("$1 - x$") == "$1 - x$"
+    assert has_balanced_unescaped_dollars("$1 - x$") is True
+    assert [t.value for t in iter_text_tokens("$1 - x$") if t.kind == TextTokenKind.INLINE_MATH] == ["$1 - x$"]
+
+    # 2. Unbalanced `$$x` fails balance check and yields no math tokens.
+    assert has_balanced_unescaped_dollars("$$x") is False
+    assert normalize_direct_typst_translation("$$x") == "$$x"
+    assert [t for t in iter_text_tokens("$$x") if t.kind in {TextTokenKind.DISPLAY_MATH, TextTokenKind.INLINE_MATH}] == []
+
+    # 3. `Cost $5\nMass $x$` keeps prose newline and treats `$5` as currency, `$x$` as inline math.
+    multiline = "Cost $5\nMass $x$"
+    assert has_balanced_unescaped_dollars(multiline) is True
+    assert normalize_direct_typst_translation(multiline) == multiline
+    assert [t.value for t in iter_text_tokens(multiline) if t.kind == TextTokenKind.INLINE_MATH] == ["$x$"]
+
+    # 4. `$50 - $30` and `$5 and $7` are currency, not math spans.
+    for currency_text in ("The range is $50 - $30.", "Items cost $5 and $7."):
+        assert has_balanced_unescaped_dollars(currency_text) is True
+        assert [t for t in iter_text_tokens(currency_text) if t.kind == TextTokenKind.INLINE_MATH] == []
+
+
+def test_formula_protection_segment_offsets_align_after_space_insertion() -> None:
+    from services.translation.core.payload.formula_protection import protect_inline_formulas_in_segments
+    from services.translation.core.payload.formula_protection import restore_protected_tokens
+
+    # 1 space insertion before inline formula (`see [1]and then` -> `see [1] and then`)
+    segments = [
+        {"type": "text", "content": "see [1]and then"},
+        {"type": "inline_equation", "content": "$x_{12}$"},
+    ]
+    protected, formula_map, protected_map = protect_inline_formulas_in_segments(segments)
+    assert len(formula_map) == 1
+    assert protected_map[0]["original_text"] == "$x_{12}$"
+    assert protected_map[0]["source_offset"] == len("see [1] and then ")
+    assert restore_protected_tokens(protected, protected_map) == "see [1] and then $x_{12}$"
+
+    # 2 space insertions + two consecutive formulas
+    segments_multi = [
+        {"type": "text", "content": "see [1]and [2]then"},
+        {"type": "inline_equation", "content": "$x_{12}$"},
+        {"type": "inline_equation", "content": "$y_{34}$"},
+    ]
+    protected2, formula_map2, protected_map2 = protect_inline_formulas_in_segments(segments_multi)
+    assert [entry["original_text"] for entry in protected_map2] == ["$x_{12}$", "$y_{34}$"]
+    assert restore_protected_tokens(protected2, protected_map2) == "see [1] and [2] then $x_{12}$ $y_{34}$"
+    assert len(formula_map2) == 2

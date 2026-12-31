@@ -7,4 +7,4 @@
 // 版本号,不复制字面量、不违反门禁,版本号更新脚本(generate-app-version.mjs)
 // 改一处两边同时生效。
 
-export { APP_VERSION } from "../../generated/app-version.js";
+export { APP_EDITION, APP_VERSION, RELEASE_TAG_PREFIX } from "../../generated/app-version.js";

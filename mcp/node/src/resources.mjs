@@ -52,25 +52,13 @@ export function registerResources(server, client) {
   server.addResourceTemplate({
     uriTemplate: "retainpdf://documents/{document_id}/overview",
     name: "retainpdf-document-overview",
-    description: "Document metadata, tags, reading status, active_job_id, and favorites count.",
+    description: "Source document metadata and active_job_id summary.",
     mimeType: "application/json",
     handler: async ({ document_id }) => {
       const normId = String(document_id || "").trim();
       const doc = await client.json("GET", `/api/v1/documents/${encodePathSegment(normId)}`);
-      let favoritesCount = 0;
-      try {
-        const favs = await client.json("GET", "/api/v1/favorites", {
-          params: { document_id: normId },
-        });
-        if (favs && typeof favs === "object" && Array.isArray(favs.favorites)) {
-          favoritesCount = favs.favorites.length;
-        }
-      } catch {
-        // Best-effort favorites count.
-      }
       return dumpJson({
         document: doc,
-        favorites_count: favoritesCount,
       });
     },
   });

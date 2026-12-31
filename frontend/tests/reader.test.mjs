@@ -1087,23 +1087,22 @@ test("reader translated region right click keeps selection drag from stealing th
   global.window = previousWindow;
 });
 
-test("reader page exposes ai/favorites/download entries, keeps paused tools hidden", () => {
-  // Phase 2b cutover 后 reader.html 只剩 #reader-root 挂载点,页面骨架改由
-  // src/pages/reader 的 JSX 渲染:入口断言改扫新世界组件源码。
+test("reader page exposes markdown/annotations/download entries and omits retired AI button in Lite", () => {
+  const topbarSource = readFileSync(
+    new URL("../src/pages/reader/legacy/components/ReaderTopbarActions.tsx", import.meta.url),
+    "utf8",
+  );
   const jsxSources = [
     "../src/pages/reader/legacy/components/ReaderSideDrawers.tsx",
     "../src/pages/reader/legacy/components/ReaderTopbarActions.tsx",
     "../src/pages/reader/legacy/components/ReaderDownloadMenu.tsx",
-    "../src/pages/reader/legacy/components/ReaderAiChat.tsx",
   ].map((file) => readFileSync(new URL(file, import.meta.url), "utf8")).join("\n");
 
-  assert.match(jsxSources, /id="reader-favorites-drawer"/);
-  assert.match(jsxSources, /reader-side-drawer reader-\$\{key\}-drawer|reader-side-drawer reader-favorites-drawer/);
-  assert.match(jsxSources, /"reader-favorites-toggle-btn"/);
-  assert.match(jsxSources, /"reader-ai-toggle-btn"/);
-  assert.match(jsxSources, /id="reader-ai-drawer"/);
-  assert.match(jsxSources, /data-reader-ai-composer/);
-  assert.match(jsxSources, /id="reader-ai-thread"/);
+  assert.match(jsxSources, /id="reader-markdown-drawer"/);
+  assert.match(jsxSources, /id="reader-annotations-drawer"/);
+  assert.match(jsxSources, /"reader-markdown-toggle-btn"/);
+  assert.match(jsxSources, /"reader-annotations-toggle-btn"/);
+  assert.doesNotMatch(topbarSource, /"reader-ai-toggle-btn"/);
   assert.match(jsxSources, /className="reader-download-menu"/);
   assert.match(jsxSources, /reader-download-\$\{action\}-btn/);
   assert.doesNotMatch(jsxSources, /reader-tool-dock/);
@@ -1112,6 +1111,7 @@ test("reader page exposes ai/favorites/download entries, keeps paused tools hidd
   const markup = readFileSync(new URL("../reader.html", import.meta.url), "utf8");
   assert.match(markup, /id="reader-root"/);
   assert.match(markup, /dist\/reader\.bundle\.js/);
+  assert.match(markup, /RetainPDF Lite/);
 });
 
 test("reader download actions resolve artifact urls and disabled reasons", () => {

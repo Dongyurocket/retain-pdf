@@ -83,8 +83,8 @@ export function AppUpdateBanner() {
       <section className="credential-card setting-section app-update-card">
         <header className="setting-section-head">
           <div>
-            <h3>版本与更新</h3>
-            <p>查看当前版本与最近检查状态，需要详情时再打开更新说明。</p>
+            <h3>RetainPDF Lite · 版本与更新</h3>
+            <p>查看 RetainPDF Lite 当前版本与独立发布通道（lite-v*）状态，需要详情时再打开更新说明。</p>
           </div>
           <span className={`setting-section-badge app-update-status-badge ${statusClass}`}>{statusLabel}</span>
         </header>
@@ -98,7 +98,7 @@ export function AppUpdateBanner() {
             <strong>{panel.latestVersion}</strong>
           </div> : null}
         </div>
-        <p className="credential-dialog-note">{state.buttonTitle || "点击检查更新获取 GitHub Releases 的最新版本。"}</p>
+        <p className="credential-dialog-note">{state.buttonTitle || "点击检查更新获取 RetainPDF Lite（lite-v*）的最新版本。"}</p>
         <div className="capability-actions-bar app-update-card-actions">
           <Button
             id={APP_UPDATE_IDS.button}

@@ -715,3 +715,64 @@ def test_caption_preserve_lines_disabled_for_oversized_synthetic_slots_but_kept_
     )
     assert fig2_item.get("_render_preserve_line_breaks") is True
     assert "\n" in out_fig2
+
+
+def test_scan_inpaint_clusters_distant_boxes_on_wide_sheet_within_2400px_budget() -> None:
+    from services.rendering.source.background.scan_inpaint import SCAN_INPAINT_MAX_UNION_DIM_PX
+    from services.rendering.source.background.scan_inpaint import _cluster_inpaint_targets
+
+    # 3600pt wide engineering sheet with two distant small text boxes and one overlapping pair.
+    doc = fitz.open()
+    try:
+        page = doc.new_page(width=3600, height=1200)
+        shape = page.new_shape()
+        shape.draw_rect(page.rect)
+        shape.finish(color=None, fill=(0.98, 0.98, 0.98))
+        shape.commit()
+        page.insert_text((30, 50), "LEFT CORNER", fontsize=12, color=(0.05, 0.05, 0.05))
+        page.insert_text((3460, 50), "RIGHT CORNER", fontsize=12, color=(0.05, 0.05, 0.05))
+
+        rects = [
+            fitz.Rect(20, 32, 130, 62),
+            fitz.Rect(3450, 32, 3570, 62),
+        ]
+        recorded_dims: list[tuple[int, int]] = []
+        original_get_pixmap = page.get_pixmap
+
+        def _spy_get_pixmap(*args, **kwargs):
+            pix = original_get_pixmap(*args, **kwargs)
+            recorded_dims.append((pix.width, pix.height))
+            return pix
+
+        page.get_pixmap = _spy_get_pixmap  # type: ignore[method-assign]
+        applied = inpaint_scanned_page_rects(page, rects, dpi=160, pad_pt=4.0, page_background_rgb=(0.98, 0.98, 0.98))
+        assert applied == 2
+        # Two distant boxes must produce 2 separate local pixmaps instead of 1 giant 3600px union.
+        assert len(recorded_dims) == 2
+        assert all(max(w, h) <= 400 for w, h in recorded_dims), recorded_dims
+        assert all(max(w, h) <= SCAN_INPAINT_MAX_UNION_DIM_PX for w, h in recorded_dims)
+
+        # Single giant 3600pt box still stays <= 2400px budget.
+        recorded_dims.clear()
+        applied_wide = inpaint_scanned_page_rects(
+            page,
+            [fitz.Rect(10, 100, 3590, 160)],
+            dpi=160,
+            pad_pt=4.0,
+            page_background_rgb=(0.98, 0.98, 0.98),
+        )
+        assert applied_wide == 1
+        assert len(recorded_dims) == 1
+        assert max(recorded_dims[0]) <= SCAN_INPAINT_MAX_UNION_DIM_PX
+
+        # Verify helper clusters overlapping boxes together while keeping distant boxes separate.
+        targets = [
+            (fitz.Rect(20, 32, 130, 62), fitz.Rect(16, 28, 134, 66)),
+            (fitz.Rect(100, 48, 200, 78), fitz.Rect(96, 44, 204, 82)),
+            (fitz.Rect(3450, 32, 3570, 62), fitz.Rect(3446, 28, 3574, 66)),
+        ]
+        clusters = _cluster_inpaint_targets(targets, target_scale=160.0 / 72.0)
+        assert len(clusters) == 2
+        assert sorted(len(items) for _clip, items in clusters) == [1, 2]
+    finally:
+        doc.close()

@@ -87,26 +87,32 @@ pub(crate) async fn cancel_job(
     }
     if ocr_only {
         if matches!(job.stage.as_deref(), Some("queued")) {
-            job.status = JobStatusKind::Canceled;
             job.stage = Some("canceled".to_string());
             job.stage_detail = Some("OCR 任务已取消".to_string());
             job.updated_at = now_iso();
             job.finished_at = Some(now_iso());
             job.pid = None;
-            job.sync_runtime_state();
             job.replace_failure_info(None);
+            job.sync_runtime_state();
+            if let Some(existing_terminal) = deps.db.cancel_job_atomically(&mut job)? {
+                deps.runtime.clear_cancel(job_id).await;
+                return Ok(existing_terminal);
+            }
             persist_job_with_resources(deps.db, deps.data_root, deps.output_root, &job)?;
         }
         return Ok(job);
     }
-    job.status = JobStatusKind::Canceled;
     job.stage = Some("canceled".to_string());
     job.stage_detail = Some("任务已取消".to_string());
     job.updated_at = now_iso();
     job.finished_at = Some(now_iso());
     job.pid = None;
-    job.sync_runtime_state();
     job.replace_failure_info(None);
+    job.sync_runtime_state();
+    if let Some(existing_terminal) = deps.db.cancel_job_atomically(&mut job)? {
+        deps.runtime.clear_cancel(job_id).await;
+        return Ok(existing_terminal);
+    }
     persist_job_with_resources(deps.db, deps.data_root, deps.output_root, &job)?;
     Ok(job)
 }

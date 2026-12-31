@@ -4,13 +4,10 @@ import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
 const {
-  AI_PORT_FALLBACKS,
   API_PORT_FALLBACKS,
-  DEFAULT_AI_PORT,
   DEFAULT_API_PORT,
   DEFAULT_SIMPLE_PORT,
   SIMPLE_PORT_FALLBACKS,
-  resolveAiPortCandidates,
   resolveApiPortCandidates,
   resolveSimplePortCandidates,
 } = require("./port-plan.js");
@@ -51,14 +48,4 @@ test("simple candidates keep the existing fallback order", () => {
 test("simple candidates honor env override exclusively", () => {
   const candidates = resolveSimplePortCandidates({ env: { RETAINPDF_DESKTOP_SIMPLE_PORT: "43000" } });
   assert.deepEqual(candidates, [43000]);
-});
-
-test("ai candidates default to 41100 followed by dedicated fallbacks", () => {
-  const candidates = resolveAiPortCandidates({ env: {} });
-  assert.deepEqual(candidates, [DEFAULT_AI_PORT, ...AI_PORT_FALLBACKS]);
-});
-
-test("ai candidates honor env override exclusively", () => {
-  const candidates = resolveAiPortCandidates({ env: { RETAINPDF_DESKTOP_AI_PORT: "43333" } });
-  assert.deepEqual(candidates, [43333]);
 });

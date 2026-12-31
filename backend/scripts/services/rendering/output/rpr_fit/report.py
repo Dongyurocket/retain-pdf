@@ -31,6 +31,15 @@ def build_fit_entries(report: dict) -> list[dict]:
         base = _float(block.get("seed_font_size"), final) or final
         scale = round(final / base, 4) if base > 0 else 1.0
         overflow_pt = _float(block.get("overflow_pt"))
+        overflow_right_pt = _float(block.get("overflow_right_pt"))
+        overflow_vertical = overflow_pt > OVERFLOW_TOLERANCE_PT
+        overflow_horizontal = overflow_right_pt > OVERFLOW_TOLERANCE_PT
+        overflow_directions: list[str] = []
+        if overflow_vertical:
+            overflow_directions.append("vertical")
+        if overflow_horizontal:
+            overflow_directions.append("horizontal")
+        overflow = overflow_vertical or overflow_horizontal
         entries.append({
             "item_id": str(block.get("item_id") or block.get("id") or ""),
             "page": int(_float(block.get("page"))) + 1,
@@ -42,9 +51,10 @@ def build_fit_entries(report: dict) -> list[dict]:
             "scale": scale,
             "tier": "shrink" if scale < SHRUNK_SCALE_THRESHOLD else "base",
             "fit_mode": "measured",
-            "overflow": overflow_pt > OVERFLOW_TOLERANCE_PT,
+            "overflow": overflow,
             "overflow_pt": round(overflow_pt, 3),
-            "overflow_right_pt": round(_float(block.get("overflow_right_pt")), 3),
+            "overflow_right_pt": round(overflow_right_pt, 3),
+            "overflow_directions": overflow_directions,
             "lines": int(_float(block.get("lines"))),
             "stop_reason": block.get("stop_reason"),
         })
@@ -56,7 +66,19 @@ def build_rpr_fit_fit_report_payload(report: dict, *, render_path: str, engine_e
     invariants = dict(report.get("invariants") or {})
     math_report = dict(report.get("math") or {})
     failed = list(math_report.get("failed") or [])
-    overflow_ids = [entry["item_id"] for entry in entries if entry["overflow"]]
+    overflow_entries = [entry for entry in entries if entry["overflow"]]
+    overflow_ids = [entry["item_id"] for entry in overflow_entries]
+    overflow_blocks = [
+        {
+            "block_id": entry["block_id"],
+            "item_id": entry["item_id"],
+            "page": entry["page"],
+            "directions": list(entry["overflow_directions"]),
+            "overflow_pt": entry["overflow_pt"],
+            "overflow_right_pt": entry["overflow_right_pt"],
+        }
+        for entry in overflow_entries
+    ]
     return {
         "schema": RPR_FIT_REPORT_SCHEMA,
         "status": "ok",
@@ -78,6 +100,7 @@ def build_rpr_fit_fit_report_payload(report: dict, *, render_path: str, engine_e
             "block_count": len(entries),
             "overflow_count": len(overflow_ids),
             "overflow_item_ids": overflow_ids,
+            "overflow_blocks": overflow_blocks,
             "math_formulas": int(_float(math_report.get("formulas"))),
             "math_failed": len(failed),
             "text_collisions": int(_float(invariants.get("line_overlaps"))),

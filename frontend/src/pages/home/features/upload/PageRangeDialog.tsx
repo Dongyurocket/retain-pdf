@@ -47,7 +47,7 @@ export function PageRangeDialog() {
   const { onCloseAutoFocus } = useDialogReturnFocus(open);
   const feature = services.features.workflowFeature;
   const [overrides, setOverrides] = useState<Record<string, any>>({});
-  const { rprAvailable, rprReason } = useCapabilities(open);
+  const { rprAvailable, rprStatus, rprReason } = useCapabilities(open);
   useEffect(() => { if (open) setOverrides(feature?.getTaskOverrides?.() || {}); }, [open, upload.uploadId]);
   function update(patch: Record<string, unknown>) {
     setOverrides((current) => ({ ...current, ...patch }));
@@ -111,9 +111,17 @@ export function PageRangeDialog() {
                   onChange={(translationMode) => update({ translationMode: translationMode || undefined })} />
                 <SelectField label="本次排版引擎" value={overrides.renderConfig?.engine || ""} onChange={(engine) => update({ renderConfig: engine ? { engine } : {} })}>
                   <option value="">沿用全局设置</option><option value="typst">Typst</option>
-                  <option value="rpr_fit" disabled={!rprAvailable}>精准排版引擎{rprAvailable ? "" : "（不可用）"}</option>
+                  <option value="rpr_fit" disabled={!rprAvailable}>
+                    {rprStatus === "available"
+                      ? "精准排版引擎"
+                      : rprStatus === "loading"
+                        ? "精准排版引擎（检测中…）"
+                        : rprStatus === "error"
+                          ? "精准排版引擎（探测失败）"
+                          : "精准排版引擎（不可用）"}
+                  </option>
                 </SelectField>
-                {!rprAvailable ? <p className="credential-dialog-note">{rprReason}</p> : null}
+                {rprStatus !== "available" ? <p className="credential-dialog-note" data-rpr-status={rprStatus}>{rprReason}</p> : null}
                 {rprAvailable && overrides.renderConfig?.engine === "rpr_fit" ? <p className="credential-dialog-note">精准排版引擎仅支持思源宋体，且不支持双语对照与指定页码范围（选页将自动回退 Typst）。</p> : null}
                 <SettingDisclosure title="高级任务选项">
                   <ToggleField label="仅翻译暂不渲染" value={overrides.workflow === "translate"} onChange={(translateOnly) => update({ workflow: translateOnly ? "translate" : undefined })} />
@@ -124,8 +132,9 @@ export function PageRangeDialog() {
                     type="button"
                     className="app-button secondary"
                     onClick={() => {
+                      // 仅停用本次术语表覆盖，绝不清空已选页码范围
                       update({ glossaryId: "" });
-                      services.features.uploadFeature?.clearPageRanges();
+                      services.uploadViewActions.patch({ pageRangeDialogOpen: false });
                     }}
                   >
                     不使用

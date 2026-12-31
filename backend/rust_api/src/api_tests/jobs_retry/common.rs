@@ -27,3 +27,17 @@ pub(super) fn seed_ocr_checkpoint_files(state: &crate::AppState, job: &JobSnapsh
         fs::write(path, br#"{"pages":[]}"#).expect("normalized file");
     }
 }
+
+pub(super) fn seed_render_checkpoint_files(state: &crate::AppState, job: &JobSnapshot) {
+    seed_ocr_checkpoint_files(state, job);
+    let artifacts = job.artifacts.as_ref().expect("job artifacts");
+    if let Some(dir) = artifacts.translations_dir.as_deref() {
+        let dir_path = state.config.data_root.join(dir);
+        fs::create_dir_all(&dir_path).expect("translations dir");
+        fs::write(
+            dir_path.join("translation-manifest.json"),
+            br#"{"pages":[]}"#,
+        )
+        .expect("translation manifest");
+    }
+}

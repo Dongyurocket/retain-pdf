@@ -86,6 +86,9 @@ def run_translation_batches_sequential(
             translate_fn=translate_batch,
         )
         touched_pages = result_applier.apply_batch(batch, translated)
+        record_applied = getattr(flush_state, "record_applied_batches", None)
+        if callable(record_applied):
+            record_applied(1)
         flush_state.record_progress(index, touched_pages)
         flush_state.flush_if_due(index, label=f"flushed after batch {index}/{total_batches}")
     _drain_translation_tail_queue(
@@ -337,6 +340,9 @@ def run_translation_batches_parallel(
             if apply_stats_callback is not None:
                 apply_stats_callback(batch_count=len(drained), elapsed_s=apply_elapsed)
             completed += len(drained)
+            record_applied = getattr(flush_state, "record_applied_batches", None)
+            if callable(record_applied):
+                record_applied(len(drained))
             flush_state.record_progress(completed, touched_pages)
             flush_state.flush_if_due(completed, label=f"flushed after completed batch {completed}/{total_batches}")
             print(f"book: completed batch {completed}/{total_batches} (+{len(drained)})", flush=True)

@@ -41,8 +41,9 @@ pub use idempotency_keys::{
 };
 pub use job_derivations::DerivedRunWrite;
 use schema::{
-    ensure_events_column, ensure_glossaries_column, ensure_jobs_column,
-    ensure_no_legacy_artifacts_json, ensure_uploads_column, run_versioned_migrations,
+    ensure_events_column, ensure_glossaries_column, ensure_idempotency_keys_column,
+    ensure_jobs_column, ensure_no_legacy_artifacts_json, ensure_uploads_column,
+    run_versioned_migrations,
 };
 
 /// How long a connection will wait for a lock held by another writer before
@@ -149,7 +150,8 @@ impl Db {
                 result_json TEXT,
                 runtime_json TEXT,
                 failure_json TEXT,
-                document_id TEXT
+                document_id TEXT,
+                execution_generation INTEGER NOT NULL DEFAULT 1
             );
             CREATE INDEX IF NOT EXISTS idx_jobs_updated_at ON jobs(updated_at DESC);
             CREATE INDEX IF NOT EXISTS idx_jobs_upload_id ON jobs(upload_id);
@@ -213,6 +215,9 @@ impl Db {
         )?;
         // 图书馆表走版本化迁移,随 schema 保证存在(不依赖 init 被调用)
         run_versioned_migrations(&conn)?;
+        ensure_jobs_column(&conn, "execution_generation", "INTEGER NOT NULL DEFAULT 1")?;
+        ensure_idempotency_keys_column(&conn, "job_id", "TEXT")?;
+        ensure_idempotency_keys_column(&conn, "stale_recovered", "INTEGER NOT NULL DEFAULT 0")?;
         *ready = true;
         Ok(())
     }
@@ -221,6 +226,9 @@ impl Db {
         let conn = self.connect()?;
         ensure_jobs_column(&conn, "runtime_json", "TEXT")?;
         ensure_jobs_column(&conn, "failure_json", "TEXT")?;
+        ensure_jobs_column(&conn, "execution_generation", "INTEGER NOT NULL DEFAULT 1")?;
+        ensure_idempotency_keys_column(&conn, "job_id", "TEXT")?;
+        ensure_idempotency_keys_column(&conn, "stale_recovered", "INTEGER NOT NULL DEFAULT 0")?;
         ensure_glossaries_column(&conn, "description", "TEXT NOT NULL DEFAULT ''")?;
         ensure_glossaries_column(&conn, "source_lang", "TEXT NOT NULL DEFAULT ''")?;
         ensure_glossaries_column(&conn, "target_lang", "TEXT NOT NULL DEFAULT ''")?;

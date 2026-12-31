@@ -28,6 +28,21 @@ pub fn build_bundle_for_job(
     let markdown_images_dir =
         find_registry_artifact(db, data_root, job, ARTIFACT_KEY_MARKDOWN_IMAGES_DIR)?
             .and_then(|item| resolve_registered_artifact_path(data_root, &item).ok());
+    let has_readable_pdf = pdf_path.as_deref().is_some_and(|p| p.is_file());
+    let has_readable_markdown = markdown_path.as_deref().is_some_and(|p| p.is_file());
+    let has_readable_images = markdown_images_dir.as_deref().is_some_and(|dir| {
+        dir.is_dir()
+            && WalkDir::new(dir)
+                .into_iter()
+                .filter_map(|e| e.ok())
+                .any(|entry| entry.file_type().is_file())
+    });
+    if !has_readable_pdf && !has_readable_markdown && !has_readable_images {
+        return Err(AppError::not_found(format!(
+            "no readable bundle artifacts found for job: {}",
+            job.job_id
+        )));
+    }
     build_zip(
         &zip_path,
         pdf_path.as_deref(),
@@ -53,13 +68,20 @@ pub fn build_markdown_bundle_for_job(
     }
     let bundle_item = find_registry_artifact(db, data_root, job, ARTIFACT_KEY_MARKDOWN_BUNDLE_ZIP)?
         .ok_or_else(|| AppError::not_found(format!("markdown bundle not found: {}", job.job_id)))?;
-    let zip_path = resolve_registered_artifact_path(data_root, &bundle_item)
+    let base_zip_path = resolve_registered_artifact_path(data_root, &bundle_item)
         .map_err(|err| AppError::internal(err.to_string()))?;
+    let zip_path = markdown_bundle_cache_path(&base_zip_path, include_job_dir);
     if let Some(parent) = zip_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let markdown_path = resolve_registered_artifact_path(data_root, &markdown_item)
         .map_err(|err| AppError::internal(err.to_string()))?;
+    if !markdown_path.is_file() {
+        return Err(AppError::not_found(format!(
+            "markdown file missing: {}",
+            job.job_id
+        )));
+    }
     let markdown_images_dir =
         find_registry_artifact(db, data_root, job, ARTIFACT_KEY_MARKDOWN_IMAGES_DIR)?
             .and_then(|item| resolve_registered_artifact_path(data_root, &item).ok());
@@ -70,6 +92,19 @@ pub fn build_markdown_bundle_for_job(
         markdown_zip_root(job, include_job_dir),
     )?;
     Ok((bundle_item, zip_path))
+}
+
+fn markdown_bundle_cache_path(base_zip_path: &Path, include_job_dir: bool) -> PathBuf {
+    let stem = base_zip_path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("markdown-bundle");
+    let suffix = if include_job_dir {
+        "with-job-dir"
+    } else {
+        "flat"
+    };
+    base_zip_path.with_file_name(format!("{stem}-{suffix}.zip"))
 }
 
 fn build_zip(

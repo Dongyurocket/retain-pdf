@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use crate::db::Db;
-use crate::models::domain::{JobSnapshot, UpstreamWaitView};
+use crate::models::domain::{JobSnapshot, JobStatusKind, UpstreamWaitView};
 
 // Public live-stage projection stays here; event loading, child-event merging,
 // and snapshot selection are split out to keep the progress contract auditable.
@@ -11,7 +11,9 @@ mod pipeline_events;
 mod records;
 mod snapshot;
 
-pub(crate) use combined_events::list_combined_job_events;
+pub(crate) use combined_events::{list_combined_job_events, list_recent_combined_job_events};
+
+const LISTING_LIVE_STAGE_EVENT_TAIL: u32 = 64;
 
 #[derive(Debug, Clone)]
 pub struct LiveStageSnapshot {
@@ -33,5 +35,23 @@ pub(crate) fn load_live_stage_snapshot(
     data_root: &Path,
 ) -> Option<LiveStageSnapshot> {
     let items = list_combined_job_events(db, data_root, job).ok()?;
+    snapshot::select_live_stage_snapshot(&items, &job.status)
+}
+
+/// Bounded stage projection for job listing queries: skips event loading
+/// completely for terminal jobs and reads only a bounded tail for active jobs.
+pub(crate) fn load_listing_stage_snapshot(
+    db: &Db,
+    job: &JobSnapshot,
+    data_root: &Path,
+) -> Option<LiveStageSnapshot> {
+    if matches!(
+        job.status,
+        JobStatusKind::Succeeded | JobStatusKind::Failed | JobStatusKind::Canceled
+    ) {
+        return None;
+    }
+    let items =
+        list_recent_combined_job_events(db, data_root, job, LISTING_LIVE_STAGE_EVENT_TAIL).ok()?;
     snapshot::select_live_stage_snapshot(&items, &job.status)
 }

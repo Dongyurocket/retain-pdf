@@ -142,3 +142,94 @@ def test_high_page_and_oversized_pdf_splits_under_chunk_byte_limit(tmp_path: Pat
     assert [start for start, _end, _payload in chunks] == sorted(
         start for start, _end, _payload in chunks
     )
+
+
+def test_chunk_cache_identity_includes_model_endpoint_and_options(tmp_path: Path) -> None:
+    import pytest
+
+    submissions: list[tuple[str, str, dict]] = []
+
+    def submit(**kwargs):
+        submissions.append((kwargs["model"], kwargs["base_url"], dict(kwargs["optional_payload"])))
+        return f"job-{len(submissions)}", f"trace-{len(submissions)}"
+
+    def query(*, token, job_id, base_url):
+        return {"state": "done", "resultUrl": {"jsonUrl": f"https://example.test/{job_id}.jsonl"}}
+
+    def download(*, jsonl_url):
+        return {
+            "layoutParsingResults": [{"pageIndex": 0, "prunedResult": {"parsing_res_list": []}}],
+            "dataInfo": {"pages": [{"width": 600, "height": 800}]},
+            "_meta": {},
+        }
+
+    raw_dir = tmp_path / "cache"
+    common = dict(
+        page_chunks=[(0, 1, b"same-pdf-bytes")],
+        token="tok",
+        poll_timeout=10,
+        raw_dir=raw_dir,
+        submit=submit,
+        query=query,
+        download=download,
+        workers=1,
+        sleep=lambda _s: None,
+    )
+    # First request misses cache
+    request_chunks(model="PaddleOCR-VL-1.6", optional_payload={"mergeTables": False}, base_url="https://a.test", **common)
+    assert len(submissions) == 1
+    # Identical request hits cache
+    request_chunks(model="PaddleOCR-VL-1.6", optional_payload={"mergeTables": False}, base_url="https://a.test", **common)
+    assert len(submissions) == 1
+    # Model change misses cache
+    request_chunks(model="PaddleOCR-VL-1.8", optional_payload={"mergeTables": False}, base_url="https://a.test", **common)
+    assert len(submissions) == 2
+    # Endpoint change misses cache
+    request_chunks(model="PaddleOCR-VL-1.6", optional_payload={"mergeTables": False}, base_url="https://b.test", **common)
+    assert len(submissions) == 3
+    # Option change misses cache
+    request_chunks(model="PaddleOCR-VL-1.6", optional_payload={"mergeTables": True}, base_url="https://a.test", **common)
+    assert len(submissions) == 4
+    # Explicit no_cache bypasses cache
+    request_chunks(model="PaddleOCR-VL-1.6", optional_payload={"mergeTables": False}, base_url="https://a.test", no_cache=True, **common)
+    assert len(submissions) == 5
+
+    # Missing pages inside chunk fails clearly with 1-based page range
+    with pytest.raises(RuntimeError, match="pages 1-2 returned 1 pages, expected 2"):
+        request_chunks(
+            [(0, 2, b"two-pages")],
+            token="tok",
+            model="PaddleOCR-VL-1.6",
+            optional_payload={},
+            base_url="https://a.test",
+            poll_timeout=10,
+            raw_dir=tmp_path / "cache-missing",
+            submit=submit,
+            query=query,
+            download=download,
+            workers=1,
+            sleep=lambda _s: None,
+        )
+
+
+def test_merge_paddle_chunks_keeps_blank_pages_and_prevents_datainfo_shift() -> None:
+    chunk0 = {
+        "layoutParsingResults": [
+            {"pageIndex": 0, "prunedResult": {"parsing_res_list": []}},
+            {"pageIndex": 1, "prunedResult": {"parsing_res_list": [{"global_block_id": 1}]}},
+        ],
+        "dataInfo": {},  # Missing page dims in chunk 0 must NOT shift chunk 1 dims onto pages 0-1
+        "_meta": {},
+    }
+    chunk1 = {
+        "layoutParsingResults": [
+            {"pageIndex": 0, "prunedResult": {"parsing_res_list": [{"global_block_id": 2}]}},
+        ],
+        "dataInfo": {"pages": [{"width": 800, "height": 600}]},
+        "_meta": {},
+    }
+    merged = merge_paddle_chunks([(0, chunk0), (2, chunk1)], expected_pages=3)
+    assert [p["pageIndex"] for p in merged["layoutParsingResults"]] == [0, 1, 2]
+    assert merged["layoutParsingResults"][0]["prunedResult"]["parsing_res_list"] == []
+    assert merged["dataInfo"]["pages"] == [{}, {}, {"width": 800, "height": 600}]
+    assert merged["_meta"]["dataInfoComplete"] is False

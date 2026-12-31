@@ -14,15 +14,17 @@
 
 import { useHomeServices } from "../../home-services-context.js";
 import { useStoreSnapshot } from "../../../../shared/react/use-store.js";
+import { useDialogState } from "../../state/use-dialog-state.js";
 import { useLibrarySearchBinding } from "../library/page/RecentJobsLibrary.jsx";
 import { TRANSLATION_WORKFLOW_DIALOG } from "../../composition/external.js";
 
 export function AppBottomBar({ showSearch = true, hidden = false }) {
   const services = useHomeServices();
   const dialog = useStoreSnapshot(services.stores.dialog);
+  const settingsDialog = useDialogState(services.settingsHub.dialogStore);
   const open = Boolean(dialog.open);
-  // hooks 不能条件调用——始终订阅,只在 showSearch 时渲染 input(分类 tab 下
-  // 只是拿着 query 不显示,无副作用)。
+  const settingsOpen = Boolean(settingsDialog.open);
+  // hooks 不能条件调用——始终订阅,只在 showSearch 时渲染 input
   const { query, onSearchChange } = useLibrarySearchBinding();
 
   return (
@@ -54,8 +56,8 @@ export function AppBottomBar({ showSearch = true, hidden = false }) {
             id="library-search-input"
             type="search"
             autoComplete="off"
-            placeholder="搜索书籍、任务或日期"
-            aria-label="搜索书籍"
+            placeholder="搜索任务、文件名或日期"
+            aria-label="搜索任务"
             value={query}
             onChange={onSearchChange}
           />
@@ -69,6 +71,7 @@ export function AppBottomBar({ showSearch = true, hidden = false }) {
         aria-label="设置"
         title="设置"
         aria-controls="app-settings-dialog"
+        aria-expanded={settingsOpen ? "true" : "false"}
         onClick={() => services.settingsHub.dialogStore.open({ tab: "api" })}
       >
         <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">

@@ -25,10 +25,17 @@ def _clone_result_for_item(payload: dict[str, str], *, item: dict) -> dict[str, 
     return cloned
 
 
+def _resolved_context_window(item: dict) -> tuple[str, str]:
+    before = str(item.get("translation_context_before") or item.get("continuation_prev_text") or "").strip()
+    after = str(item.get("translation_context_after") or item.get("continuation_next_text") or "").strip()
+    return before, after
+
+
 def expand_duplicate_results(
     translated: dict[str, dict[str, str]],
     *,
     duplicate_items_by_rep_id: dict[str, list[dict]],
+    item_by_id: dict[str, dict] | None = None,
 ) -> dict[str, dict[str, str]]:
     if not duplicate_items_by_rep_id:
         return translated
@@ -40,7 +47,11 @@ def expand_duplicate_results(
         if not _is_duplicate_expandable_result(rep_payload):
             expanded.update(_failed_duplicate_results(rep_payload, duplicate_items))
             continue
+        rep_item = (item_by_id or {}).get(rep_id)
+        rep_context = _resolved_context_window(rep_item) if rep_item is not None else None
         for duplicate_item in duplicate_items:
+            if rep_context is not None and _resolved_context_window(duplicate_item) != rep_context:
+                continue
             expanded[str(duplicate_item.get("item_id", "") or "")] = _clone_result_for_item(
                 rep_payload,
                 item=duplicate_item,
@@ -177,6 +188,7 @@ class TranslationResultApplier:
         expanded = expand_duplicate_results(
             translated,
             duplicate_items_by_rep_id=self.duplicate_items_by_rep_id,
+            item_by_id=self.item_by_id,
         )
         self._apply_translated_results(expanded)
         if update_memory:
@@ -199,6 +211,7 @@ class TranslationResultApplier:
             expanded = expand_duplicate_results(
                 translated,
                 duplicate_items_by_rep_id=self.duplicate_items_by_rep_id,
+                item_by_id=self.item_by_id,
             )
             self._apply_translated_results(expanded)
             touched_pages.update(self._touched_pages_for_expanded(expanded))

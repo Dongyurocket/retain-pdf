@@ -405,6 +405,12 @@ function buildReport({ job, model = null, input, fitted, paint, stats, vectors, 
       const inkBottom = rects.length ? Math.max(...rects.map(rect => rect.bottom)) : node.bbox[1];
       const inkRight = rects.length ? Math.max(...rects.map(rect => rect.right)) : node.bbox[0];
       const overflowPt = Math.max(0, inkBottom - node.bbox[3]);
+      const overflowRightPt = Math.max(0, inkRight - node.bbox[2]);
+      const overflowVertical = overflowPt > OVERFLOW_TOLERANCE_PT;
+      const overflowHorizontal = overflowRightPt > OVERFLOW_TOLERANCE_PT;
+      const overflowDirections = [];
+      if (overflowVertical) overflowDirections.push("vertical");
+      if (overflowHorizontal) overflowDirections.push("horizontal");
       const seed = seeds.get(String(node.id));
       blocks.push({
         id: String(node.id),
@@ -416,9 +422,10 @@ function buildReport({ job, model = null, input, fitted, paint, stats, vectors, 
         line_height: round(node.lineHeight, 4),
         font_weight: node.fontWeight || "regular",
         lines: (node.lines || []).length,
-        overflow: overflowPt > OVERFLOW_TOLERANCE_PT,
+        overflow: overflowVertical || overflowHorizontal,
         overflow_pt: round(overflowPt),
-        overflow_right_pt: round(Math.max(0, inkRight - node.bbox[2])),
+        overflow_right_pt: round(overflowRightPt),
+        overflow_directions: overflowDirections,
         outside_page: rects.some(rect => rect.left < -1e-6 || rect.top < -1e-6 || rect.right > page.width + 1e-6 || rect.bottom > page.height + 1e-6),
         stop_reason: node.fit?.stopReason || null,
         // the items of a list set as one stream (retain/list-groups.js)
@@ -512,4 +519,4 @@ function buildReport({ job, model = null, input, fitted, paint, stats, vectors, 
   };
 }
 
-module.exports = { runMeasured, fitInput, InputError, FIT_INPUT_SCHEMA, FIT_REPORT_SCHEMA, PRESET };
+module.exports = { runMeasured, fitInput, buildReport, InputError, FIT_INPUT_SCHEMA, FIT_REPORT_SCHEMA, PRESET };

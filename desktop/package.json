@@ -1,8 +1,8 @@
 {
-  "name": "retain-pdf-desktop",
-  "version": "5.2.0",
+  "name": "retain-pdf-lite-desktop",
+  "version": "1.0.0",
   "private": true,
-  "description": "RetainPDF desktop wrapper",
+  "description": "RetainPDF Lite desktop wrapper",
   "homepage": "https://github.com/Dongyurocket/retain-pdf",
   "repository": {
     "type": "git",
@@ -31,8 +31,8 @@
     "electron-builder": "^25.1.8"
   },
   "build": {
-    "appId": "com.wxyhgk.retainpdf",
-    "productName": "RetainPDF",
+    "appId": "com.wxyhgk.retainpdf.lite",
+    "productName": "RetainPDF Lite",
     "directories": {
       "buildResources": "build"
     },
@@ -71,12 +71,12 @@
           ]
         }
       ],
-      "artifactName": "RetainPDF-Windows-${version}.${ext}"
+      "artifactName": "RetainPDF-Lite-Windows-${version}.${ext}"
     },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
-      "artifactName": "RetainPDF-Windows-${version}-Setup.${ext}",
+      "artifactName": "RetainPDF-Lite-Windows-${version}-Setup.${ext}",
       "installerIcon": "build/icon.ico",
       "uninstallerIcon": "build/icon.ico",
       "installerHeaderIcon": "build/icon.ico"

@@ -40,17 +40,17 @@ const { McpIntegrationPanel } = await import(
 const PACKAGED_INFO = {
   isPackaged: true,
   apiBase: "http://127.0.0.1:41234",
-  runtimePortsPath: "C:\\Users\\demo\\AppData\\Roaming\\retain-pdf-desktop\\runtime-ports.json",
-  executablePath: "C:\\Program Files\\RetainPDF\\RetainPDF.exe",
-  nodeServerPath: "C:\\Program Files\\RetainPDF\\resources\\retainpdf-mcp\\server.cjs",
+  runtimePortsPath: "C:\\Users\\demo\\AppData\\Roaming\\retain-pdf-lite-desktop\\runtime-ports.json",
+  executablePath: "C:\\Program Files\\RetainPDF Lite\\RetainPDF Lite.exe",
+  nodeServerPath: "C:\\Program Files\\RetainPDF Lite\\resources\\retainpdf-mcp\\server.cjs",
   nodeServerReady: true,
   pythonServerPath: "",
-  skillsDir: "C:\\Program Files\\RetainPDF\\resources\\skills",
+  skillsDir: "C:\\Program Files\\RetainPDF Lite\\resources\\skills",
   skillsReady: true,
   skills: [
     { id: "retainpdf-translate", title: "全流程翻译", description: "raw rpr_fit should not leak" },
     { id: "retainpdf-quality-and-rerender", title: "质量修复与原地重渲染", description: "raw" },
-    { id: "retainpdf-library-and-qa", title: "文献检索与多轮问答", description: "raw" },
+    { id: "retainpdf-library-and-qa", title: "文献检索与多轮问答", description: "retired should be filtered" },
     { id: "retainpdf-ops-and-glossary", title: "术语表与运维", description: "raw rpr_fit" },
   ],
 };
@@ -181,9 +181,12 @@ test("buildMcpClientConfig falls back cleanly to Python mode when bundled server
   assert.equal(parsedWeb.mcpServers.retainpdf.env.RETAINPDF_API_BASE, "http://192.168.1.50:41000");
 });
 
-test("resolveDisplaySkills renders natural Chinese descriptions without leaking internal identifiers", () => {
+test("resolveDisplaySkills filters retired library-and-qa skill and returns 3 Lite skills", () => {
   const skills = resolveDisplaySkills(PACKAGED_INFO);
-  assert.equal(skills.length, 4);
+  assert.deepEqual(
+    skills.map((item) => item.id),
+    ["retainpdf-translate", "retainpdf-quality-and-rerender", "retainpdf-ops-and-glossary"],
+  );
   for (const item of skills) {
     assert.doesNotMatch(item.summary, /rpr_fit|has_paddle_token|allow_raw_api|permission_profile/);
   }
@@ -221,7 +224,6 @@ test("McpIntegrationPanel desktop flow renders status, updates config live, copi
             skipped: [
               "retainpdf-translate",
               "retainpdf-quality-and-rerender",
-              "retainpdf-library-and-qa",
               "retainpdf-ops-and-glossary",
             ],
           };
@@ -232,7 +234,6 @@ test("McpIntegrationPanel desktop flow renders status, updates config live, copi
           installed: [
             "retainpdf-translate",
             "retainpdf-quality-and-rerender",
-            "retainpdf-library-and-qa",
             "retainpdf-ops-and-glossary",
           ],
           skipped: [],
@@ -315,7 +316,9 @@ test("McpIntegrationPanel desktop flow renders status, updates config live, copi
     await click(findButton("安装到 Antigravity"));
     await until(() => document.body.textContent.includes("未覆盖"));
     await click(findButton("覆盖更新"));
-    await until(() => document.body.textContent.includes("已将 4 套技能安装到 Antigravity"));
+    await until(() => document.body.textContent.includes("已将 3 套技能安装到 Antigravity"));
+    assert.equal(document.body.textContent.includes("retain-pdf-lite-desktop"), true);
+    assert.equal(document.body.textContent.includes("AI 问答"), false);
     assert.deepEqual(
       ipcCalls.filter((call) => call.command === "install_mcp_skills").map((call) => call.args),
       [
@@ -359,7 +362,7 @@ test("McpIntegrationPanel Web mode hides desktop install buttons and renders Pyt
   try {
     await until(() => document.body.textContent.includes("Python 模式"));
     assert.equal(findButton("安装到 Antigravity"), undefined);
-    assert.match(document.body.textContent, /请在 RetainPDF 桌面客户端中一键安装/);
+    assert.match(document.body.textContent, /请在 RetainPDF Lite 桌面客户端中一键安装/);
     assert.match(
       document.querySelector("[data-mcp-config-preview]").textContent,
       /retainpdf_mcp\.py/,

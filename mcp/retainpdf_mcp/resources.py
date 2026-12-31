@@ -47,21 +47,13 @@ def register_resources(server: FastMCP, client: RetainPdfClient) -> None:
     @server.resource(
         "retainpdf://documents/{document_id}/overview",
         name="retainpdf-document-overview",
-        description="Document metadata, tags, reading status, active_job_id, and favorites count.",
+        description="Source document metadata and active_job_id summary.",
         mime_type="application/json",
     )
     async def document_overview_resource(document_id: str) -> str:
         norm_id = document_id.strip()
         doc = await client.json("GET", f"/api/v1/documents/{encode_path_segment(norm_id)}")
-        favorites_count = 0
-        try:
-            favs = await client.json("GET", "/api/v1/favorites", params={"document_id": norm_id})
-            if isinstance(favs, dict) and isinstance(favs.get("favorites"), list):
-                favorites_count = len(favs["favorites"])
-        except Exception:
-            pass
         overview = {
             "document": doc,
-            "favorites_count": favorites_count,
         }
         return _dump_json(overview)

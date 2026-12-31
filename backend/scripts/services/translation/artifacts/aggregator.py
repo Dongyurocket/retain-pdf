@@ -129,6 +129,7 @@ class TranslationRunDiagnostics:
     _token_usage: dict[str, int] = field(
         default_factory=lambda: {
             "requests_with_usage": 0,
+            "requests_without_usage": 0,
             "prompt_tokens": 0,
             "completion_tokens": 0,
             "total_tokens": 0,
@@ -518,6 +519,10 @@ class TranslationRunDiagnostics:
                 value = usage.get(key)
                 if isinstance(value, (int, float)):
                     self._token_usage[key] += int(value)
+
+    def record_missing_token_usage(self) -> None:
+        with self._lock:
+            self._token_usage["requests_without_usage"] += 1
 
     def _remember_slow_request(self, sample: dict[str, Any], limit: int = 12) -> None:
         self._slow_requests.append(sample)

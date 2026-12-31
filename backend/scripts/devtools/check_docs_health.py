@@ -52,11 +52,13 @@ EXCLUDE_PREFIXES = (
 )
 
 ARCHIVE_REQUIRED_PREFIXES = (
-    "doc/plans/",
     "doc/ops/",
     "doc/problem/",
     "experiments/",
     "doc/core/rust_api/archive/",
+)
+PLAN_STATUS_PREFIXES = (
+    "doc/plans/",
 )
 
 NUMBERED_DIRS = (
@@ -177,7 +179,13 @@ def check_archive_headers(md_files: list[tuple[str, Path]]) -> tuple[int, list[s
     checked = 0
     missing: list[str] = []
     for rel, p in md_files:
-        if any(rel.startswith(pref) for pref in ARCHIVE_REQUIRED_PREFIXES):
+        if any(rel.startswith(pref) for pref in PLAN_STATUS_PREFIXES):
+            checked += 1
+            lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+            first = lines[0] if lines else ""
+            if not re.match(r"^>\s*Status:\s*(?:Archived|Active|Draft)\b", first):
+                missing.append(f"{rel} (line 1: {first[:60]!r})")
+        elif any(rel.startswith(pref) for pref in ARCHIVE_REQUIRED_PREFIXES):
             checked += 1
             lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
             first = lines[0] if lines else ""

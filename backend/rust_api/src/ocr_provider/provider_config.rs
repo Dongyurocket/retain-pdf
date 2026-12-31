@@ -80,7 +80,11 @@ pub fn is_configured_command_provider(provider: &str) -> bool {
 }
 
 pub fn server_owned_ocr_option_keys(provider: &str) -> Vec<String> {
-    let mut keys = vec!["command".to_string(), "raw_provider".to_string()];
+    let mut keys = vec![
+        "command".to_string(),
+        "raw_provider".to_string(),
+        crate::ocr_provider::paddle::PADDLE_CHUNK_POLICY_OPTION_KEY.to_string(),
+    ];
     if let Some(options) = ocr_provider_definitions()
         .get(&provider.trim().to_ascii_lowercase())
         .and_then(|definition| definition.get("options"))

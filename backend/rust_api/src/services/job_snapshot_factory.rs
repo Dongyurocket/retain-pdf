@@ -4,7 +4,7 @@ use crate::config::JobSnapshotRuntimeConfig;
 use crate::error::AppError;
 use crate::models::domain::{JobSnapshot, ResolvedJobSpec, UploadRecord};
 use crate::ocr_provider::{ensure_provider_diagnostics, parse_provider_kind};
-use crate::storage_paths::{attach_job_paths, build_job_paths};
+use crate::storage_paths::{attach_job_paths, build_job_paths, JobPaths};
 
 pub fn build_job_snapshot(
     config: &JobSnapshotRuntimeConfig<'_>,
@@ -12,9 +12,26 @@ pub fn build_job_snapshot(
     command_kind: JobCommandKind,
     init: JobInit,
 ) -> Result<JobSnapshot, AppError> {
+    let (mut job, job_paths) =
+        build_job_snapshot_in_memory(config, request, command_kind, init)?;
+    materialize_job_snapshot_files(&mut job, &job_paths)?;
+    Ok(job)
+}
+
+/// Builds a `JobSnapshot` and its target directory layout purely in memory
+/// (no filesystem writes), allowing callers to atomically reserve `job_id` in
+/// SQLite before creating job directories or writing `render_config.json`.
+pub fn build_job_snapshot_in_memory(
+    config: &JobSnapshotRuntimeConfig<'_>,
+    request: ResolvedJobSpec,
+    command_kind: JobCommandKind,
+    init: JobInit,
+) -> Result<(JobSnapshot, JobPaths), AppError> {
+    ResolvedJobSpec::validate_explicit_job_id(&request.runtime.job_id)
+        .map_err(AppError::bad_request)?;
     let job_id = request.job_id.clone();
     let provider_kind = parse_provider_kind(&request.ocr.provider);
-    let job_paths = build_job_paths(config.output_root, &job_id)?;
+    let job_paths = JobPaths::for_job(config.output_root, &job_id);
     let command = command_kind.build(config, &request, &job_paths);
     let mut job = JobSnapshot::new(job_id, request, command);
     if let Some(artifacts) = job.artifacts.as_mut() {
@@ -34,14 +51,27 @@ pub fn build_job_snapshot(
             artifacts.schema_version = Some(schema_version.clone());
         }
     }
-    write_render_config_snapshot(&mut job, &job_paths)?;
     if let Some(stage) = init.stage {
         job.stage = Some(stage.to_string());
     }
     if let Some(stage_detail) = init.stage_detail {
         job.stage_detail = Some(stage_detail.to_string());
     }
-    Ok(job)
+    Ok((job, job_paths))
+}
+
+pub fn materialize_job_snapshot_files(
+    job: &mut JobSnapshot,
+    job_paths: &JobPaths,
+) -> Result<(), AppError> {
+    let output_root = job_paths
+        .root
+        .parent()
+        .ok_or_else(|| AppError::internal("invalid job root path"))?;
+    let created_paths = build_job_paths(output_root, &job.job_id)?;
+    attach_job_paths(job, &created_paths);
+    write_render_config_snapshot(job, &created_paths)?;
+    Ok(())
 }
 
 fn write_render_config_snapshot(

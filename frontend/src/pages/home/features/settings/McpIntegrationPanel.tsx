@@ -170,19 +170,10 @@ export function McpIntegrationPanel({ active = true }: { active?: boolean }) {
 
   const credentialItems = useMemo(() => {
     const creds = capabilities?.desktop_credentials;
-    const aiService = capabilities?.ai_service;
     return [
       { id: "paddle", label: "PaddleOCR", ready: creds?.has_paddle_token },
       { id: "mineru", label: "MinerU", ready: creds?.has_mineru_token },
       { id: "translation", label: "翻译模型", ready: creds?.has_translation_api_key },
-      {
-        id: "ai",
-        label: "AI 问答",
-        ready:
-          typeof aiService?.has_llm_api_key === "boolean"
-            ? aiService.has_llm_api_key
-            : aiService?.configured,
-      },
     ];
   }, [capabilities]);
 
@@ -293,7 +284,9 @@ export function McpIntegrationPanel({ active = true }: { active?: boolean }) {
               </span>
             </header>
             <p className="mcp-mono-value">{resolvedApiBase}</p>
-            <p>外部 Agent 启动时将自动探测本地动态端口，无需手动维护端口号。</p>
+            <p>
+              外部 Agent 启动时将自动探测独立数据目录（retain-pdf-lite-desktop）中的动态端口，无需手动维护端口号。
+            </p>
           </article>
 
           <article className="runtime-asset-item">
@@ -327,7 +320,7 @@ export function McpIntegrationPanel({ active = true }: { active?: boolean }) {
 
       <SettingSection
         title="一键复制外部 Agent 配置"
-        description="选择客户端模板与权限档位，复制配置后重启外部 Agent 即可直接调用 RetainPDF。"
+        description="选择客户端模板与权限档位，复制配置后重启外部 Agent 即可直接调用 RetainPDF Lite。"
         badge={builtConfig.mode === "bundled_node" ? "零依赖模式" : "Python 模式"}
       >
         <div className="mcp-config-controls">
@@ -393,8 +386,8 @@ export function McpIntegrationPanel({ active = true }: { active?: boolean }) {
 
       <SettingSection
         title="外部 Agent Skills 套件"
-        description="内置 4 套场景化技能指引，帮助外部 Agent 遵循最佳实践完成翻译、重渲染、检索问答与术语表运维。"
-        badge={desktopInfo?.skillsReady ? "4 套已内置" : "4 套标准套件"}
+        description="内置 3 套场景化技能指引，帮助外部 Agent 遵循最佳实践完成翻译、质量修复与重渲染及术语表运维。"
+        badge={desktopInfo?.skillsReady ? "3 套已内置" : "3 套标准套件"}
       >
         <div className="runtime-assets-grid">
           {displaySkills.map((skill) => (
@@ -453,7 +446,7 @@ export function McpIntegrationPanel({ active = true }: { active?: boolean }) {
           </div>
         ) : (
           <p className="credential-dialog-note">
-            请在 RetainPDF 桌面客户端中一键安装 Skills 套件或打开本地 Skills 文件夹。
+            请在 RetainPDF Lite 桌面客户端中一键安装 Skills 套件或打开本地 Skills 文件夹。
           </p>
         )}
 

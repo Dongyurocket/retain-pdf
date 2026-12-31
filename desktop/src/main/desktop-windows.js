@@ -90,7 +90,7 @@ function createDesktopWindows(app, options = {}) {
     if (process.platform === "win32" && typeof tray.displayBalloon === "function") {
       tray.displayBalloon({
         iconType: "info",
-        title: "RetainPDF 正在后台运行",
+        title: "RetainPDF Lite 正在后台运行",
         content: "窗口已隐藏到系统托盘，本地 API 仍可继续使用。右键托盘图标可退出。",
       });
     }
@@ -111,7 +111,7 @@ function createDesktopWindows(app, options = {}) {
         /* ignore */
       }
     }
-    tray.setToolTip("RetainPDF");
+    tray.setToolTip("RetainPDF Lite");
     tray.setContextMenu(
       Menu.buildFromTemplate([
         {
@@ -151,6 +151,7 @@ function createDesktopWindows(app, options = {}) {
       height: 960,
       minWidth: 1200,
       minHeight: 760,
+      title: "RetainPDF Lite",
       autoHideMenuBar: true,
       show: false,
       icon: resolveWindowIcon(),
@@ -181,13 +182,13 @@ function createDesktopWindows(app, options = {}) {
     mainWindow.webContents.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL) => {
       const detail = `code=${errorCode} url=${validatedURL || "unknown"} error=${errorDescription || "unknown"}`;
       logDesktopError(`[desktop] renderer load failed: ${detail}`);
-      dialog.showErrorBox("RetainPDF 页面加载失败", detail);
+      dialog.showErrorBox("RetainPDF Lite 页面加载失败", detail);
     });
 
     mainWindow.webContents.on("render-process-gone", (_event, details) => {
       const detail = `reason=${details?.reason || "unknown"} exitCode=${details?.exitCode ?? "unknown"}`;
       logDesktopError(`[desktop] renderer process gone: ${detail}`);
-      dialog.showErrorBox("RetainPDF 渲染进程异常退出", detail);
+      dialog.showErrorBox("RetainPDF Lite 渲染进程异常退出", detail);
     });
 
     mainWindow.webContents.once("did-finish-load", () => {

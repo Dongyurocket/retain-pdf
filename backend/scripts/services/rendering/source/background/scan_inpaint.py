@@ -16,6 +16,8 @@ from services.rendering.source.background.sampling import quantile
 SCAN_INPAINT_DPI = 160
 SCAN_INPAINT_PAD_PT = 4.0
 SCAN_INPAINT_MAX_UNION_DIM_PX = 2400
+SCAN_INPAINT_CLUSTER_GAP_PT = 16.0
+SCAN_INPAINT_MIN_SCALE = 0.25
 SCAN_INPAINT_COONS_GRID_MAX = 32
 SCAN_INPAINT_MIN_INK_THRESHOLD = 18
 SCAN_INPAINT_MAX_INK_THRESHOLD = 42
@@ -596,6 +598,54 @@ def inpaint_patch_image(
     return Image.composite(bg_img, rgb, alpha)
 
 
+def _rects_touch_or_overlap(left: fitz.Rect, right: fitz.Rect, *, gap_pt: float = 0.0) -> bool:
+    return not (
+        left.x1 + gap_pt < right.x0
+        or right.x1 + gap_pt < left.x0
+        or left.y1 + gap_pt < right.y0
+        or right.y1 + gap_pt < left.y0
+    )
+
+
+def _cluster_inpaint_targets(
+    targets: list[tuple[fitz.Rect, fitz.Rect]],
+    *,
+    target_scale: float,
+    max_dim_px: int = SCAN_INPAINT_MAX_UNION_DIM_PX,
+    gap_pt: float = SCAN_INPAINT_CLUSTER_GAP_PT,
+) -> list[tuple[fitz.Rect, list[tuple[fitz.Rect, fitz.Rect]]]]:
+    """Group overlapping or nearby targets without spanning distant boxes across a wide sheet."""
+    if not targets:
+        return []
+    max_group_span_pt = max(1.0, float(max_dim_px) / max(target_scale, 1e-6))
+    clusters: list[tuple[fitz.Rect, list[tuple[fitz.Rect, fitz.Rect]]]] = []
+    for item in targets:
+        _rect, crop_rect = item
+        clusters.append((fitz.Rect(crop_rect), [item]))
+
+    merged = True
+    while merged and len(clusters) > 1:
+        merged = False
+        for i in range(len(clusters)):
+            clip_i, items_i = clusters[i]
+            for j in range(i + 1, len(clusters)):
+                clip_j, items_j = clusters[j]
+                overlaps = _rects_touch_or_overlap(clip_i, clip_j, gap_pt=0.0)
+                if not overlaps:
+                    if not _rects_touch_or_overlap(clip_i, clip_j, gap_pt=gap_pt):
+                        continue
+                    candidate_union = clip_i | clip_j
+                    if max(candidate_union.width, candidate_union.height) > max_group_span_pt:
+                        continue
+                clusters[i] = (clip_i | clip_j, items_i + items_j)
+                clusters.pop(j)
+                merged = True
+                break
+            if merged:
+                break
+    return clusters
+
+
 def inpaint_scanned_page_rects(
     page: fitz.Page,
     rects: list[fitz.Rect],
@@ -604,7 +654,7 @@ def inpaint_scanned_page_rects(
     pad_pt: float = SCAN_INPAINT_PAD_PT,
     page_background_rgb: tuple[float, float, float] | None = None,
 ) -> int:
-    """Inpaint translated text regions on a scanned PDF page using local cropped Pillow patches."""
+    """Inpaint translated text regions on a scanned PDF page using spatially clustered Pillow patches."""
     if not rects:
         return 0
     page_rect = fitz.Rect(page.rect)
@@ -612,7 +662,6 @@ def inpaint_scanned_page_rects(
         return 0
 
     targets: list[tuple[fitz.Rect, fitz.Rect]] = []
-    union_clip: fitz.Rect | None = None
     for raw_rect in rects:
         rect = fitz.Rect(raw_rect) & page_rect
         if rect.is_empty or rect.width <= 0.5 or rect.height <= 0.5:
@@ -629,61 +678,70 @@ def inpaint_scanned_page_rects(
         if crop_rect.is_empty or crop_rect.width <= 1.0 or crop_rect.height <= 1.0:
             continue
         targets.append((rect, crop_rect))
-        union_clip = crop_rect if union_clip is None else (union_clip | crop_rect)
 
-    if not targets or union_clip is None or union_clip.is_empty:
+    if not targets:
         return 0
 
-    scale = max(1.0, float(dpi) / 72.0)
-    max_span_pt = max(union_clip.width, union_clip.height, 1.0)
-    if max_span_pt * scale > SCAN_INPAINT_MAX_UNION_DIM_PX:
-        scale = max(1.0, SCAN_INPAINT_MAX_UNION_DIM_PX / max_span_pt)
-
-    try:
-        union_pix = page.get_pixmap(
-            clip=union_clip,
-            matrix=fitz.Matrix(scale, scale),
-            colorspace=fitz.csRGB,
-            alpha=False,
-        )
-    except Exception:
-        return 0
-    if union_pix.width < 4 or union_pix.height < 4 or union_pix.n < 3:
-        return 0
-
-    union_img = Image.frombytes("RGB", (union_pix.width, union_pix.height), union_pix.samples)
+    base_scale = max(1.0, float(dpi) / 72.0)
+    clusters = _cluster_inpaint_targets(
+        targets,
+        target_scale=base_scale,
+        max_dim_px=SCAN_INPAINT_MAX_UNION_DIM_PX,
+    )
     anchor_bg = page_background_rgb if page_background_rgb is not None else estimate_page_background_rgb(page)
 
-    px_per_pt_x = union_pix.width / max(union_clip.width, 1e-6)
-    px_per_pt_y = union_pix.height / max(union_clip.height, 1e-6)
-
     applied = 0
-    for rect, crop_rect in targets:
-        cx0 = max(0, min(union_pix.width - 1, int((crop_rect.x0 - union_clip.x0) * px_per_pt_x)))
-        cy0 = max(0, min(union_pix.height - 1, int((crop_rect.y0 - union_clip.y0) * px_per_pt_y)))
-        cx1 = max(cx0 + 1, min(union_pix.width, int((crop_rect.x1 - union_clip.x0) * px_per_pt_x + 0.999)))
-        cy1 = max(cy0 + 1, min(union_pix.height, int((crop_rect.y1 - union_clip.y0) * px_per_pt_y + 0.999)))
-        if cx1 - cx0 < 4 or cy1 - cy0 < 4:
+    for union_clip, cluster_targets in clusters:
+        if union_clip.is_empty:
+            continue
+        max_span_pt = max(union_clip.width, union_clip.height, 1.0)
+        scale = base_scale
+        if max_span_pt * scale > SCAN_INPAINT_MAX_UNION_DIM_PX:
+            # Subtract 1px headroom so PyMuPDF's ceil(x1*s)-floor(x0*s) rounding stays <= budget.
+            scale = max(SCAN_INPAINT_MIN_SCALE, (SCAN_INPAINT_MAX_UNION_DIM_PX - 1) / max_span_pt)
+
+        try:
+            union_pix = page.get_pixmap(
+                clip=union_clip,
+                matrix=fitz.Matrix(scale, scale),
+                colorspace=fitz.csRGB,
+                alpha=False,
+            )
+        except Exception:
+            continue
+        if union_pix.width < 4 or union_pix.height < 4 or union_pix.n < 3:
             continue
 
-        patch_rgb = union_img.crop((cx0, cy0, cx1, cy1))
-        ix0 = max(0, int((rect.x0 - crop_rect.x0) * px_per_pt_x))
-        iy0 = max(0, int((rect.y0 - crop_rect.y0) * px_per_pt_y))
-        ix1 = min(patch_rgb.width, int((rect.x1 - crop_rect.x0) * px_per_pt_x + 0.999))
-        iy1 = min(patch_rgb.height, int((rect.y1 - crop_rect.y0) * px_per_pt_y + 0.999))
+        union_img = Image.frombytes("RGB", (union_pix.width, union_pix.height), union_pix.samples)
+        px_per_pt_x = union_pix.width / max(union_clip.width, 1e-6)
+        px_per_pt_y = union_pix.height / max(union_clip.height, 1e-6)
 
-        inpainted = inpaint_patch_image(
-            patch_rgb,
-            (ix0, iy0, ix1, iy1),
-            page_background_rgb=anchor_bg,
-        )
-        # Update the shared union canvas so overlapping/adjacent patches never re-paste stale ink
-        # and inherit cleanly erased margins from already-processed neighbors.
-        union_img.paste(inpainted, (cx0, cy0))
-        buf = io.BytesIO()
-        inpainted.save(buf, format="PNG")
-        page.insert_image(crop_rect, stream=buf.getvalue(), keep_proportion=False, overlay=True)
-        applied += 1
+        for rect, crop_rect in cluster_targets:
+            cx0 = max(0, min(union_pix.width - 1, int((crop_rect.x0 - union_clip.x0) * px_per_pt_x)))
+            cy0 = max(0, min(union_pix.height - 1, int((crop_rect.y0 - union_clip.y0) * px_per_pt_y)))
+            cx1 = max(cx0 + 1, min(union_pix.width, int((crop_rect.x1 - union_clip.x0) * px_per_pt_x + 0.999)))
+            cy1 = max(cy0 + 1, min(union_pix.height, int((crop_rect.y1 - union_clip.y0) * px_per_pt_y + 0.999)))
+            if cx1 - cx0 < 4 or cy1 - cy0 < 4:
+                continue
+
+            patch_rgb = union_img.crop((cx0, cy0, cx1, cy1))
+            ix0 = max(0, int((rect.x0 - crop_rect.x0) * px_per_pt_x))
+            iy0 = max(0, int((rect.y0 - crop_rect.y0) * px_per_pt_y))
+            ix1 = min(patch_rgb.width, int((rect.x1 - crop_rect.x0) * px_per_pt_x + 0.999))
+            iy1 = min(patch_rgb.height, int((rect.y1 - crop_rect.y0) * px_per_pt_y + 0.999))
+
+            inpainted = inpaint_patch_image(
+                patch_rgb,
+                (ix0, iy0, ix1, iy1),
+                page_background_rgb=anchor_bg,
+            )
+            # Update the shared cluster canvas so overlapping/adjacent patches never re-paste stale ink
+            # and inherit cleanly erased margins from already-processed neighbors.
+            union_img.paste(inpainted, (cx0, cy0))
+            buf = io.BytesIO()
+            inpainted.save(buf, format="PNG")
+            page.insert_image(crop_rect, stream=buf.getvalue(), keep_proportion=False, overlay=True)
+            applied += 1
 
     return applied
 

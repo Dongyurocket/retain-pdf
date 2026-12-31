@@ -7,6 +7,22 @@
 
 ## [Unreleased]
 
+## [lite-v1.0.0] - 2027-01-01
+
+### RetainPDF Lite 独立纯翻译版（双轨发布 · 零覆盖老版 `v5.2.0`）
+
+- **双轨独立发行与更新隔离**：保留 `legacy/v5.2-full` 分支及 `v5.2.0` 为仓库 `Latest`，老版用户不受影响且不会收到推送；`RetainPDF Lite` 使用独立安装身份（`appId: com.wxyhgk.retainpdf.lite`、`productName: RetainPDF Lite`、`userData: %APPDATA%\retain-pdf-lite-desktop`、`RetainPDF-Lite-Windows-1.0.0-Setup.exe`）、独立标签轨（`lite-v*`、`make_latest: "false"`）与独立更新检测，支持与老版 `RetainPDF v5.2.0` 同机并存、零数据覆盖。
+- **聚焦 PDF 排版翻译核心与移除内置知识库/AI 问答**：
+  - **Rust API**：停写 `blocks_fts` 索引，退役 `/api/v1/ai/*`、`/api/v1/search`、`/api/v1/favorites*`、`/api/v1/collections*`、`/api/v1/library/books*` 等馆藏/问答路由（返回结构化 `410 Gone / feature_retired`），保留全部 10 条 PaperQuay HTTP 契约与源文件去重/复译路由；`/api/v1/capabilities` 新增 `edition: "lite"` 与 `ai_service.retired: true`。
+  - **前端与桌面端**：首页收口为上传与任务历史，现代/旧阅读器去除 AI 问答与馆藏收藏入口，保留双栏原译对照、Markdown、区域、批注与下载；桌面端与 Docker 移除 `ai_service` 侧车及 `requirements-ai-service.txt` 打包。
+  - **MCP 与 Skills**：Python / Node / `server.cjs` 统一收敛为 **42 工具**（`readonly` 28 / `standard` 40 / `full` 41 / `full+raw` 42，移除 8 项馆藏/问答工具），优先发现 `retain-pdf-lite-desktop` 并向下兼容 Classic；保留 3 套 Lite Skills（`retainpdf-translate`、`retainpdf-quality-and-rerender`、`retainpdf-ops-and-glossary`），补齐 PaperQuay `v0.14.2+` 预览确认与 `zh-CN` 语言契约，白名单安全退役 `retainpdf-library-and-qa`。
+- **全栈正确性、恢复力与排版/规则修复**：
+  - **成品与规则（B1/§6）**：修复选页双栏 PDF 原译页错配（Rust `--page-map` 穿透 + Python 自动检测与显式映射）、Paddle 父子任务大书 10+1 分块断链与缺页/多行 `dataInfo` 元数据错位、Node MCP 批量 `glob` 跨兄弟目录误选、`rpr_fit` 横向溢出（`overflow_right_pt`）漏报、Direct Typst 矩阵 `\\` 换行破坏、公式占位偏移漂移、金额与数学定界统一、阅读器 Markdown 行内代码/`$5 and $7`/`$a$$b$` 解析、图片说明转义括号重写、术语 `(mode, source, context)` 重复键对齐与正则校验、CJK Extension B–G 宽度估算及大写 `HTTPS://` URL 规范化。
+  - **作业与翻译恢复（B2）**：原子化 `runtime.job_id` 占位与 409 冲突检测、幂等表崩溃恢复、`execution_generation` 取消/重跑代际防覆盖、SQL 分页前过滤（`q`/`job_ids`/`provider`）、组合事件去 10,000 行截断、ZIP 缓存分径与流式 multipart 上传、同文异境去重、尾重试批计数断点 flush、按单元统计术语采用率及 DeepSeek 空流补偿 Token 记账。
+  - **UX、布局与平台交付（B5/B6）**：修复“不使用术语表”误清选页、文件切换进度竞态、能力探测态区分、双栏独立加载与错误重试、本地损坏笔记保护与剪贴板错误提示、RPR↔Typst 分代提交、扫描修补空间聚类防内存膨胀、`.gitattributes` 锁定 `table-agent`/`toc-agent` 提示文件 LF 换行，以及 `docker/Dockerfile.app` Rust builder 补齐编译期资源文件。
+
+[lite-v1.0.0]: https://github.com/Dongyurocket/retain-pdf/releases/tag/lite-v1.0.0
+
 ## [v5.2.0] - 2026-12-22
 
 ### 全权 MCP Server v2 与外部 Agent Skills 体系

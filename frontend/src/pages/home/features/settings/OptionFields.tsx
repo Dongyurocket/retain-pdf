@@ -24,8 +24,14 @@ export function SettingSection({ title, description, badge, actions, children, c
 export function SettingDisclosure({ title, badge, children, className = "" }: {
   title: string; badge?: ReactNode; children: ReactNode; className?: string;
 }) {
-  return <details className={`setting-disclosure ${className}`.trim()}>
-    <summary><span>{title}</span>{badge ? <span className="setting-disclosure-badge">{badge}</span> : null}</summary>
+  const [open, setOpen] = useState(false);
+  return <details
+    className={`setting-disclosure ${className}`.trim()}
+    onToggle={(event) => setOpen((event.currentTarget as HTMLDetailsElement).open)}
+  >
+    <summary aria-expanded={open ? "true" : "false"}>
+      <span>{title}</span>{badge ? <span className="setting-disclosure-badge">{badge}</span> : null}
+    </summary>
     <div className="setting-disclosure-content">{children}</div>
   </details>;
 }

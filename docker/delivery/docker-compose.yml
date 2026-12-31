@@ -2,7 +2,7 @@ name: retainpdf
 
 services:
   app:
-    # 本仓库不发布官方镜像，默认从源码本地构建；也可用 APP_IMAGE 指向自建镜像。
+    # RetainPDF Lite（纯翻译精简版，不含内置 AI 问答侧车）；本仓库不发布官方镜像，默认从源码本地构建。
     image: ${APP_IMAGE:-retainpdf-app:latest}
     build:
       context: ../..

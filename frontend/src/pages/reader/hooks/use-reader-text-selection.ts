@@ -1,4 +1,4 @@
-// 在 PDF 文本层上监听选区，给出浮条位置与创建批注所需字段。
+// 在 PDF 文本层上监听选区，给出浮条位置与创建批注所需字段（支持跨页选区与键盘选区）。
 
 import { useCallback, useEffect, useState } from "react";
 import type { RefObject } from "react";
@@ -7,10 +7,75 @@ import type { ReaderNotePane } from "../annotations/types.js";
 export type ReaderTextSelection = {
   quote: string;
   page: number;
+  endPage?: number;
   pane: ReaderNotePane;
   /** 视口坐标，用于浮条定位 */
   rect: { left: number; top: number; width: number; height: number };
 };
+
+function findPageElementForEndpoint(
+  node: Node | null,
+  offset: number,
+  root: HTMLElement,
+): HTMLElement | null {
+  if (!node) return null;
+  let el: HTMLElement | null =
+    node.nodeType === Node.TEXT_NODE
+      ? node.parentElement
+      : (node as HTMLElement);
+  if (!el) return null;
+
+  const direct = el.closest?.("[data-reader-page]") as HTMLElement | null;
+  if (direct && root.contains(direct)) {
+    return direct;
+  }
+
+  // 若容器是包含多个页槽的祖先节点，按偏移定位子元素上的页节点
+  if (el.childNodes && el.childNodes.length > 0) {
+    const clamped = Math.max(0, Math.min(offset, el.childNodes.length - 1));
+    const child = el.childNodes[clamped] as HTMLElement | null;
+    if (child) {
+      const childEl = child.nodeType === Node.TEXT_NODE ? child.parentElement : child;
+      const fromChild = (
+        childEl?.closest?.("[data-reader-page]")
+        || childEl?.querySelector?.("[data-reader-page]")
+      ) as HTMLElement | null;
+      if (fromChild && root.contains(fromChild)) {
+        return fromChild;
+      }
+    }
+  }
+  return null;
+}
+
+export function resolveSelectionPageContext(
+  range: Pick<Range, "startContainer" | "startOffset" | "endContainer" | "endOffset" | "commonAncestorContainer">,
+  root: HTMLElement,
+): { page: number; endPage?: number; pane: ReaderNotePane } | null {
+  const startPageEl = findPageElementForEndpoint(range.startContainer, range.startOffset, root);
+  const endPageEl = findPageElementForEndpoint(range.endContainer, range.endOffset, root);
+  const fallbackEl = !startPageEl && !endPageEl
+    ? findPageElementForEndpoint(range.commonAncestorContainer, 0, root)
+    : null;
+
+  const primaryEl = startPageEl || endPageEl || fallbackEl;
+  if (!primaryEl) {
+    return null;
+  }
+
+  const startPage = Math.max(1, Math.floor(Number(primaryEl.getAttribute("data-reader-page")) || 1));
+  const endPageRaw = endPageEl
+    ? Math.max(1, Math.floor(Number(endPageEl.getAttribute("data-reader-page")) || startPage))
+    : startPage;
+  const page = Math.min(startPage, endPageRaw);
+  const endPage = Math.max(startPage, endPageRaw);
+  const paneAttr = primaryEl.getAttribute("data-reader-pane");
+  const pane: ReaderNotePane = paneAttr === "translated" ? "translated" : "source";
+
+  return endPage > page
+    ? { page, endPage, pane }
+    : { page, pane };
+}
 
 export function useReaderTextSelection(
   rootRef: RefObject<HTMLElement | null>,
@@ -50,21 +115,11 @@ export function useReaderTextSelection(
         return;
       }
 
-      // 找最近的页节点
-      let node: Node | null = range.commonAncestorContainer;
-      if (node.nodeType === Node.TEXT_NODE) {
-        node = node.parentElement;
-      }
-      const pageEl = (node as HTMLElement | null)?.closest?.(
-        "[data-reader-page]",
-      ) as HTMLElement | null;
-      if (!pageEl || !root.contains(pageEl)) {
+      const pageCtx = resolveSelectionPageContext(range, root);
+      if (!pageCtx) {
         setSelection(null);
         return;
       }
-      const page = Math.max(1, Math.floor(Number(pageEl.getAttribute("data-reader-page")) || 1));
-      const paneAttr = pageEl.getAttribute("data-reader-pane");
-      const pane: ReaderNotePane = paneAttr === "translated" ? "translated" : "source";
 
       const rects = range.getClientRects();
       const last = rects[rects.length - 1] || range.getBoundingClientRect();
@@ -75,8 +130,9 @@ export function useReaderTextSelection(
 
       setSelection({
         quote,
-        page,
-        pane,
+        page: pageCtx.page,
+        ...(pageCtx.endPage ? { endPage: pageCtx.endPage } : {}),
+        pane: pageCtx.pane,
         rect: {
           left: last.left,
           top: last.top,
@@ -93,6 +149,10 @@ export function useReaderTextSelection(
     const onKeyUp = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         clearSelection();
+        return;
+      }
+      if (event.shiftKey || event.key.startsWith("Arrow") || event.key === "Home" || event.key === "End") {
+        window.setTimeout(readSelection, 0);
       }
     };
     const onScroll = () => {

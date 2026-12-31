@@ -182,6 +182,14 @@ pub(super) fn ensure_glossaries_column(
     ensure_table_column(conn, "glossaries", column, column_def)
 }
 
+pub(super) fn ensure_idempotency_keys_column(
+    conn: &Connection,
+    column: &str,
+    column_def: &str,
+) -> Result<()> {
+    ensure_table_column(conn, "idempotency_keys", column, column_def)
+}
+
 fn ensure_table_column(
     conn: &Connection,
     table: &str,

@@ -9,6 +9,8 @@ use regex::{Captures, Regex};
 use reqwest::Client;
 use serde_json::Value;
 
+use crate::ocr_provider::paddle::PaddleProviderError;
+
 static PADDLE_IMAGE_KEY_SRC_RE: OnceLock<Regex> = OnceLock::new();
 static PADDLE_IMAGE_SRC_REWRITE_RE: OnceLock<Regex> = OnceLock::new();
 static PADDLE_CENTERED_IMG_DIV_RE: OnceLock<Regex> = OnceLock::new();
@@ -17,14 +19,39 @@ static PADDLE_IMG_ATTR_RE: OnceLock<Regex> = OnceLock::new();
 
 const PADDLE_BLOCK_ID_STRIDE_PER_PAGE: i64 = 1000;
 
+pub(super) fn validate_paddle_payload_page_count(
+    payload: &Value,
+    expected_pages: usize,
+    trace_id: Option<&str>,
+) -> Result<()> {
+    let returned = payload
+        .get("layoutParsingResults")
+        .and_then(Value::as_array)
+        .map(Vec::len)
+        .unwrap_or(0);
+    if returned < expected_pages {
+        return Err(anyhow::Error::new(PaddleProviderError::invalid_response(
+            "download",
+            format!("Paddle OCR returned {returned} page(s), expected {expected_pages}"),
+            trace_id,
+        )));
+    }
+    Ok(())
+}
+
 pub(super) fn merge_paddle_chunk_payloads(
-    chunks: Vec<(u32, serde_json::Value)>,
-) -> serde_json::Value {
+    chunks: Vec<(u32, u32, serde_json::Value)>,
+) -> Result<serde_json::Value> {
     let mut layout = Vec::new();
     let mut page_metadata = Vec::new();
     let mut chunk_metadata = Vec::new();
     let mut data_info = serde_json::Map::new();
-    for (start_page, mut payload) in chunks {
+    let mut expected_total_pages: usize = 0;
+    let mut data_info_complete = true;
+
+    for (start_page, end_page, mut payload) in chunks {
+        let expected_pages = end_page.saturating_sub(start_page) as usize;
+        expected_total_pages += expected_pages;
         if data_info.is_empty() {
             data_info = payload
                 .get("dataInfo")
@@ -37,6 +64,25 @@ pub(super) fn merge_paddle_chunk_payloads(
             .and_then(serde_json::Value::as_array_mut)
             .map(std::mem::take)
             .unwrap_or_default();
+        if chunk_pages.len() < expected_pages {
+            let trace_id = payload
+                .get("_meta")
+                .and_then(|meta| meta.get("traceId"))
+                .and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty());
+            return Err(anyhow::Error::new(PaddleProviderError::invalid_response(
+                "download",
+                format!(
+                    "Paddle OCR returned {} page(s) for requested pages {}-{} (expected {})",
+                    chunk_pages.len(),
+                    start_page + 1,
+                    end_page,
+                    expected_pages
+                ),
+                trace_id,
+            )));
+        }
+        let returned_pages = chunk_pages.len();
         for (local_index, mut page) in chunk_pages.into_iter().enumerate() {
             let global_index = start_page as usize + local_index;
             if let Some(object) = page.as_object_mut() {
@@ -71,19 +117,37 @@ pub(super) fn merge_paddle_chunk_payloads(
             }
             layout.push(page);
         }
-        if let Some(pages) = payload
+        let chunk_page_meta = payload
             .get("dataInfo")
             .and_then(|info| info.get("pages"))
-            .and_then(serde_json::Value::as_array)
-        {
-            page_metadata.extend(pages.iter().cloned());
+            .and_then(serde_json::Value::as_array);
+        match chunk_page_meta {
+            Some(pages) if pages.len() >= returned_pages => {
+                page_metadata.extend(pages.iter().take(returned_pages).cloned());
+            }
+            Some(pages) => {
+                data_info_complete = false;
+                page_metadata.extend(pages.iter().cloned());
+                for _ in pages.len()..returned_pages {
+                    page_metadata.push(Value::Object(Default::default()));
+                }
+            }
+            None => {
+                data_info_complete = false;
+                for _ in 0..returned_pages {
+                    page_metadata.push(Value::Object(Default::default()));
+                }
+            }
         }
         if let Some(meta) = payload.get("_meta").and_then(serde_json::Value::as_object) {
             chunk_metadata.push(serde_json::Value::Object(meta.clone()));
         }
     }
     data_info.remove("pages");
-    data_info.insert("numPages".to_string(), serde_json::json!(layout.len()));
+    data_info.insert(
+        "numPages".to_string(),
+        serde_json::json!(expected_total_pages.max(layout.len())),
+    );
     data_info.insert("pages".to_string(), serde_json::Value::Array(page_metadata));
     let mut meta = BTreeMap::new();
     meta.insert("source".to_string(), serde_json::json!("paddle_jsonl"));
@@ -96,17 +160,24 @@ pub(super) fn merge_paddle_chunk_payloads(
         serde_json::Value::Array(chunk_metadata),
     );
     meta.insert(
-        "dataInfoComplete".to_string(),
-        serde_json::json!(data_info
-            .get("pages")
-            .and_then(serde_json::Value::as_array)
-            .is_some_and(|pages| pages.len() == layout.len())),
+        "expectedPages".to_string(),
+        serde_json::json!(expected_total_pages),
     );
-    serde_json::json!({
+    meta.insert(
+        "dataInfoComplete".to_string(),
+        serde_json::json!(
+            data_info_complete
+                && data_info
+                    .get("pages")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|pages| pages.len() == layout.len())
+        ),
+    );
+    Ok(serde_json::json!({
         "layoutParsingResults": layout,
         "dataInfo": serde_json::Value::Object(data_info),
         "_meta": meta,
-    })
+    }))
 }
 
 pub(super) async fn materialize_paddle_markdown_artifacts(
@@ -451,5 +522,74 @@ mod tests {
         assert!(root.join("md/images/page-5/imgs/a.png").exists());
 
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn merge_paddle_chunk_payloads_fails_structured_error_on_missing_pages() {
+        let err = merge_paddle_chunk_payloads(vec![(
+            0,
+            10,
+            json!({
+                "layoutParsingResults": [
+                    {"pageIndex": 0}, {"pageIndex": 1}, {"pageIndex": 2},
+                    {"pageIndex": 3}, {"pageIndex": 4}, {"pageIndex": 5},
+                    {"pageIndex": 6}, {"pageIndex": 7}, {"pageIndex": 8}
+                ],
+                "dataInfo": {"pages": []},
+                "_meta": {"traceId": "trace-short"}
+            }),
+        )])
+        .expect_err("short chunk must fail");
+        let provider_err = err
+            .downcast_ref::<PaddleProviderError>()
+            .expect("structured paddle provider error");
+        assert_eq!(
+            provider_err.info().category,
+            crate::ocr_provider::types::OcrErrorCategory::InvalidProviderResponse
+        );
+        assert!(err.to_string().contains("pages 1-10"));
+    }
+
+    #[test]
+    fn merge_paddle_chunk_payloads_preserves_blank_pages_and_aligned_mixed_dimensions() {
+        let merged = merge_paddle_chunk_payloads(vec![
+            (
+                0,
+                2,
+                json!({
+                    "layoutParsingResults": [
+                        {"pageIndex": 0, "prunedResult": {"parsing_res_list": []}},
+                        {"pageIndex": 1, "prunedResult": {"parsing_res_list": [{"global_block_id": 1}]}}
+                    ]
+                }),
+            ),
+            (
+                2,
+                3,
+                json!({
+                    "layoutParsingResults": [
+                        {"pageIndex": 0, "prunedResult": {"parsing_res_list": [{"global_block_id": 2}]}}
+                    ],
+                    "dataInfo": {"pages": [{"width": 842, "height": 595}]}
+                }),
+            ),
+        ])
+        .expect("merged");
+
+        let layouts = merged["layoutParsingResults"].as_array().unwrap();
+        let pages = merged["dataInfo"]["pages"].as_array().unwrap();
+        assert_eq!(layouts.len(), 3);
+        assert_eq!(merged["dataInfo"]["numPages"], 3);
+        assert_eq!(pages.len(), 3);
+        assert_eq!(pages[0], json!({}));
+        assert_eq!(pages[1], json!({}));
+        assert_eq!(pages[2]["width"], 842);
+        assert_eq!(pages[2]["height"], 595);
+        assert_eq!(merged["_meta"]["dataInfoComplete"], false);
+        assert_eq!(layouts[2]["pageIndex"], 2);
+        assert_eq!(
+            layouts[2]["prunedResult"]["parsing_res_list"][0]["global_block_id"],
+            2002
+        );
     }
 }

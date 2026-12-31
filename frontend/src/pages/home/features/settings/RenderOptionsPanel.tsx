@@ -27,7 +27,7 @@ export function RenderOptionFields({ value, onChange, active = true, compact = f
   active?: boolean; compact?: boolean; capability?: CapabilityState;
 }) {
   const ownedCapability = useCapabilities(active && !capability);
-  const { rprAvailable, rprReason } = capability ?? ownedCapability;
+  const { rprAvailable, rprStatus, rprReason, refresh } = capability ?? ownedCapability;
   const isRprEngine = value.engine === "rpr_fit";
   const isRprFontSupported = RPR_SUPPORTED_FONTS.has(`${value.typstFontFamily || ""}`.trim());
   const isAdvancedRenderMode = value.renderMode === "typst" || value.renderMode === "typst_visual";
@@ -54,18 +54,49 @@ export function RenderOptionFields({ value, onChange, active = true, compact = f
     <SettingSection title={compact ? "排版参数" : "核心排版"}>
       <SelectField label="排版引擎" value={value.engine} onChange={(engine) => onChange({ engine })}>
         <option value="typst">Typst（默认，稳定推荐）</option>
-        <option value="rpr_fit" disabled={!rprAvailable}>{`精准排版引擎（实验性${rprAvailable ? "" : "，不可用"}）`}</option>
+        <option value="rpr_fit" disabled={!rprAvailable}>
+          {rprStatus === "available"
+            ? "精准排版引擎（实验性）"
+            : rprStatus === "loading"
+              ? "精准排版引擎（检测中…）"
+              : rprStatus === "error"
+                ? "精准排版引擎（探测失败）"
+                : "精准排版引擎（实验性，不可用）"}
+        </option>
       </SelectField>
-      {!rprAvailable ? <SettingDisclosure
-        title="精准排版引擎未就绪"
-        badge="查看原因"
-        className="render-probe-details"
-      >
-        <p className="credential-dialog-note" role="status">当前使用 Typst。{rprReason}</p>
-      </SettingDisclosure> : <p className="credential-dialog-note" role="status">{rprReason}</p>}
-      {isRprEngine && !rprAvailable
+      {rprStatus === "loading" ? (
+        <p className="credential-dialog-note" role="status" data-rpr-status="loading">{rprReason}</p>
+      ) : rprStatus === "error" ? (
+        <div data-rpr-status="error">
+          <SettingAlert
+            tone="error"
+            action={
+              <button
+                type="button"
+                className="app-button secondary setting-alert-action"
+                onClick={refresh}
+              >
+                重试检测
+              </button>
+            }
+          >
+            能力探测失败：{rprReason}
+          </SettingAlert>
+        </div>
+      ) : rprStatus === "unavailable" ? (
+        <SettingDisclosure
+          title="精准排版引擎未就绪"
+          badge="查看原因"
+          className="render-probe-details"
+        >
+          <p className="credential-dialog-note" role="status" data-rpr-status="unavailable">当前使用 Typst。{rprReason}</p>
+        </SettingDisclosure>
+      ) : (
+        <p className="credential-dialog-note" role="status" data-rpr-status="available">{rprReason}</p>
+      )}
+      {isRprEngine && rprStatus === "unavailable"
         ? <SettingAlert tone="error">当前选择的精准排版引擎尚未就绪，请安装运行环境或切换为 Typst。</SettingAlert> : null}
-      {isRprEngine && rprAvailable
+      {isRprEngine && rprStatus === "available"
         ? <SettingAlert tone="warning">精准排版引擎仅支持思源宋体（非思源宋体将自动回退 Typst）；不支持双语对照与指定页码范围（选页将自动回退 Typst）；底本清理策略与高级文本框收缩参数将被忽略。</SettingAlert> : null}
       <SelectField label="渲染模式" value={value.renderMode} onChange={(renderMode) => onChange({ renderMode })}>
         {RENDER_MODES.map(([mode, label]) => (
@@ -152,7 +183,7 @@ export function RenderOptionsPanel({ active = true }) {
   const [status, setStatus] = useState("");
   const [pending, setPending] = useState(false);
   const capability = useCapabilities(active);
-  const { rprAvailable, rprReason, rprCode, nodeOk, rprAsset, refresh } = capability;
+  const { rprAvailable, rprStatus, rprReason, rprCode, nodeOk, rprAsset, refresh } = capability;
   const nodeNeedsUpgrade = nodeOk === false || ["node_too_old", "node_not_found", "node_not_runnable"].includes(rprCode ?? "");
   useEffect(() => { if (active) { setValue(read()); setStatus(""); } }, [active]);
   const nonDefault = Object.entries(RENDER_DEFAULTS).filter(([key, defaultValue]) => value[key] !== defaultValue).length;
@@ -170,9 +201,9 @@ export function RenderOptionsPanel({ active = true }) {
     <RenderOptionFields value={value} onChange={(patch) => setValue((previous) => ({ ...previous, ...patch }))} active={active} capability={capability} />
     <OptionalAssetInstallControl
       assetId="rpr_fit"
-      active={active}
+      active={active && rprStatus !== "loading"}
       installed={rprAvailable}
-      blocked={nodeNeedsUpgrade}
+      blocked={nodeNeedsUpgrade || rprStatus === "loading" || rprStatus === "error"}
       blockedNotice={nodeNeedsUpgrade ? <SettingAlert>安装精准排版引擎需要 Node 22.8 及以上版本，请升级运行环境后再试。</SettingAlert> : null}
       fallbackAsset={rprAsset}
       onReady={refresh}

@@ -20,9 +20,22 @@ import {
   loadSettings,
   redactSecrets,
   rejectSafeStorageValue,
+  runtimePortsFiles,
 } from "../src/config.mjs";
+import { listMatchingFiles } from "../src/helpers.mjs";
 import { PermissionDeniedError } from "../src/permissions.mjs";
 import { createServer } from "../src/server.mjs";
+
+const RETIRED_KB_QA_TOOLS = new Set([
+  "retainpdf_update_document",
+  "retainpdf_delete_document_or_books",
+  "retainpdf_list_library_books",
+  "retainpdf_manage_collections",
+  "retainpdf_search",
+  "retainpdf_manage_favorites",
+  "retainpdf_reader_chat",
+  "retainpdf_manage_conversations",
+]);
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -135,7 +148,7 @@ test("0. Build single-file server.cjs (< 500 KB, zero runtime dependencies)", as
   assert.ok(bytes < 500 * 1024, `Expected server.cjs < 500 KB, got ${bytes} bytes`);
 });
 
-test("1. Exact 50/50 tool names, parameter schemas, annotations, resources & prompts parity with Python MCP v2", () => {
+test("1. Exact 42/42 Lite tool names, parameter schemas, annotations, resources & prompts parity with Python MCP", () => {
   const pyProbe = spawnSync(
     "python",
     [
@@ -186,10 +199,10 @@ asyncio.run(dump())
   const pyData = JSON.parse(pyProbe.stdout);
 
   for (const [key, profile, allowRawApi, expectedCount] of [
-    ["full", "full", false, 49],
-    ["full_raw", "full", true, 50],
-    ["standard", "standard", true, 47],
-    ["readonly", "readonly", true, 34],
+    ["full", "full", false, 41],
+    ["full_raw", "full", true, 42],
+    ["standard", "standard", true, 40],
+    ["readonly", "readonly", true, 28],
   ]) {
     const { server } = createServer(
       createSettings({ apiBase: "http://127.0.0.1:41000", apiKey: "k", permissionProfile: profile, allowRawApi }),
@@ -201,6 +214,10 @@ asyncio.run(dump())
     const pyByName = new Map(pyData[key].map((t) => [t.name, t]));
     const nodeByName = new Map(nodeTools.map((t) => [t.name, t]));
     assert.deepEqual([...nodeByName.keys()].sort(), [...pyByName.keys()].sort(), `Tool name set mismatch for ${key}`);
+    for (const retired of RETIRED_KB_QA_TOOLS) {
+      assert.equal(nodeByName.has(retired), false, `Retired tool ${retired} must not exist in Node (${key})`);
+      assert.equal(pyByName.has(retired), false, `Retired tool ${retired} must not exist in Python (${key})`);
+    }
 
     if (key === "full_raw") {
       for (const [name, pyTool] of pyByName.entries()) {
@@ -232,12 +249,12 @@ asyncio.run(dump())
 });
 
 test("2. Real stdio JSON-RPC 2.0 handshake on bundled server.cjs across all 4 profiles, resources, prompts, and clean errors", async () => {
-  // Negotiate all 3 protocol versions + check 4 modes
+  // Negotiate all 3 protocol versions + check 4 Lite modes
   const cases = [
-    { name: "full", args: [], env: { RETAINPDF_API_BASE: "http://127.0.0.1:1" }, proto: "2024-11-05", count: 49 },
-    { name: "full+raw", args: ["--allow-raw-api"], env: { RETAINPDF_API_BASE: "http://127.0.0.1:1" }, proto: "2025-03-26", count: 50 },
-    { name: "standard", args: ["--permission-profile", "standard", "--allow-raw-api"], env: { RETAINPDF_API_BASE: "http://127.0.0.1:1" }, proto: "2025-06-18", count: 47 },
-    { name: "readonly", args: ["--permission-profile", "readonly", "--allow-raw-api"], env: { RETAINPDF_API_BASE: "http://127.0.0.1:1" }, proto: "2025-06-18", count: 34 },
+    { name: "full", args: [], env: { RETAINPDF_API_BASE: "http://127.0.0.1:1" }, proto: "2024-11-05", count: 41 },
+    { name: "full+raw", args: ["--allow-raw-api"], env: { RETAINPDF_API_BASE: "http://127.0.0.1:1" }, proto: "2025-03-26", count: 42 },
+    { name: "standard", args: ["--permission-profile", "standard", "--allow-raw-api"], env: { RETAINPDF_API_BASE: "http://127.0.0.1:1" }, proto: "2025-06-18", count: 40 },
+    { name: "readonly", args: ["--permission-profile", "readonly", "--allow-raw-api"], env: { RETAINPDF_API_BASE: "http://127.0.0.1:1" }, proto: "2025-06-18", count: 28 },
   ];
 
   for (const tc of cases) {
@@ -279,12 +296,15 @@ test("2. Real stdio JSON-RPC 2.0 handshake on bundled server.cjs across all 4 pr
           arguments: { job_id: "job-7" },
         });
         assert.ok(p2.result.messages[0].content.text.includes("job-7"));
+        assert.ok(p2.result.messages[0].content.text.includes("diagnostic-only"));
+        assert.ok(p2.result.messages[0].content.text.includes("retainpdf_download_artifact"));
 
         const p3 = await client.request("prompts/get", {
           name: "rerender-layout-tuning",
           arguments: { job_id: "job-7", sample_pages: "2,5" },
         });
         assert.ok(p3.result.messages[0].content.text.includes("create_new_job=false"));
+        assert.ok(p3.result.messages[0].content.text.includes("retainpdf_download_artifact"));
 
         // Calling tool against unreachable port returns isError: true with actionable text and NO stack trace!
         const errCall = await client.request("tools/call", {
@@ -300,8 +320,8 @@ test("2. Real stdio JSON-RPC 2.0 handshake on bundled server.cjs across all 4 pr
       if (tc.name === "readonly") {
         // Mixed tool write action denied cleanly without stack trace
         const permCall = await client.request("tools/call", {
-          name: "retainpdf_manage_collections",
-          arguments: { action: "create", name: "Blocked" },
+          name: "retainpdf_manage_ocr_job",
+          arguments: { job_id: "ocr-1", action: "cancel" },
         });
         assert.equal(permCall.result.isError, true);
         const text = permCall.result.content[0].text;
@@ -314,57 +334,84 @@ test("2. Real stdio JSON-RPC 2.0 handshake on bundled server.cjs across all 4 pr
   }
 });
 
-test("3. Zero-config discovery via runtime-ports.json and automatic port rediscovery on reconnect", async () => {
+test("3. Zero-config discovery prefers RetainPDF Lite runtime-ports.json with Classic fallback and reconnect", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "retainpdf-mcp-disc-"));
-  const portsFile = path.join(tmpDir, "runtime-ports.json");
+  const appDataDir = path.join(tmpDir, "AppData");
+  const liteDir = path.join(appDataDir, "retain-pdf-lite-desktop");
+  const classicDir = path.join(appDataDir, "retain-pdf-desktop");
+  fs.mkdirSync(liteDir, { recursive: true });
+  fs.mkdirSync(classicDir, { recursive: true });
+  const litePortsFile = path.join(liteDir, "runtime-ports.json");
+  const classicPortsFile = path.join(classicDir, "runtime-ports.json");
+
+  // Verify candidate ordering prefers retain-pdf-lite-desktop first on win32
+  const winCandidates = runtimePortsFiles({ APPDATA: appDataDir }, "win32");
+  assert.deepEqual(
+    winCandidates.map((p) => path.basename(path.dirname(p))),
+    ["retain-pdf-lite-desktop", "RetainPDF Lite", "retain-pdf-desktop", "RetainPDF"],
+  );
 
   const srv1 = await startMockServer(({ req, res, url }) => {
     if (url.pathname === "/health") {
       assert.equal(req.headers["x-api-key"], DEFAULT_DESKTOP_API_KEY);
-      return sendJson(res, 200, { code: 0, data: { status: "up", server: "srv1" } });
+      return sendJson(res, 200, { code: 0, data: { status: "up", server: "srv1-lite" } });
     }
     return sendJson(res, 404, { code: 40400, message: "not found" });
   });
 
   const srv2 = await startMockServer(({ res, url }) => {
     if (url.pathname === "/health") {
-      return sendJson(res, 200, { code: 0, data: { status: "up", server: "srv2" } });
+      return sendJson(res, 200, { code: 0, data: { status: "up", server: "srv2-classic" } });
     }
     return sendJson(res, 404, { code: 40400, message: "not found" });
   });
 
   try {
     fs.writeFileSync(
-      portsFile,
+      litePortsFile,
       JSON.stringify({ version: 1, api_port: srv1.port, api_base: srv1.baseUrl }),
       "utf8",
     );
+    fs.writeFileSync(
+      classicPortsFile,
+      JSON.stringify({ version: 1, api_port: srv2.port, api_base: srv2.baseUrl, ai_port: 41998 }),
+      "utf8",
+    );
 
-    const cleanEnv = { RETAINPDF_RUNTIME_PORTS_FILE: portsFile };
-    const settings = await loadSettings([], { discoverNow: true, env: cleanEnv });
+    const dualEnv = process.platform === "win32"
+      ? { APPDATA: appDataDir }
+      : { RETAINPDF_RUNTIME_PORTS_FILE: litePortsFile };
+
+    const settings = await loadSettings([], { discoverNow: true, env: dualEnv });
     assert.equal(settings.apiBase, srv1.baseUrl);
     assert.equal(settings.apiKey, DEFAULT_DESKTOP_API_KEY);
     assert.equal(settings.apiBaseAuto, true);
     assert.equal(settings.permissionProfile, "full");
     assert.equal(settings.allowRawApi, false);
 
-    const client = new RetainPdfClient(settings, { env: cleanEnv });
+    const client = new RetainPdfClient(settings, { env: dualEnv });
     const { registry } = createServer(settings, { client });
 
-    const h1 = await registry.retainpdf_health();
-    assert.equal(h1.server, "srv1");
+    const h1 = await registry.retainpdf_health({ include_ai_probe: true });
+    assert.equal(h1.server, "srv1-lite");
     assert.equal(h1.active_api_base, srv1.baseUrl);
+    assert.equal(h1.status, "up");
+    assert.equal(h1.ai_service.status, "retired");
+    assert.equal(h1.ai_service.retired, true);
+    assert.equal(h1.ai_service.translation_affected, false);
 
-    // Shut down srv1 and switch runtime-ports.json to srv2 -> auto-rediscovery kicks in!
+    // Shut down Lite srv1 -> auto-rediscovery falls back to Classic srv2!
     await srv1.close();
-    fs.writeFileSync(
-      portsFile,
-      JSON.stringify({ version: 1, api_port: srv2.port, api_base: srv2.baseUrl }),
-      "utf8",
-    );
+    if (process.platform !== "win32") {
+      fs.writeFileSync(
+        litePortsFile,
+        JSON.stringify({ version: 1, api_port: srv2.port, api_base: srv2.baseUrl }),
+        "utf8",
+      );
+    }
 
     const h2 = await registry.retainpdf_health();
-    assert.equal(h2.server, "srv2");
+    assert.equal(h2.server, "srv2-classic");
     assert.equal(h2.active_api_base, srv2.baseUrl);
   } finally {
     await srv1.close().catch(() => {});
@@ -493,14 +540,12 @@ test("4. ADR-0008: safe:v1: rejection, secret redaction, credential_ref auto-fil
   }
 });
 
-test("5. Full end-to-end mock HTTP tests: upload, jobs, streaming download + sha256, confirm guards, client-side query, favorites empty block_id, raw API & resources", async () => {
+test("5. Full end-to-end mock HTTP tests: upload, jobs, streaming download + sha256, confirm guards, client-side query, source documents, raw API & resources", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "retainpdf-mcp-e2e-"));
   const pdfFile = path.join(tmpDir, "sample.pdf");
   fs.writeFileSync(pdfFile, Buffer.from("%PDF-1.4\n%%EOF\n"));
   const csvFile = path.join(tmpDir, "terms.csv");
   fs.writeFileSync(csvFile, "source,target\nattention,注意力\n", "utf8");
-  const imgFile = path.join(tmpDir, "shot.png");
-  fs.writeFileSync(imgFile, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
 
   let pollCount = 0;
   const deleteCalls = [];
@@ -612,33 +657,11 @@ test("5. Full end-to-end mock HTTP tests: upload, jobs, streaming download + sha
     if (p === "/api/v1/documents/d1" && m === "GET") {
       return sendJson(res, 200, { code: 0, data: { document_id: "d1", title: "Quantum Hall Effect" } });
     }
-    if (p === "/api/v1/documents/d1" && m === "DELETE") {
-      deleteCalls.push("d1");
-      return sendJson(res, 200, { code: 0, data: { deleted: true } });
+    if (p === "/api/v1/documents/d1/translate" && m === "POST") {
+      return sendJson(res, 200, { code: 0, data: { job_id: "j-doc1", status: "queued" } });
     }
-    if (p === "/api/v1/favorites" && m === "GET") {
-      return sendJson(res, 200, { code: 0, data: { favorites: [{ favorite_id: "fav-1" }] } });
-    }
-    if (p === "/api/v1/favorites" && m === "POST") {
-      const body = JSON.parse(rawBody.toString("utf8"));
-      assert.equal(body.document_id, "d1");
-      assert.equal(body.block_id, "");
-      return sendJson(res, 200, { code: 0, data: { favorite_id: "fav-new", block_id: "" } });
-    }
-    if (p === "/api/v1/favorites/fav-new" && m === "PATCH") {
-      const body = JSON.parse(rawBody.toString("utf8"));
-      assert.deepEqual(body, { note: "" });
-      return sendJson(res, 200, { code: 0, data: { updated: true } });
-    }
-    if (p === "/api/v1/assets" && m === "POST") {
-      assert.ok(String(req.headers["content-type"] || "").includes("multipart/form-data"));
-      return sendJson(res, 200, { code: 0, data: { asset_id: "asset-1" } });
-    }
-    if (p === "/api/v1/ai/ask" && m === "POST") {
-      const body = JSON.parse(rawBody.toString("utf8"));
-      assert.ok(!("llm_api_key" in body));
-      assert.equal(body.force_compress, true);
-      return sendJson(res, 200, { code: 0, data: { answer: "grounded", citations: [] } });
+    if (p === "/api/v1/favorites") {
+      throw new Error("RetainPDF Lite must NEVER call retired /api/v1/favorites");
     }
     if (p === "/api/v1/custom/probe" && m === "GET") {
       return sendJson(res, 200, { code: 0, data: { ok: true, api_key: "sk-secret1234567890" } });
@@ -736,57 +759,14 @@ test("5. Full end-to-end mock HTTP tests: upload, jobs, streaming download + sha
     await registry.retainpdf_delete_glossary({ glossary_id: "g1", confirm: true });
     assert.deepEqual(deleteCalls, ["g1"]);
 
-    // Document delete confirm=false with favorites 409 warning
-    const dryDoc = await registry.retainpdf_delete_document_or_books({
-      document_id: "d1",
-      force: true,
-      confirm: false,
-    });
-    assert.equal(dryDoc.confirmation_required, true);
-    assert.equal(dryDoc.target.favorites_count, 1);
-    assert.ok(dryDoc.warnings.some((w) => w.includes("409")));
-    await registry.retainpdf_delete_document_or_books({ document_id: "d1", confirm: true });
-    assert.deepEqual(deleteCalls, ["g1", "d1"]);
-
-    // retainpdf_list_documents client-side substring query filter
+    // retainpdf_list_documents client-side substring query filter + translate_document
     const filtered = await registry.retainpdf_list_documents({ query: "quantum" });
     assert.equal(filtered.total, 1);
     assert.deepEqual(filtered.documents.map((d) => d.document_id), ["d1"]);
     const byTag = await registry.retainpdf_list_documents({ query: "TEXTBOOK" });
     assert.deepEqual(byTag.documents.map((d) => d.document_id), ["d2"]);
-
-    // retainpdf_manage_favorites empty block_id allowed + note="" clear + asset upload
-    const favCreated = await registry.retainpdf_manage_favorites({
-      action: "create",
-      document_id: "d1",
-      page_idx: 0,
-      block_id: "",
-      quote_text: "Figure 1",
-    });
-    assert.equal(favCreated.favorite_id, "fav-new");
-    await assert.rejects(
-      () => registry.retainpdf_manage_favorites({ action: "update", favorite_id: "fav-new", note: null }),
-      /note is required/,
-    );
-    const favCleared = await registry.retainpdf_manage_favorites({
-      action: "update",
-      favorite_id: "fav-new",
-      note: "",
-    });
-    assert.equal(favCleared.updated, true);
-    const assetUp = await registry.retainpdf_manage_favorites({
-      action: "upload_asset",
-      asset_file_path: imgFile,
-    });
-    assert.equal(assetUp.asset_id, "asset-1");
-
-    // reader_chat omits llm_api_key in zero-config mode
-    const chat = await registry.retainpdf_reader_chat({
-      document_id: "d1",
-      message: "Summary?",
-      force_compress: true,
-    });
-    assert.equal(chat.answer, "grounded");
+    const docTr = await registry.retainpdf_translate_document({ document_id: "d1" });
+    assert.equal(docTr.job_id, "j-doc1");
 
     // Raw API escape hatch: traversal blocked, safe:v1: blocked, redaction works, DELETE gated by confirm
     await assert.rejects(
@@ -806,7 +786,7 @@ test("5. Full end-to-end mock HTTP tests: upload, jobs, streaming download + sha
     const dryRaw = await registry.retainpdf_api_request({ method: "DELETE", path: "/api/v1/custom/item", confirm: false });
     assert.equal(dryRaw.confirmation_required, true);
     await registry.retainpdf_api_request({ method: "DELETE", path: "/api/v1/custom/item", confirm: true });
-    assert.deepEqual(deleteCalls, ["g1", "d1", "raw-item"]);
+    assert.deepEqual(deleteCalls, ["g1", "raw-item"]);
 
     // Raw API disabled by default
     const { registry: disabledReg } = createServer(
@@ -817,7 +797,7 @@ test("5. Full end-to-end mock HTTP tests: upload, jobs, streaming download + sha
       PermissionDeniedError,
     );
 
-    // MCP Resources read
+    // MCP Resources read (documents overview does NOT call /api/v1/favorites or fabricate favorites_count)
     const capRes = await server.readResource("retainpdf://capabilities");
     assert.equal(JSON.parse(capRes.contents[0].text).supports_desktop_credential_ref, true);
     const glRes = await server.readResource("retainpdf://glossaries");
@@ -825,7 +805,9 @@ test("5. Full end-to-end mock HTTP tests: upload, jobs, streaming download + sha
     const jobRes = await server.readResource("retainpdf://jobs/j-1/summary");
     assert.equal(JSON.parse(jobRes.contents[0].text).compact, true);
     const docRes = await server.readResource("retainpdf://documents/d1/overview");
-    assert.equal(JSON.parse(docRes.contents[0].text).favorites_count, 1);
+    const docParsed = JSON.parse(docRes.contents[0].text);
+    assert.deepEqual(docParsed, { document: { document_id: "d1", title: "Quantum Hall Effect" } });
+    assert.equal("favorites_count" in docParsed, false);
   } finally {
     await mock.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -861,7 +843,7 @@ test("6. Electron-as-Node (ELECTRON_RUN_AS_NODE=1) compatibility with bundled se
     client.notify("notifications/initialized", {});
 
     const tools = await client.request("tools/list", {});
-    assert.equal(tools.result.tools.length, 49);
+    assert.equal(tools.result.tools.length, 41);
 
     const resources = await client.request("resources/list", {});
     assert.equal(resources.result.resources.length, 2);
@@ -1021,6 +1003,149 @@ test("7. Additional domains (batch glob, diagnostics, events lane, reader region
     const extraRes = desktopPkg.build.extraResources;
     assert.ok(extraRes.some((e) => e.from === "app/retainpdf-mcp" && e.to === "retainpdf-mcp"));
     assert.ok(extraRes.some((e) => e.from === "app/skills" && e.to === "skills"));
+  } finally {
+    await mock.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("8. Cross-checked Node vs Python batch-translate glob semantics (B1: no empty selected/*.pdf, no sibling leakage)", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "retainpdf-mcp-glob-"));
+  const writePdf = (relPath) => {
+    const full = path.join(tmpDir, relPath);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, Buffer.from("%PDF-1.4\n%%EOF\n"));
+  };
+
+  writePdf("root.pdf");
+  writePdf("selected/one.pdf");
+  writePdf("selected/alpha.pdf");
+  writePdf("selected/sub/two.pdf");
+  writePdf("selected/sub/deep/four.pdf");
+  writePdf("neighbor/three.pdf");
+  fs.mkdirSync(path.join(tmpDir, "empty_dir"), { recursive: true });
+
+  const uploadedNames = [];
+  const mock = await startMockServer(({ req, res, url }) => {
+    if (url.pathname === "/api/v1/capabilities") {
+      return sendJson(res, 200, {
+        code: 0,
+        data: { desktop_credentials: { has_paddle_token: true, has_translation_api_key: true } },
+      });
+    }
+    if (url.pathname === "/api/v1/uploads") {
+      return sendJson(res, 200, { code: 0, data: { upload_id: "up-glob" } });
+    }
+    if (url.pathname === "/api/v1/jobs" && req.method === "POST") {
+      return sendJson(res, 200, { code: 0, data: { job_id: "job-glob", status: "queued" } });
+    }
+    return sendJson(res, 404, { code: 40400, message: "not found" });
+  });
+
+  try {
+    const patterns = [
+      "*.pdf",
+      "selected/*.pdf",
+      "selected\\*.pdf",
+      "./selected/*.pdf",
+      "selected/**/*.pdf",
+      "selected/*/*.pdf",
+      "**/*.pdf",
+    ];
+
+    // Query Python list_matching_files on the exact same temp directory for cross-check!
+    const pyCheck = spawnSync(
+      "python",
+      [
+        "-c",
+        `
+import json, sys
+from pathlib import Path
+sys.path.insert(0, "mcp")
+from retainpdf_mcp.tools.jobs import list_matching_files
+
+root = Path(sys.argv[1]).resolve()
+patterns = json.loads(sys.argv[2])
+out = {}
+for pat in patterns:
+    out[pat] = [p.relative_to(root).as_posix() for p in list_matching_files(root, pat)]
+print(json.dumps(out))
+`,
+        tmpDir,
+        JSON.stringify(patterns),
+      ],
+      { cwd: repoRoot, encoding: "utf8" },
+    );
+    assert.equal(pyCheck.status, 0, `Python glob probe failed: ${pyCheck.stderr}`);
+    const pyMatches = JSON.parse(pyCheck.stdout);
+
+    const expected = {
+      "*.pdf": ["root.pdf"],
+      "selected/*.pdf": ["selected/alpha.pdf", "selected/one.pdf"],
+      "selected\\*.pdf": ["selected/alpha.pdf", "selected/one.pdf"],
+      "./selected/*.pdf": ["selected/alpha.pdf", "selected/one.pdf"],
+      "selected/**/*.pdf": [
+        "selected/alpha.pdf",
+        "selected/one.pdf",
+        "selected/sub/deep/four.pdf",
+        "selected/sub/two.pdf",
+      ],
+      "selected/*/*.pdf": ["selected/sub/two.pdf"],
+      "**/*.pdf": [
+        "neighbor/three.pdf",
+        "root.pdf",
+        "selected/alpha.pdf",
+        "selected/one.pdf",
+        "selected/sub/deep/four.pdf",
+        "selected/sub/two.pdf",
+      ],
+    };
+
+    const { registry } = createServer(
+      createSettings({ apiBase: mock.baseUrl, apiBaseAuto: false, permissionProfile: "full" }),
+    );
+    const resolvedRoot = path.resolve(tmpDir);
+
+    for (const pat of patterns) {
+      const nodeRel = listMatchingFiles(tmpDir, pat).map((p) =>
+        path.relative(resolvedRoot, p).split(path.sep).join("/"),
+      );
+      assert.deepEqual(nodeRel, expected[pat], `Node listMatchingFiles mismatch for '${pat}'`);
+      assert.deepEqual(pyMatches[pat], expected[pat], `Python list_matching_files mismatch for '${pat}'`);
+      assert.deepEqual(nodeRel, pyMatches[pat], `Node vs Python mismatch for '${pat}'`);
+
+      const batch = await registry.retainpdf_batch_translate_pdfs({
+        directory: tmpDir,
+        glob_pattern: pat,
+      });
+      const submittedRel = batch.items.map((item) =>
+        path.relative(resolvedRoot, item.file_path).split(path.sep).join("/"),
+      );
+      assert.equal(batch.failed, 0);
+      assert.deepEqual(submittedRel, expected[pat], `Batch upload mismatch for '${pat}'`);
+      uploadedNames.push(pat);
+    }
+
+    assert.equal(uploadedNames.length, patterns.length);
+
+    // Edge cases: empty dir & invalid traversal pattern
+    assert.deepEqual(listMatchingFiles(path.join(tmpDir, "empty_dir"), "*.pdf"), []);
+    await assert.rejects(
+      () =>
+        registry.retainpdf_batch_translate_pdfs({
+          directory: path.join(tmpDir, "empty_dir"),
+          glob_pattern: "*.pdf",
+        }),
+      /no_files_matched/,
+    );
+    await assert.rejects(
+      () =>
+        registry.retainpdf_batch_translate_pdfs({
+          directory: tmpDir,
+          glob_pattern: "../outside/*.pdf",
+        }),
+      /invalid_glob_pattern/,
+    );
   } finally {
     await mock.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });

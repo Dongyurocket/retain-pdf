@@ -22,10 +22,8 @@ const {
   probePort,
 } = require("./src/main/port-availability");
 const {
-  DEFAULT_AI_PORT,
   DEFAULT_API_PORT,
   DEFAULT_SIMPLE_PORT,
-  resolveAiPortCandidates,
   resolveApiPortCandidates,
   resolveSimplePortCandidates,
 } = require("./src/main/port-plan");
@@ -84,7 +82,6 @@ const mcpIntegration = createMcpIntegration(app, {
   openPath: (targetPath) => shell.openPath(targetPath),
 });
 let backendChild = null;
-let aiServiceChild = null;
 let backendStopping = false;
 let splashWindow = null;
 let usingExternalBackend = false;
@@ -196,40 +193,6 @@ async function getBackendIdentity(apiPort) {
   }
 }
 
-// retainpdf-ai 的 /healthz 无需鉴权，返回 {"ok": true, "version": ...}。
-async function isRetainpdfAiService(port) {
-  try {
-    const payload = await requestJson(`http://127.0.0.1:${port}/healthz`, {}, 1500);
-    return payload?.ok === true;
-  } catch (_err) {
-    return false;
-  }
-}
-
-// AI 口解析：reserved 换候选；listening 时仅当确认是本项目的 retainpdf-ai 才复用，
-// 被无关进程占用同样换候选；全部不可用时返回 null（AI 问答降级为 502，不阻断启动）。
-async function resolveAiServicePort() {
-  const candidates = resolveAiPortCandidates();
-  for (const candidate of candidates) {
-    const probe = await probePort("127.0.0.1", candidate, { canConnectToPort });
-    logDesktop(
-      `[desktop] AI port ${candidate} state=${probe.state}${probe.code ? ` code=${probe.code}` : ""}`,
-    );
-    if (probe.state === "reserved") {
-      continue;
-    }
-    if (probe.state === "listening") {
-      if (await isRetainpdfAiService(candidate)) {
-        return { port: candidate, reuse: true };
-      }
-      logDesktop(`[desktop] AI port ${candidate} is held by an unrelated process; trying next candidate`);
-      continue;
-    }
-    return { port: candidate, reuse: false };
-  }
-  return { port: null, reuse: false };
-}
-
 async function startBundledBackend() {
   updateSplashProgress(18, "正在检查运行文件", "正在校验后端、Python 和脚本资源");
   const backendRoot = resolveBackendRoot();
@@ -244,20 +207,10 @@ async function startBundledBackend() {
   const rustApiRoot = path.join(dataRoot, "rust_api");
   const typstPackagePath = path.join(backendRoot, "typst-packages");
   const typstPackageCachePath = path.join(dataRoot, "typst-package-cache");
-  // 三个端口都动态解析（真实 bind 探测 + 候选回退，见 port-plan.js），
-  // 结果写入 runtime-ports.json 供 MCP 等外部进程发现，并注入前端 apiBase。
+  // 两个端口都动态解析（真实 bind 探测 + 候选回退，见 port-plan.js），
+  // 结果写入 runtime-ports.json 供 MCP 与 PaperQuay 等外部进程发现，并注入前端 apiBase。
   let apiPort = null;
   let simplePort = DEFAULT_SIMPLE_PORT;
-  let aiServicePort = DEFAULT_AI_PORT;
-  let aiServiceReuse = false;
-  // packaged: backend/ai_service；开发未 prepare 时可回退仓库 backend/ai_service
-  let aiServiceRoot = path.join(backendRoot, "ai_service");
-  if (!fs.existsSync(path.join(aiServiceRoot, "retainpdf_ai", "__main__.py"))) {
-    const repoAi = path.join(appRoot, "..", "backend", "ai_service");
-    if (fs.existsSync(path.join(repoAi, "retainpdf_ai", "__main__.py"))) {
-      aiServiceRoot = repoAi;
-    }
-  }
 
   logDesktop(
     [
@@ -269,7 +222,6 @@ async function startBundledBackend() {
       `python=${pythonRuntime.command || "<missing>"}`,
       `pythonHome=${pythonRuntime.bundledHome || "<system>"}`,
       `scriptsDir=${scriptsDir}`,
-      `aiServiceRoot=${aiServiceRoot}`,
       `typst=${typstBin || "<missing>"}`,
       `log=${getDesktopLogPath() || "<unavailable>"}`,
     ].join(" "),
@@ -396,56 +348,13 @@ async function startBundledBackend() {
     logDesktop(`[desktop] reusing existing backend on port ${apiPort}`);
     updateSplashProgress(52, "检测到已有本地服务", "桌面端将直接复用当前后端");
     await waitForPort("127.0.0.1", apiPort, 5000);
-    // 复用的 rust_api 反代目标取决于它自己的启动环境；AI 口仍按候选解析并记录到端口文件。
-    const aiResolution = await resolveAiServicePort();
-    aiServicePort = aiResolution.port || DEFAULT_AI_PORT;
-    aiServiceReuse = aiResolution.reuse;
-    if (aiResolution.port && aiServicePort !== DEFAULT_AI_PORT) {
-      logDesktop(
-        `[desktop] AI service resolved to ${aiServicePort}; reused backend may still proxy to its own configured port`,
-      );
-    }
-    const reuseEnv = buildBackendEnv({
-      nodeBin: process.env.RETAINPDF_NODE_BIN || process.execPath,
-      desktopRuntimeConfig: loadDesktopConfig().desktopRuntimeConfig,
-      apiPort,
-      aiServicePort,
-      aiServiceRoot,
-      backendRoot,
-      bundledFontPath,
-      bundledPythonHome: resolveBundledPythonHome(pythonRuntime.bundledHome),
-      bundledPythonImportPaths: bundledPythonImportPaths(pythonRuntime.bundledHome),
-      bundledTitleBoldFontPath,
-      bundledTypstFontDir,
-      dataRoot,
-      desktopApiKey: DESKTOP_API_KEY,
-      inheritHostPythonPath: !app.isPackaged,
-      pythonRuntime,
-      rustApiRoot,
-      scriptsDir,
-      simplePort,
-      typstBin,
-      typstPackageCachePath,
-      typstPackagePath,
-    });
-    if (aiResolution.port !== null) {
-      await startRetainpdfAiService({
-        aiServicePort,
-        reuse: aiServiceReuse,
-        aiServiceRoot,
-        env: reuseEnv,
-        pythonCommand: pythonRuntime.command,
-      });
-    } else {
-      logDesktopError("[desktop] no bindable AI service port; skipping retainpdf-ai startup");
-    }
     // simple 口归被复用的后端所有，这里如实记为未知。
     writeRuntimePorts(getRuntimePortsPath(), {
       apiPort,
       simplePort: null,
-      aiPort: aiResolution.port,
       appVersion: app.getVersion(),
       dataRoot,
+      edition: "lite",
     });
     updateSplashProgress(92, "本地服务已就绪", "正在加载主界面");
     return;
@@ -477,26 +386,11 @@ async function startBundledBackend() {
     );
   }
 
-  // retainpdf-ai 口同样在启动前解析，结果经 buildBackendEnv 同时喂给 rust_api 反代与 AI 进程，
-  // 两端天然一致。全部不可用时 AI 问答降级为 502，不阻断启动（与现有策略一致）。
-  const aiResolution = await resolveAiServicePort();
-  if (aiResolution.port === null) {
-    logDesktopError("[desktop] no bindable AI service port; AI ask will return 502");
-  } else if (aiResolution.port !== DEFAULT_AI_PORT) {
-    logDesktop(
-      `[desktop] AI service port fell back to ${aiResolution.port} (default ${DEFAULT_AI_PORT} unavailable)`,
-    );
-  }
-  aiServicePort = aiResolution.port || DEFAULT_AI_PORT;
-  aiServiceReuse = aiResolution.reuse;
-
   const bundledPythonHome = resolveBundledPythonHome(pythonRuntime.bundledHome);
   const env = buildBackendEnv({
     nodeBin: process.env.RETAINPDF_NODE_BIN || process.execPath,
     desktopRuntimeConfig: loadDesktopConfig().desktopRuntimeConfig,
     apiPort,
-    aiServicePort,
-    aiServiceRoot,
     backendRoot,
     bundledFontPath,
     bundledPythonHome,
@@ -515,7 +409,7 @@ async function startBundledBackend() {
     typstPackagePath,
   });
 
-  updateSplashProgress(52, "正在启动本地服务", "Rust API 与 AI 服务正在启动");
+  updateSplashProgress(52, "正在启动本地服务", "Rust API 服务正在启动");
   logDesktop(`[desktop] spawning backend: ${backendBin}`);
   backendStartupDiagnostics.reset(backendBin, backendRoot);
   backendChild = spawn(backendBin, [], {
@@ -550,19 +444,6 @@ async function startBundledBackend() {
     dialog.showErrorBox("Rust API worker crashed", detail);
   });
 
-  // retainpdf-ai：与 Rust 同生命周期；LLM key 由前端按请求传入。
-  // 端口全部不可用时跳过启动，避免在注定绑不上的端口上空等就绪超时。
-  // 与 rust_api 并行等待端口就绪，缩短冷启动时间。
-  const aiReadyPromise = aiResolution.port !== null
-    ? startRetainpdfAiService({
-        aiServicePort,
-        reuse: aiServiceReuse,
-        aiServiceRoot,
-        env,
-        pythonCommand: pythonRuntime.command,
-      })
-    : Promise.resolve();
-
   let waitingProgress = 58;
   const waitingTimer = setInterval(() => {
     waitingProgress = Math.min(waitingProgress + 3, 88);
@@ -575,10 +456,7 @@ async function startBundledBackend() {
   const backendReadyTimeoutMs = app.isPackaged ? 90000 : 30000;
   logDesktop(`[desktop] waiting for backend port ${apiPort} timeoutMs=${backendReadyTimeoutMs}`);
   try {
-    await Promise.all([
-      backendStartupDiagnostics.waitForBackendReady("127.0.0.1", apiPort, backendReadyTimeoutMs),
-      aiReadyPromise,
-    ]);
+    await backendStartupDiagnostics.waitForBackendReady("127.0.0.1", apiPort, backendReadyTimeoutMs);
   } finally {
     clearInterval(waitingTimer);
   }
@@ -586,76 +464,17 @@ async function startBundledBackend() {
   writeRuntimePorts(getRuntimePortsPath(), {
     apiPort,
     simplePort,
-    aiPort: aiResolution.port,
     appVersion: app.getVersion(),
     dataRoot,
+    edition: "lite",
   });
   updateSplashProgress(92, "本地服务已就绪", "正在加载主界面");
-}
-
-async function startRetainpdfAiService({
-  aiServicePort,
-  reuse = false,
-  aiServiceRoot,
-  env,
-  pythonCommand,
-}) {
-  if (!fs.existsSync(path.join(aiServiceRoot, "retainpdf_ai", "__main__.py"))) {
-    logDesktopError(`[desktop] retainpdf-ai package missing under ${aiServiceRoot}; AI ask will return 502`);
-    return;
-  }
-
-  // 端口已在启动前经真实 bind 探测解析；healthz 确认过的 retainpdf-ai 直接复用。
-  if (reuse) {
-    logDesktop(`[desktop] AI service port ${aiServicePort} already serves retainpdf-ai; reusing`);
-    return;
-  }
-
-  logDesktop(`[desktop] spawning retainpdf-ai: ${pythonCommand} -m retainpdf_ai (port ${aiServicePort})`);
-  aiServiceChild = spawn(pythonCommand, ["-m", "retainpdf_ai"], {
-    cwd: aiServiceRoot,
-    env,
-    windowsHide: process.platform === "win32",
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-
-  aiServiceChild.stdout.on("data", (chunk) => {
-    const message = `[retainpdf_ai] ${chunk}`;
-    process.stdout.write(message);
-    appendDesktopLog(message.trimEnd());
-  });
-  aiServiceChild.stderr.on("data", (chunk) => {
-    const message = `[retainpdf_ai] ${chunk}`;
-    process.stderr.write(message);
-    appendDesktopLog(message.trimEnd());
-  });
-  const spawnedAiService = aiServiceChild;
-  aiServiceChild.once("exit", (code, signal) => {
-    if (aiServiceChild === spawnedAiService) aiServiceChild = null;
-    if (backendStopping || isQuitting) {
-      return;
-    }
-    logDesktopError(
-      `[desktop] retainpdf-ai exited unexpectedly: code=${code ?? "null"} signal=${signal ?? "null"}`,
-    );
-  });
-
-  const aiReadyTimeoutMs = app.isPackaged ? 60000 : 20000;
-  try {
-    await waitForPort("127.0.0.1", aiServicePort, aiReadyTimeoutMs);
-    logDesktop(`[desktop] retainpdf-ai ready on port ${aiServicePort}`);
-  } catch (error) {
-    // 不阻断主程序：翻译流水线仍可用，仅 AI 问答会 502
-    logDesktopError(
-      `[desktop] retainpdf-ai failed to become ready: ${error && error.message ? error.message : error}`,
-    );
-  }
 }
 
 if (gotSingleInstanceLock) {
   app.whenReady().then(() => {
     setDesktopLogPath(resolveDesktopLogPath());
-    appendDesktopLog("========== RetainPDF desktop startup ==========");
+    appendDesktopLog("========== RetainPDF Lite desktop startup ==========");
     logDesktop(`[desktop] app ready version=${app.getVersion()} packaged=${app.isPackaged} userData=${app.getPath("userData")}`);
     setCloseToTrayHintShown(loadDesktopConfig().closeToTrayHintShown);
     createSplashWindow()
@@ -679,7 +498,7 @@ if (gotSingleInstanceLock) {
           String(error && error.message ? error.message : error),
           desktopLogPath ? `\n完整日志: ${desktopLogPath}` : "",
         ].filter(Boolean).join("\n");
-        dialog.showErrorBox("RetainPDF startup failed", dialogDetail);
+        dialog.showErrorBox("RetainPDF Lite startup failed", dialogDetail);
         app.quit();
       });
   });
@@ -694,17 +513,11 @@ app.on("window-all-closed", () => {
 app.on("before-quit", () => {
   isQuitting = true;
   backendStopping = true;
-  // 端口文件只代表本次运行；退出后由消费者自行 health-check 兑底。
+  // 端口文件只代表本次运行；退出后由消费者自行 health-check 兜底。
   removeRuntimePorts(getRuntimePortsPath());
   // Synchronously terminate whole process trees: plain ChildProcess.kill()
   // only kills the direct child, leaving supervised grandchildren
-  // (ai service, workers) orphaned and holding ports.
-  if (aiServiceChild && !aiServiceChild.killed && aiServiceChild.pid) {
-    killProcessTreeSync(aiServiceChild.pid);
-    aiServiceChild = null;
-  } else {
-    aiServiceChild = null;
-  }
+  // (workers) orphaned and holding ports.
   if (!usingExternalBackend && backendChild && !backendChild.killed && backendChild.pid) {
     killProcessTreeSync(backendChild.pid);
   }
@@ -712,11 +525,10 @@ app.on("before-quit", () => {
 
 const restartBackend = createBackendRestarter({
   isExternal: () => usingExternalBackend,
-  getChildren: () => [aiServiceChild, backendChild],
+  getChildren: () => [backendChild],
   setStopping: (value) => { backendStopping = value; },
   stop: (child) => stopOwnedChild(child, killProcessTreeSync),
   start: async () => {
-    aiServiceChild = null;
     backendChild = null;
     usingExternalBackend = false;
     await startBundledBackend();

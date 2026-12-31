@@ -21,6 +21,7 @@ pub fn reader_metadata_response(
     Ok(ok_json(jobs_facade(deps).reader_metadata_view(job_id)?))
 }
 
+#[allow(dead_code)]
 pub async fn reader_ai_chat_response(
     deps: JobsRouteDeps<'_>,
     job_id: &str,

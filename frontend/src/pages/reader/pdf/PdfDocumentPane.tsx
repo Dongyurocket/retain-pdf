@@ -35,10 +35,14 @@ function readerDevicePixelRatio(): number {
   return Math.max(1, Math.min(dpr, 2));
 }
 
+import type { ReaderPaneLoadState } from "../hooks/use-reader-session.js";
+
 export type PdfDocumentPaneProps = {
   pane: ReaderPaneId;
   url?: string;
   preloadedFile?: ProtectedPdfFile | null;
+  paneState?: ReaderPaneLoadState;
+  onRetry?: () => void;
   userZoom?: number;
   visible?: boolean;
   emptyLabel?: string;
@@ -62,6 +66,8 @@ const PdfDocumentPaneInner = forwardRef<HTMLElement, PdfDocumentPaneProps>(
       pane,
       url = "",
       preloadedFile = null,
+      paneState,
+      onRetry,
       userZoom = 1,
       visible = true,
       emptyLabel = "暂无 PDF",
@@ -78,7 +84,13 @@ const PdfDocumentPaneInner = forwardRef<HTMLElement, PdfDocumentPaneProps>(
     // 渲染期配置 worker，而不是模块顶层：workerSrc 取自宿主注入的 adapters，
     // 模块求值时机由打包器的 chunk 顺序决定，不保证晚于 adapters 注入。
     setupReactPdf();
-    const { file, loading, error: fetchError } = useProtectedPdfFile(url, preloadedFile);
+    const managedBySession = Boolean(paneState);
+    const fallbackFetch = useProtectedPdfFile(managedBySession ? "" : url, preloadedFile);
+    const file = managedBySession ? preloadedFile : fallbackFetch.file;
+    const loading = managedBySession ? paneState!.status === "loading" : fallbackFetch.loading;
+    const fetchError = managedBySession
+      ? (paneState!.status === "error" ? paneState!.error || "PDF 加载失败" : "")
+      : fallbackFetch.error;
     const [numPages, setNumPages] = useState(0);
     const [docError, setDocError] = useState("");
     const [paneEl, setPaneEl] = useState<HTMLElement | null>(null);
@@ -318,13 +330,23 @@ const PdfDocumentPaneInner = forwardRef<HTMLElement, PdfDocumentPaneProps>(
         aria-label={pane === "source" ? "原文 PDF" : "译文 PDF"}
       >
         {showEmpty && !loading ? (
-          <div className="reader-empty reader-react-pdf-empty" data-reader-pdf-empty={pane}>
-            {emptyText}
+          <div className="reader-empty reader-react-pdf-empty" data-reader-pdf-empty={pane} role={fetchError || docError ? "alert" : undefined}>
+            <span>{emptyText}</span>
+            {(fetchError || docError) && onRetry ? (
+              <button
+                type="button"
+                className="app-button secondary reader-pane-retry-btn"
+                data-reader-pane-retry={pane}
+                onClick={onRetry}
+              >
+                重试
+              </button>
+            ) : null}
           </div>
         ) : null}
         {loading ? (
           <div className="reader-empty reader-react-pdf-loading" data-reader-pdf-loading={pane}>
-            正在加载 PDF…
+            {pane === "source" ? "正在加载原文 PDF…" : "正在加载译文 PDF…"}
           </div>
         ) : null}
         {file && !fetchError ? (

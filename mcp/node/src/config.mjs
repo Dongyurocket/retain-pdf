@@ -20,7 +20,8 @@ export const ALLOWLISTED_TRANSLATION_CREDENTIAL_REF = "env:RETAIN_TRANSLATION_AP
 
 export const VALID_PERMISSION_PROFILES = Object.freeze(["full", "standard", "readonly"]);
 
-const USERDATA_DIR_NAMES = ["retain-pdf-desktop", "RetainPDF"];
+// Prefer RetainPDF Lite userData first, falling back to Classic RetainPDF for backward compatibility.
+const USERDATA_DIR_NAMES = ["retain-pdf-lite-desktop", "RetainPDF Lite", "retain-pdf-desktop", "RetainPDF"];
 
 const SECRET_KEY_SUBSTRINGS = [
   "api_key",
@@ -275,6 +276,9 @@ function candidateDesktopExecutables(env = process.env, platform = process.platf
         continue;
       }
       candidates.push(
+        path.join(clean, "Programs", "RetainPDF Lite", "RetainPDF Lite.exe"),
+        path.join(clean, "Programs", "retain-pdf-lite-desktop", "RetainPDF Lite.exe"),
+        path.join(clean, "RetainPDF Lite", "RetainPDF Lite.exe"),
         path.join(clean, "Programs", "RetainPDF", "RetainPDF.exe"),
         path.join(clean, "Programs", "retain-pdf-desktop", "RetainPDF.exe"),
         path.join(clean, "RetainPDF", "RetainPDF.exe"),

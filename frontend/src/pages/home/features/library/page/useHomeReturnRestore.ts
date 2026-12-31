@@ -11,18 +11,25 @@ import {
   type HomeReturnState,
 } from "../../../../../shared/navigation/home-return-state.js";
 
-export function readInitialLibraryTabFromReturn(): string {
-  const state = peekHomeReturnState();
-  const tab = `${state?.activeTab || ""}`;
-  if (
-    tab === "categories"
-    || tab === "favorites"
-    || tab === "library"
-    || tab === "ask"
-  ) {
-    return tab;
+const RETIRED_HOME_TABS = new Set(["categories", "favorites", "ask", "search", "collections"]);
+
+/**
+ * RetainPDF Lite 仅保留任务历史（library）。
+ * 旧返回状态或旧 hash（#ask / #favorites / #categories / #search）统一安全回退到 library。
+ */
+export function normalizeHomeTab(tab?: string | null, hash?: string | null): "library" {
+  const normalizedTab = `${tab || ""}`.trim().toLowerCase();
+  const normalizedHash = `${hash || ""}`.replace(/^#\/?/, "").trim().toLowerCase();
+  if (RETIRED_HOME_TABS.has(normalizedTab) || RETIRED_HOME_TABS.has(normalizedHash)) {
+    return "library";
   }
   return "library";
+}
+
+export function readInitialLibraryTabFromReturn(): "library" {
+  const state = peekHomeReturnState();
+  const hash = typeof window !== "undefined" ? window.location?.hash || "" : "";
+  return normalizeHomeTab(state?.activeTab, hash);
 }
 
 /**

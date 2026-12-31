@@ -3,6 +3,7 @@ name: Release Desktop
 "on":
   push:
     tags:
+      - "lite-v*"
       - "v*"
 
 permissions:
@@ -21,21 +22,40 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Derive version
+      - name: Derive version and edition
         id: version
         shell: pwsh
         run: |
           $refName = "${{ github.ref_name }}"
-          if ([string]::IsNullOrWhiteSpace($refName) -or -not $refName.StartsWith("v")) {
+          if ([string]::IsNullOrWhiteSpace($refName)) {
             throw "release workflow must be triggered by a version tag"
           }
-          $version = $refName.TrimStart("v")
+          if ($refName.StartsWith("lite-v")) {
+            $edition = "lite"
+            $version = $refName.Substring(6)
+            $tag = "lite-v$version"
+            $artifactName = "RetainPDF-Lite-Windows-$version-Setup.exe"
+            $makeLatest = "false"
+            $releaseName = "RetainPDF Lite v$version（纯翻译精简版｜不含知识库与 AI 问答）"
+          } elseif ($refName.StartsWith("v")) {
+            $edition = "classic"
+            $version = $refName.Substring(1)
+            $tag = "v$version"
+            $artifactName = "RetainPDF-Windows-$version-Setup.exe"
+            $makeLatest = "true"
+            $releaseName = "RetainPDF $tag"
+          } else {
+            throw "release workflow must be triggered by a lite-v* or v* tag; got: $refName"
+          }
           if ([string]::IsNullOrWhiteSpace($version)) {
             throw "release version is empty"
           }
-          $tag = "v$version"
+          "edition=$edition" >> $env:GITHUB_OUTPUT
           "tag=$tag" >> $env:GITHUB_OUTPUT
           "version=$version" >> $env:GITHUB_OUTPUT
+          "artifact_name=$artifactName" >> $env:GITHUB_OUTPUT
+          "make_latest=$makeLatest" >> $env:GITHUB_OUTPUT
+          "release_name=$releaseName" >> $env:GITHUB_OUTPUT
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -119,6 +139,8 @@ jobs:
 
       - name: Assemble bundled Python runtime
         shell: pwsh
+        env:
+          RETAIN_PDF_EDITION: ${{ steps.version.outputs.edition }}
         run: |
           $pythonExe = (Get-Command python).Source
           $pythonRoot = Split-Path -Parent $pythonExe
@@ -140,10 +162,14 @@ jobs:
           New-Item -ItemType Directory -Path $sitePackages -Force | Out-Null
           python -m pip install --upgrade pip
           python -m pip install --target $sitePackages -r desktop/requirements-desktop-windows.txt
-          python -m pip install --target $sitePackages -r desktop/requirements-ai-service.txt
           $pythonBundleExe = Join-Path $bundleRoot "python.exe"
           $env:PYTHONPATH = $sitePackages
-          & $pythonBundleExe -c "import requests, fitz, pikepdf, PIL, urllib3, fontTools, fastapi, uvicorn, httpx, pydantic; print('python_bundle_import_check=ok')"
+          if ($env:RETAIN_PDF_EDITION -ne "lite" -and (Test-Path "desktop/requirements-ai-service.txt")) {
+            python -m pip install --target $sitePackages -r desktop/requirements-ai-service.txt
+            & $pythonBundleExe -c "import requests, fitz, pikepdf, PIL, urllib3, fontTools, fastapi, uvicorn, httpx, pydantic; print('python_bundle_import_check=ok')"
+          } else {
+            & $pythonBundleExe -c "import requests, fitz, pikepdf, PIL, urllib3, fontTools; print('python_bundle_import_check=ok')"
+          }
           Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
           Get-ChildItem $bundleRoot | Select-Object Name, Length, LastWriteTime
           $bundleSize = [Math]::Round(((Get-ChildItem $bundleRoot -Recurse -File | Measure-Object -Property Length -Sum).Sum / 1MB), 2)
@@ -178,6 +204,7 @@ jobs:
         shell: pwsh
         env:
           RETAIN_PDF_VERSION: ${{ steps.version.outputs.version }}
+          RETAIN_PDF_EDITION: ${{ steps.version.outputs.edition }}
         run: npm run dist:win32-installer
 
       - name: Show desktop bundle manifest
@@ -198,17 +225,18 @@ jobs:
         shell: pwsh
         env:
           RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          RELEASE_EDITION: ${{ steps.version.outputs.edition }}
         run: |
           $notesPath = Join-Path $env:RUNNER_TEMP "release-notes-$($env:RELEASE_TAG).md"
-          python .github/scripts/extract_release_notes.py --changelog CHANGELOG.md --tag "$($env:RELEASE_TAG)" --output "$notesPath" --repo "${{ github.repository }}"
+          python .github/scripts/extract_release_notes.py --changelog CHANGELOG.md --tag "$($env:RELEASE_TAG)" --edition "$($env:RELEASE_EDITION)" --output "$notesPath" --repo "${{ github.repository }}"
           "path=$notesPath" >> $env:GITHUB_OUTPUT
 
       - name: Upload release assets
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag }}
-          name: RetainPDF ${{ steps.version.outputs.tag }}
+          name: ${{ steps.version.outputs.release_name }}
           body_path: ${{ steps.release_notes.outputs.path }}
+          make_latest: ${{ steps.version.outputs.make_latest }}
           files: |
-            desktop/win/RetainPDF-Windows-${{ steps.version.outputs.version }}-Setup.exe
-
+            desktop/win/${{ steps.version.outputs.artifact_name }}

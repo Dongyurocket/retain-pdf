@@ -52,6 +52,27 @@ impl ResolvedJobSpec {
         }
     }
 
+    pub fn has_explicit_job_id(&self) -> bool {
+        !self.runtime.job_id.trim().is_empty()
+    }
+
+    pub fn validate_explicit_job_id(raw: &str) -> Result<Option<String>, String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        if trimmed.len() > 128
+            || trimmed == "."
+            || trimmed == ".."
+            || trimmed.contains('/')
+            || trimmed.contains('\\')
+            || trimmed.contains('\0')
+        {
+            return Err("runtime.job_id must be a safe single path segment (max 128 chars)".into());
+        }
+        Ok(Some(trimmed.to_string()))
+    }
+
     pub fn resolved_workers(&self) -> i64 {
         if self.translation.workers > 0 {
             return self.translation.workers;

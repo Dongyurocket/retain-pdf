@@ -95,10 +95,7 @@ pub fn update_glossary(
                 .entries
                 .iter()
                 .map(|entry| {
-                    let previous_entry = previous
-                        .entries
-                        .iter()
-                        .find(|old| old.source.trim().eq_ignore_ascii_case(entry.source.trim()));
+                    let previous_entry = find_previous_glossary_entry(&previous.entries, entry);
                     GlossaryEntryInput {
                         source: entry.source.clone(),
                         target: entry
@@ -692,9 +689,9 @@ pub fn merge_glossary_entries(
     overlay_entries: &[GlossaryEntryInput],
 ) -> Vec<GlossaryEntryInput> {
     let mut merged = Vec::with_capacity(base_entries.len() + overlay_entries.len());
-    let mut index_by_key: HashMap<String, usize> = HashMap::new();
+    let mut index_by_key: HashMap<(String, String, String), usize> = HashMap::new();
     for entry in base_entries.iter().chain(overlay_entries.iter()) {
-        let key = glossary_entry_key(&entry.source);
+        let key = glossary_entry_key(entry);
         if let Some(index) = index_by_key.get(&key).copied() {
             merged[index] = entry.clone();
         } else {
@@ -1034,11 +1031,41 @@ fn detect_csv_header(row: &csv::StringRecord) -> Option<GlossaryCsvHeader> {
     detect_csv_header_strings(&cols)
 }
 
+fn find_previous_glossary_entry<'a>(
+    previous: &'a [GlossaryEntryInput],
+    entry: &crate::models::request::GlossaryEntryUpsertInput,
+) -> Option<&'a GlossaryEntryInput> {
+    if entry.match_mode.is_some() || entry.context.is_some() {
+        let probe = GlossaryEntryInput {
+            source: entry.source.clone(),
+            target: String::new(),
+            note: String::new(),
+            level: String::new(),
+            match_mode: entry.match_mode.clone().unwrap_or_default(),
+            context: entry.context.clone().unwrap_or_default(),
+        };
+        let target_key = glossary_entry_key(&probe);
+        if let Some(exact) = previous.iter().find(|old| glossary_entry_key(old) == target_key) {
+            return Some(exact);
+        }
+        return None;
+    }
+    let mut matches = previous
+        .iter()
+        .filter(|old| old.source.trim().eq_ignore_ascii_case(entry.source.trim()));
+    let first = matches.next()?;
+    if matches.next().is_some() {
+        // Ambiguous across multiple contexts/modes; do not guess which entry's metadata to copy.
+        return None;
+    }
+    Some(first)
+}
+
 fn dedupe_glossary_entries(entries: Vec<GlossaryEntryInput>) -> Vec<GlossaryEntryInput> {
     let mut deduped = Vec::with_capacity(entries.len());
-    let mut index_by_key: HashMap<String, usize> = HashMap::new();
+    let mut index_by_key: HashMap<(String, String, String), usize> = HashMap::new();
     for entry in entries {
-        let key = glossary_entry_key(&entry.source);
+        let key = glossary_entry_key(&entry);
         if let Some(index) = index_by_key.get(&key).copied() {
             deduped[index] = entry;
         } else {
@@ -1049,21 +1076,29 @@ fn dedupe_glossary_entries(entries: Vec<GlossaryEntryInput>) -> Vec<GlossaryEntr
     deduped
 }
 
-fn glossary_entry_key(source: &str) -> String {
-    source.trim().to_ascii_lowercase()
+fn glossary_entry_key(entry: &GlossaryEntryInput) -> (String, String, String) {
+    let mode = normalize_glossary_match_mode(&entry.match_mode);
+    let trimmed_source = entry.source.trim();
+    let normalized_source = if mode == "case_insensitive" {
+        trimmed_source.to_ascii_lowercase()
+    } else {
+        trimmed_source.to_string()
+    };
+    let normalized_context = entry.context.trim().to_ascii_lowercase();
+    (mode, normalized_source, normalized_context)
 }
 
 fn count_overridden_entries(
     base_entries: &[GlossaryEntryInput],
     overlay_entries: &[GlossaryEntryInput],
 ) -> usize {
-    let base_keys: HashMap<String, ()> = base_entries
+    let base_keys: HashMap<(String, String, String), ()> = base_entries
         .iter()
-        .map(|entry| (glossary_entry_key(&entry.source), ()))
+        .map(|entry| (glossary_entry_key(entry), ()))
         .collect();
     overlay_entries
         .iter()
-        .filter(|entry| base_keys.contains_key(&glossary_entry_key(&entry.source)))
+        .filter(|entry| base_keys.contains_key(&glossary_entry_key(entry)))
         .count()
 }
 
@@ -1209,7 +1244,7 @@ mod tests {
     }
 
     #[test]
-    fn normalize_glossary_entries_dedupes_and_trims() {
+    fn normalize_glossary_entries_dedupes_by_mode_source_and_context() {
         let entries = normalize_glossary_entries(&[
             GlossaryEntryInput {
                 source: " DNA ".to_string(),
@@ -1224,17 +1259,99 @@ mod tests {
                 target: "DNA".to_string(),
                 note: "override".to_string(),
                 level: "canonical".to_string(),
+                match_mode: "case_insensitive".to_string(),
+                context: "Biology".to_string(),
+            },
+            GlossaryEntryInput {
+                source: "dna".to_string(),
+                target: "DNA-regex".to_string(),
+                note: "regex rule".to_string(),
+                level: "canonical".to_string(),
                 match_mode: "regex".to_string(),
                 context: String::new(),
             },
         ])
         .expect("normalize entries");
 
-        assert_eq!(entries.len(), 1);
+        assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].source, "dna");
         assert_eq!(entries[0].target, "DNA");
-        assert_eq!(entries[0].level, "canonical");
-        assert_eq!(entries[0].match_mode, "regex");
+        assert_eq!(entries[0].match_mode, "case_insensitive");
+        assert_eq!(entries[0].context, "Biology");
+        assert_eq!(entries[1].match_mode, "regex");
+        assert_eq!(entries[1].target, "DNA-regex");
+    }
+
+    #[test]
+    fn glossary_preserves_same_term_with_distinct_contexts_and_case_sensitive_regex() {
+        let state = test_state();
+        let created = create_glossary(
+            state.db.as_ref(),
+            &GlossaryUpsertInput {
+                glossary_id: String::new(),
+                name: "disambiguation".to_string(),
+                description: Some(String::new()),
+                source_lang: Some("en".to_string()),
+                target_lang: Some("zh-CN".to_string()),
+                enabled: Some(true),
+                entries: vec![
+                    GlossaryEntryUpsertInput {
+                        source: "cell".to_string(),
+                        target: Some("电池".to_string()),
+                        note: None,
+                        level: Some("canonical".to_string()),
+                        match_mode: Some("exact".to_string()),
+                        context: Some("battery".to_string()),
+                    },
+                    GlossaryEntryUpsertInput {
+                        source: "cell".to_string(),
+                        target: Some("细胞".to_string()),
+                        note: None,
+                        level: Some("canonical".to_string()),
+                        match_mode: Some("exact".to_string()),
+                        context: Some("biology".to_string()),
+                    },
+                    GlossaryEntryUpsertInput {
+                        source: "[A-Z]+".to_string(),
+                        target: Some("大写".to_string()),
+                        note: None,
+                        level: Some("preferred".to_string()),
+                        match_mode: Some("regex".to_string()),
+                        context: Some(String::new()),
+                    },
+                    GlossaryEntryUpsertInput {
+                        source: "[a-z]+".to_string(),
+                        target: Some("小写".to_string()),
+                        note: None,
+                        level: Some("preferred".to_string()),
+                        match_mode: Some("regex".to_string()),
+                        context: Some(String::new()),
+                    },
+                ],
+                expected_updated_at: None,
+            },
+        )
+        .expect("create glossary");
+
+        let loaded =
+            load_glossary_or_404(state.db.as_ref(), &created.glossary_id).expect("load glossary");
+        assert_eq!(loaded.entries.len(), 4);
+        assert!(loaded
+            .entries
+            .iter()
+            .any(|e| e.source == "cell" && e.context == "battery" && e.target == "电池"));
+        assert!(loaded
+            .entries
+            .iter()
+            .any(|e| e.source == "cell" && e.context == "biology" && e.target == "细胞"));
+        assert!(loaded
+            .entries
+            .iter()
+            .any(|e| e.source == "[A-Z]+" && e.match_mode == "regex"));
+        assert!(loaded
+            .entries
+            .iter()
+            .any(|e| e.source == "[a-z]+" && e.match_mode == "regex"));
     }
 
     #[test]

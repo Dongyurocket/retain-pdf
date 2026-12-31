@@ -60,6 +60,14 @@ export async function readGlossaryFile(file) {
   return { kind: "text", fileName: file.name, ...decoded };
 }
 
+export function glossaryEntryDedupeKey(entry) {
+  const matchMode = `${entry?.match_mode || "exact"}`.trim().toLowerCase() || "exact";
+  const source = `${entry?.source || ""}`.trim();
+  const context = `${entry?.context || ""}`.trim();
+  const sourceKey = matchMode === "case_insensitive" ? source.toLocaleLowerCase() : source;
+  return JSON.stringify([matchMode, sourceKey, context.toLocaleLowerCase()]);
+}
+
 export function mergeGlossaryEntries(current, incoming, mode = "replace") {
   const rows = [];
   const positions = new Map();
@@ -71,7 +79,7 @@ export function mergeGlossaryEntries(current, incoming, mode = "replace") {
       target: `${raw?.target || ""}`.trim(),
       note: `${raw?.note || ""}`.trim(),
       level: `${raw?.level || "preferred"}`,
-      match_mode: `${raw?.match_mode || "exact"}`,
+      match_mode: `${raw?.match_mode || "exact"}`.trim().toLowerCase() || "exact",
       context: `${raw?.context || ""}`.trim(),
     };
     if (!entry.source && !entry.target && !entry.note && !entry.context) continue;
@@ -79,8 +87,7 @@ export function mergeGlossaryEntries(current, incoming, mode = "replace") {
       rows.push(entry);
       continue;
     }
-    const sourceKey = entry.match_mode === "case_insensitive" ? entry.source.toLocaleLowerCase() : entry.source;
-    const key = JSON.stringify([sourceKey, entry.context.toLocaleLowerCase()]);
+    const key = glossaryEntryDedupeKey(entry);
     if (positions.has(key)) {
       rows[positions.get(key)] = entry;
       duplicateCount += 1;

@@ -187,12 +187,9 @@ test("independent AI form saves all fields and notifies both question runtimes w
   } finally { await panel.stop(); document.removeEventListener("retainpdf:credentials-changed", onChange); }
 });
 
-test("main credential save flushes the AI ask draft and keeps both configurations", async () => {
+test("CredentialsWorkbench removes standalone AI ask model settings in Lite while preserving OCR and translation save", async () => {
   localStorage.clear();
   saveBrowserStoredConfig({ modelApiKey: "translation-key", model: "translation-model" });
-  let events = 0;
-  const onChange = () => { events++; };
-  document.addEventListener("retainpdf:credentials-changed", onChange);
   const services = createHomeComposition({
     loadPersistedDeveloperConfig: () => ({}),
     loadPersistedBrowserConfig: () => loadBrowserStoredConfig(),
@@ -200,50 +197,12 @@ test("main credential save flushes the AI ask draft and keeps both configuration
   });
   const panel = await mount(CredentialsWorkbench, {}, services);
   try {
+    assert.equal(document.querySelector("[data-ai-ask-options]"), null, "Lite 设置已移除独立 AI 问答模型配置");
     await input(document.getElementById("browser-paddle-token"), "paddle-key");
     await input(document.getElementById("browser-api-key"), "translation-key");
-    await click(document.querySelector('[data-ai-ask-options] input[type="checkbox"]'));
-    for (const [label, value] of [["模型名称", "ask-main-save"], ["API 密钥", "ask-main-key"],
-      ["基础 API 地址", "https://ask.example/v1"], ["完整请求地址（可选）", "https://ask.example/full"]]) {
-      await input(document.querySelector(`input[aria-label="${label}"]`), value);
-    }
     await click(document.getElementById("browser-credentials-save-btn"));
-    await until(() => loadBrowserStoredConfig().aiAskConfig.model === "ask-main-save");
-    const saved = loadBrowserStoredConfig();
-    assert.equal(saved.modelApiKey, "translation-key", "主保存的翻译配置不被 AI 同步覆盖");
-    assert.deepEqual(saved.aiAskConfig, { useSeparateModel: true, model: "ask-main-save",
-      baseUrl: "https://ask.example/v1", url: "https://ask.example/full", apiKey: "ask-main-key" });
-    assert.ok(events >= 2, "主保存与 AI 同步都应通知凭据变化");
-    assert.match(document.querySelector("[data-ai-ask-options] [role='status']").textContent, /随主保存同步/);
-  } finally {
-    await panel.stop();
-    services.dispose();
-    document.removeEventListener("retainpdf:credentials-changed", onChange);
-    localStorage.clear();
-  }
-});
-
-test("main credential save validation does not flush the AI ask draft", async () => {
-  localStorage.clear();
-  saveBrowserStoredConfig({});
-  const services = createHomeComposition({
-    loadPersistedDeveloperConfig: () => ({}),
-    loadPersistedBrowserConfig: () => loadBrowserStoredConfig(),
-    fetchGlossaries: async () => ({ items: [] }),
-  });
-  const panel = await mount(CredentialsWorkbench, {}, services);
-  try {
-    services.ports.credentialsStatePort.setCredentials({
-      ocrProvider: "paddle", paddleToken: "", mineruToken: "", modelApiKey: "", ocrOptions: {},
-    });
-    await click(document.querySelector('[data-ai-ask-options] input[type="checkbox"]'));
-    await input(document.querySelector('input[aria-label="模型名称"]'), "must-not-save");
-    await click(document.getElementById("browser-credentials-save-btn"));
-    await until(() => document.getElementById("browser-credentials-status").textContent.includes("请填写"));
-    const saved = loadBrowserStoredConfig().aiAskConfig;
-    assert.equal(saved.useSeparateModel, false);
-    assert.equal(saved.model, "");
-    assert.equal(document.body.textContent.includes("已随主保存同步"), false);
+    await until(() => loadBrowserStoredConfig().modelApiKey === "translation-key");
+    assert.equal(loadBrowserStoredConfig().modelApiKey, "translation-key");
   } finally {
     await panel.stop();
     services.dispose();
@@ -278,26 +237,16 @@ test("task options synced badge reacts to credential backfill and clears reset n
   }
 });
 
-test("selection toolbar persists normalized block/page anchors and preserves local annotation action", async () => {
-  const before = globalThis.fetch;
-  const requests = []; let notes = 0;
-  globalThis.fetch = async (url, options = {}) => {
-    if (String(url).endsWith("/reader/regions")) return Response.json({ code: 0, data: { items: [
-      { item_id: "actual-block", source: { page: 2, text: "selected excerpt" } },
-    ] } });
-    requests.push(JSON.parse(options.body)); return Response.json({ code: 0, data: favorite });
-  };
+test("selection toolbar preserves local annotation action and omits retired server favorites write button", async () => {
+  let notes = 0;
   const selection = { page: 2, pane: "source", quote: "selected excerpt",
     rect: { left: 100, top: 200, width: 100, height: 10 } };
   const panel = await mount(ReaderSelectionToolbar, { selection, onAddNote: () => { notes++; }, onDismiss() {} });
   try {
-    await click(button("加入收藏 / 摘录"));
-    assert.equal(requests[0].block_id, "actual-block");
-    assert.equal(requests[0].page_idx, 1); assert.equal(requests[0].job_id, "phase3-job");
-    assert.equal(requests[0].quote_text, selection.quote);
-    await click(button("添加批注")); assert.equal(notes, 1);
-    assert.match(document.body.textContent, /已加入服务端收藏/);
-  } finally { await panel.stop(); globalThis.fetch = before; }
+    assert.equal(button("加入收藏 / 摘录"), undefined, "Lite 阅读器移除服务端收藏写入口");
+    await click(button("添加批注"));
+    assert.equal(notes, 1);
+  } finally { await panel.stop(); }
 });
 
 test("home and reader favorites edit and clear notes in place and delete through server APIs", async () => {
@@ -330,50 +279,24 @@ test("home and reader favorites edit and clear notes in place and delete through
   } finally { globalThis.fetch = before; }
 });
 
-test("home and new reader compress current server conversation using independent AI configuration", async () => {
+test("new reader ask runtime is cleanly retired in Lite without auto-restore or network calls", async () => {
   const before = globalThis.fetch;
-  const asks = [];
-  const detail = { conversation_id: "conv3", head_id: "a", messages: [
-    { message_id: "u", parent_id: null, role: "user", content: "old question", seq: 1 },
-    { message_id: "a", parent_id: "u", role: "assistant", content: "old answer", seq: 2 },
-  ] };
-  saveBrowserStoredConfig({ aiAskConfig: { useSeparateModel: true, apiKey: "ask-key", model: "ask-model", url: "https://ask.example/full" } });
-  globalThis.fetch = async (url, options = {}) => {
-    const path = String(url);
-    if (path.endsWith("/ai/ask")) {
-      asks.push(JSON.parse(options.body));
-      return Response.json({ code: 0, data: { answer: "compressed answer", conversation_id: "conv3" } });
-    }
-    if (path.includes("/documents?")) return Response.json({ code: 0, data: { documents: [{ document_id: "doc-3" }] } });
-    if (path.includes("/conversations?")) return Response.json({ code: 0, data: { conversations: [detail] } });
-    if (path.endsWith("/conversations/conv3")) return Response.json({ code: 0, data: detail });
+  const fetchCalls = [];
+  globalThis.fetch = async (url) => {
+    fetchCalls.push(String(url));
     return Response.json({ code: 0, data: {} });
   };
   try {
-    localStorage.setItem("retainpdf.home.ai.conversation-id.v1", "conv3");
-    let home;
-    function HomeHarness() { home = useHomeAskRuntime(); return null; }
-    const homePanel = await mount(HomeHarness);
-    try {
-      // The hook's storage key is private; switch through its public session API.
-      await act(async () => home.switchSession("conv3"));
-      await until(() => home.messages.length > 0);
-      await act(async () => home.compressHistory());
-      assert.equal(asks.at(-1).force_compress, true);
-      assert.equal(asks.at(-1).llm_url, "https://ask.example/full");
-      assert.equal(asks.at(-1).llm_api_key, "ask-key");
-      assert.equal(asks.at(-1).conversation_id, "conv3");
-    } finally { await homePanel.stop(); }
     let reader;
     function ReaderHarness() { reader = useReaderAskRuntime({ jobId: "phase3-job", enabled: true }); return null; }
     const readerPanel = await mount(ReaderHarness);
     try {
-      await until(() => reader.messages.length === 2);
-      await act(async () => reader.compressHistory());
-      assert.equal(asks.at(-1).force_compress, true);
-      assert.equal(asks.at(-1).job_id, "phase3-job");
-      assert.equal(asks.at(-1).conversation_id, "conv3");
-      assert.equal(asks.at(-1).llm_model, "ask-model");
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
+      assert.equal(reader.retired, true);
+      assert.deepEqual(reader.messages, []);
+      assert.deepEqual(reader.sessions, []);
+      assert.equal(reader.compressHistory(), undefined);
+      assert.deepEqual(fetchCalls, [], "Lite 阅读器不得自动恢复或请求 AI 会话");
     } finally { await readerPanel.stop(); }
   } finally { localStorage.clear(); globalThis.fetch = before; }
 });

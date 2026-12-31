@@ -28,6 +28,9 @@ class TranslationFlushState:
         self._last_progress_emit_at = 0.0
         self._last_progress_emit_completed = 0
         self._last_flush_completed = 0
+        self._applied_batches_since_flush = 0
+        self._applied_batches_tracked = False
+        self.applied_batches_total = 0
         self.flush_count = 0
         self.flushed_page_total = 0
         self.flush_elapsed_ms = 0
@@ -35,6 +38,12 @@ class TranslationFlushState:
 
     def mark_dirty(self, pages: set[int]) -> None:
         self.dirty_pages.update(pages)
+
+    def record_applied_batches(self, count: int = 1) -> None:
+        increment = max(0, int(count))
+        self._applied_batches_tracked = True
+        self._applied_batches_since_flush += increment
+        self.applied_batches_total += increment
 
     def record_progress(self, completed: int, touched_pages: set[int], *, substage: str = "translation_batches") -> None:
         if self.progress_callback is not None:
@@ -49,15 +58,34 @@ class TranslationFlushState:
             self._last_progress_emit_completed = completed
             self.progress_callback(completed, self.total_batches, touched_pages, substage)
 
-    def flush_if_due(self, completed: int, *, label: str) -> None:
-        if completed < self.total_batches and completed - self._last_flush_completed < self.flush_interval:
-            return
-        self.flush(label=label)
-        self._last_flush_completed = completed
+    def flush_if_due(
+        self,
+        completed: int | None = None,
+        *,
+        label: str,
+        applied_batches: int | None = None,
+    ) -> bool:
+        if applied_batches is not None:
+            self.record_applied_batches(applied_batches)
+        if self._applied_batches_tracked:
+            due_by_count = self._applied_batches_since_flush >= self.flush_interval
+        elif completed is not None:
+            due_by_count = completed - self._last_flush_completed >= self.flush_interval
+        else:
+            due_by_count = False
+        due_by_end = completed is not None and completed >= self.total_batches
+        if not (due_by_count or due_by_end):
+            return False
+        flushed = self.flush(label=label)
+        if completed is not None:
+            self._last_flush_completed = completed
+        self._applied_batches_since_flush = 0
+        return flushed
 
-    def flush(self, *, label: str) -> None:
+    def flush(self, *, label: str) -> bool:
         if not self.dirty_pages:
-            return
+            self._applied_batches_since_flush = 0
+            return False
         save_started = time.perf_counter()
         flushed_pages = set(self.dirty_pages)
         page_count = len(flushed_pages)
@@ -74,6 +102,8 @@ class TranslationFlushState:
         if self.flush_callback is not None:
             self.flush_callback(flushed_pages)
         self.dirty_pages.clear()
+        self._applied_batches_since_flush = 0
+        return True
 
     def final_flush(self) -> None:
         self.flush(label="final flush")

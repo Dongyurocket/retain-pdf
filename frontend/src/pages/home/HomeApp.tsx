@@ -1,14 +1,7 @@
-// home 页 React 编排根。
-//
-// 结构对照 partials/main-content.html + dialogs.html 逐区块镜像;顶部只留
-// 品牌 + 图书馆/分类分栏(AppTopBar.jsx,去掉白卡背景);添加/搜索/设置 三样
-// 收进底部一条居中浮动栏(AppBottomBar.jsx,取代早期分离的 AppBottomActions +
-// LibrarySearchDock 两个浮岛)。
-// 其余区块(library-view 网格、status 卡、credentials/glossaries/status-detail 等)
-// 已陆续接上;ReaderDialog 仅导航到 reader.html(无 UI)。
-// 占位自定义元素标签(<recent-jobs-dialog> 等)在新世界不注册定义,惰性无副作用。
+// home 页 React 编排根（RetainPDF Lite：聚焦上传/翻译与最近任务历史）。
+// 已移除 AI 问答、合集、收藏与跨书全文检索浮层；旧 hash/返回态统一回退到任务历史。
 
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { HomeServicesProvider } from "./home-services-context.js";
 import type { HomeServices } from "./composition/types.js";
 import { AppTopBar } from "./features/app-shell/AppTopBar.jsx";
@@ -18,71 +11,56 @@ import { TranslationWorkflowDialog } from "./features/workflow/TranslationWorkfl
 import { PageRangeDialog } from "./features/upload/PageRangeDialog.jsx";
 import {
   RecentJobsLibrary,
-  CategoriesView,
-  FavoritesView,
   BookDetailDialog,
 } from "./features/library/index.js";
-import { HomeAskView } from "./features/home-ask/HomeAskView.js";
 import { CredentialsDialog } from "./features/credentials/CredentialsDialog.jsx";
 import { GlossariesDialog } from "./features/glossaries/GlossariesDialog.jsx";
 import { SettingsHubDialog } from "./features/settings/SettingsHubDialog.jsx";
 import { StatusDetailDialog } from "./features/status-detail/StatusDetailDialog.jsx";
 import { ReaderDialog } from "./features/reader/ReaderDialog.jsx";
 import { SoftReaderHost } from "./features/reader/SoftReaderHost.jsx";
-import { CollectionManageDialog } from "./features/collections/CollectionManageDialog.jsx";
 import { DownloadToastHost } from "../../shared/react/DownloadToastHost.jsx";
 import {
+  normalizeHomeTab,
   readInitialLibraryTabFromReturn,
-  useHomeReturnRestore,
 } from "./features/library/page/useHomeReturnRestore.js";
-// library-search-island 自定义元素的唯一注册点。旧世界由 src/js/components/index.js
-// 兜底 side-effect import 注册;该文件随 cutover 删除后,注册链路断了会导致下方
-// JSX 里的 <library-search-island> 标签渲染成惰性空标签(数据契约上仍在,但搜索
-// 功能静默失效——只有真实浏览器渲染能看出来,jsdom 不会报错)。这里显式接管注册。
-import "../../js/islands/library-search/index.js";
 
 function HomeShell() {
-  // 从阅读器返回时尽量恢复离开前的 tab；否则默认图书馆。
-  const [activeLibraryTab, setActiveLibraryTab] = useState(readInitialLibraryTabFromReturn);
-  const isLibraryTab = activeLibraryTab === "library";
-  const isCategoriesTab = activeLibraryTab === "categories";
-  const isFavoritesTab = activeLibraryTab === "favorites";
-  const isAskTab = activeLibraryTab === "ask";
-  // #31 批量选择工具栏和底部栏都固定在底部居中,批量模式期间底部栏用 CSS
-  // 隐藏(不卸载——搜索 input 卸载会让 library-search-island 的引用失效)让位
-  // 给批量工具栏,两者不同时可见。
+  const [activeLibraryTab, setActiveLibraryTabState] = useState(readInitialLibraryTabFromReturn);
+  // 批量选择工具栏与底部栏共用单一真相：切换视图或退出批量时底部栏稳定恢复。
   const [batchModeActive, setBatchModeActive] = useState(false);
 
-  // 合集/收藏/AI tab：视图挂载即可尝试恢复 panel 滚动（图书馆由 RecentJobsLibrary 在有列表后恢复）
-  useHomeReturnRestore(isCategoriesTab || isFavoritesTab || isAskTab);
+  const handleTabChange = useCallback((nextTab: string) => {
+    const resolved = normalizeHomeTab(nextTab);
+    setBatchModeActive(false);
+    setActiveLibraryTabState(resolved);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") {
+      return undefined;
+    }
+    const onHashChange = () => {
+      const resolved = normalizeHomeTab("", window.location?.hash || "");
+      setBatchModeActive(false);
+      setActiveLibraryTabState(resolved);
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
 
   return (
     <>
       <main id="app-shell" className="page app-shell" data-home-spa="">
-        <AppTopBar activeTab={activeLibraryTab} onTabChange={setActiveLibraryTab} />
+        <AppTopBar activeTab={activeLibraryTab} onTabChange={handleTabChange} />
         <MockModeBanner />
-        {/* 纸心舞台：材质/比例层级（非传统符号拼贴）；侧栏筛选暂不做 */}
+        {/* 纸心舞台：上传/翻译与最近任务历史 */}
         <div className="home-paper-stage">
-          {isLibraryTab ? (
-            <>
-              <RecentJobsLibrary {...({ onBatchModeChange: setBatchModeActive } as any)} />
-              <AppBottomBar showSearch hidden={batchModeActive} />
-              <library-search-island></library-search-island>
-            </>
-          ) : isCategoriesTab ? (
-            <>
-              <CategoriesView />
-              <AppBottomBar showSearch={false} />
-            </>
-          ) : isFavoritesTab ? (
-            <>
-              <FavoritesView />
-              <AppBottomBar showSearch={false} />
-            </>
-          ) : isAskTab ? (
-            // AI 对话不挂底部「上传 / 设置」浮栏，避免压住输入区
-            <HomeAskView />
-          ) : null}
+          <RecentJobsLibrary
+            batchMode={batchModeActive}
+            onBatchModeChange={setBatchModeActive}
+          />
+          <AppBottomBar showSearch hidden={batchModeActive} />
         </div>
         <button id="open-query-btn" type="button" className="secondary hidden" aria-hidden="true">最近任务</button>
         {/* 3b 占位:最近任务对话框 */}
@@ -100,7 +78,6 @@ function HomeShell() {
       <ReaderDialog />
       {/* 软打开阅读器：全屏层，主页不卸载（关 × 不刷新） */}
       <SoftReaderHost />
-      <CollectionManageDialog />
       <BookDetailDialog />
       <DownloadToastHost />
     </>

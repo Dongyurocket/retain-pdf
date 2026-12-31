@@ -9,10 +9,10 @@ use super::super::query::load_supported_job;
 use super::paths::safe_markdown_image_path;
 use super::{FileDownload, MarkdownDownload, QueryJobsDeps};
 
-// 匹配 ![alt](images/...)，路径内可含空格；可选 "title"/'title'、尖括号、./ 前缀
+// 匹配 ![alt](images/...)，alt 支持反斜杠转义（如 Fig \[A\]），路径内可含空格；
+// 可选 "title"/'title'、尖括号、./ 前缀。
 // path 用贪婪 [^)>\n]+；title 必须带引号，避免把 `chart a.png` 的空格误当 title 分隔
-const MARKDOWN_IMAGE_LINK_RE: &str =
-    r#"!\[([^\]]*)\]\(\s*<?((?:\./)?images/[^)>\n]+)>?(?:[ \t]+(?:"[^"]*"|'[^']*'))?\s*\)"#;
+const MARKDOWN_IMAGE_LINK_RE: &str = r#"!\[((?:\\[^\n]|[^\]\\\n])*)\]\(\s*<?((?:\./)?images/[^)>\n]+)>?(?:[ \t]+(?:"[^"]*"|'[^']*'))?\s*\)"#;
 // HTML: 分单/双引号（regex crate 不支持 backref）
 const HTML_IMAGE_SRC_DQ_RE: &str =
     r#"(?i)(<img\b[^>]*?\bsrc\s*=\s*")((?:\./)?images/[^"]+)(")"#;
@@ -219,4 +219,31 @@ fn percent_encode_path_segment(segment: &str) -> String {
         }
     }
     encoded
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rewrite_markdown_image_links_to_absolute_urls;
+
+    #[test]
+    fn rewrites_markdown_image_links_with_escaped_brackets_in_alt_text() {
+        let md = "Before ![Fig \\[A\\]](images/page-1/imgs/a.png) and ![Plain](images/b.png) after.";
+        let rewritten =
+            rewrite_markdown_image_links_to_absolute_urls(md, "job-1", "http://127.0.0.1:41000");
+        assert_eq!(
+            rewritten,
+            "Before ![Fig \\[A\\]](http://127.0.0.1:41000/api/v1/jobs/job-1/markdown/images/page-1/imgs/a.png) and ![Plain](http://127.0.0.1:41000/api/v1/jobs/job-1/markdown/images/b.png) after."
+        );
+    }
+
+    #[test]
+    fn rewrites_markdown_image_links_with_multiple_escaped_brackets_and_title() {
+        let md = r#"![Fig \[1\] & \[2\]](images/page-2/chart a.png "caption")"#;
+        let rewritten =
+            rewrite_markdown_image_links_to_absolute_urls(md, "job-2", "http://127.0.0.1:41000");
+        assert_eq!(
+            rewritten,
+            r#"![Fig \[1\] & \[2\]](http://127.0.0.1:41000/api/v1/jobs/job-2/markdown/images/page-2/chart%20a.png)"#
+        );
+    }
 }

@@ -125,4 +125,67 @@ impl Db {
         }
         Ok(events)
     }
+
+    /// Reads all events for a job alongside their monotonic SQLite `rowid`,
+    /// avoiding silent row-count truncation for long-running jobs.
+    pub fn list_all_job_events_with_rowids(
+        &self,
+        job_id: &str,
+    ) -> Result<Vec<(i64, JobEventRecord)>> {
+        let conn = self.connect()?;
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT
+                job_id, seq, ts, level, stage, stage_detail, provider, provider_stage,
+                event, event_type, progress_current, progress_total, payload_json,
+                retry_count, elapsed_ms, message, rowid
+            FROM events
+            WHERE job_id = ?1
+            ORDER BY seq ASC
+            "#,
+        )?;
+        let rows = stmt.query_map(params![job_id], |row| {
+            let record = row_to_job_event(row)?;
+            let rowid: i64 = row.get(16)?;
+            Ok((rowid, record))
+        })?;
+        let mut events = Vec::new();
+        for row in rows {
+            events.push(row?);
+        }
+        Ok(events)
+    }
+
+    /// Reads only the most recent `tail_limit` events for a job (returned in
+    /// ascending `seq` order) so listing projections stay O(1) per job.
+    pub fn list_recent_job_events_with_rowids(
+        &self,
+        job_id: &str,
+        tail_limit: u32,
+    ) -> Result<Vec<(i64, JobEventRecord)>> {
+        let conn = self.connect()?;
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT
+                job_id, seq, ts, level, stage, stage_detail, provider, provider_stage,
+                event, event_type, progress_current, progress_total, payload_json,
+                retry_count, elapsed_ms, message, rowid
+            FROM events
+            WHERE job_id = ?1
+            ORDER BY seq DESC
+            LIMIT ?2
+            "#,
+        )?;
+        let rows = stmt.query_map(params![job_id, tail_limit as i64], |row| {
+            let record = row_to_job_event(row)?;
+            let rowid: i64 = row.get(16)?;
+            Ok((rowid, record))
+        })?;
+        let mut events = Vec::new();
+        for row in rows {
+            events.push(row?);
+        }
+        events.reverse();
+        Ok(events)
+    }
 }

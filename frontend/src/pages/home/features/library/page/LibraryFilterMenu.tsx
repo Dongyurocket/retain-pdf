@@ -19,24 +19,38 @@ export function LibraryFilterMenu({
   statusCounts = {},
 }) {
   const [open, setOpen] = useState(false);
-  const ref = useRef(null);
+  const ref = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
   const activeCount = (statusFilter !== "all" ? 1 : 0) + (tagFilter ? 1 : 0);
 
   useEffect(() => {
     if (!open) return undefined;
-    function onDown(event) {
-      if (ref.current && !ref.current.contains(event.target)) {
+    function onDown(event: MouseEvent) {
+      if (ref.current && !ref.current.contains(event.target as Node)) {
         setOpen(false);
       }
     }
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setOpen(false);
+        triggerRef.current?.focus?.();
+      }
+    }
     document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
   }, [open]);
 
   function Pill({ active, onClick, children }) {
     return (
       <button
         type="button"
+        role="option"
+        aria-selected={active ? "true" : "false"}
         onClick={onClick}
         className={cn(
           "inline-flex items-center rounded-full border px-3 py-1 text-xs transition active:scale-95",
@@ -49,7 +63,10 @@ export function LibraryFilterMenu({
   return (
     <div className="relative" ref={ref}>
       <button
+        ref={triggerRef}
         type="button"
+        aria-expanded={open ? "true" : "false"}
+        aria-haspopup="listbox"
         onClick={() => setOpen((v) => !v)}
         className={cn(
           "inline-flex h-8 items-center gap-1 rounded-full px-3 text-xs transition active:scale-95",
@@ -66,7 +83,7 @@ export function LibraryFilterMenu({
         // 展开(origin-top-right),不从 scale(0) 凭空出现(emil-design-eng skill)。
         <div className="absolute right-0 z-30 mt-2 w-64 origin-top-right rounded-2xl border border-border bg-paper p-4 shadow-[0_16px_40px_color-mix(in_srgb,var(--shadow-color)_16%,transparent)] transition-[opacity,transform] duration-150 ease-[var(--ease-out)] starting:scale-95 starting:opacity-0">
           <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">翻译状态</p>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap gap-2" role="listbox" aria-label="翻译状态筛选">
             {STATUS_FILTERS.map((s) => (
               <Pill key={s.value} active={statusFilter === s.value} onClick={() => setStatusFilter(s.value)}>
                 {s.label}{s.value !== "all" && statusCounts[s.value] ? ` ${statusCounts[s.value]}` : ""}
@@ -77,7 +94,7 @@ export function LibraryFilterMenu({
           {tags.length ? (
             <>
               <p className="mb-2 mt-4 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">标签</p>
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap gap-2" role="listbox" aria-label="标签筛选">
                 <Pill active={!tagFilter} onClick={() => setTagFilter("")}>全部</Pill>
                 {tags.map((t) => (
                   <Pill key={t} active={tagFilter === t} onClick={() => setTagFilter(tagFilter === t ? "" : t)}>{t}</Pill>

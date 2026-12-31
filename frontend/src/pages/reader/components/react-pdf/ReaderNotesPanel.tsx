@@ -9,6 +9,8 @@ export type ReaderNotesPanelProps = {
   open: boolean;
   groups: Array<{ page: number; items: ReaderNote[] }>;
   count: number;
+  storageError?: string;
+  exportError?: string;
   onClose: () => void;
   onJump: (note: ReaderNote) => void;
   onUpdateNote: (id: string, note: string) => void;
@@ -99,6 +101,8 @@ export function ReaderNotesPanel({
   open,
   groups,
   count,
+  storageError = "",
+  exportError = "",
   onClose,
   onJump,
   onUpdateNote,
@@ -137,6 +141,16 @@ export function ReaderNotesPanel({
         </>
       )}
     >
+      {storageError ? (
+        <p className="reader-notes-alert" role="alert" data-reader-notes-storage-error="">
+          {storageError}
+        </p>
+      ) : null}
+      {exportError ? (
+        <p className="reader-notes-alert" role="alert" data-reader-notes-export-error="">
+          {exportError}
+        </p>
+      ) : null}
       {count === 0 ? (
         <p className="reader-notes-empty">
           暂无批注。在 PDF 上拖选文字，点「添加批注」。

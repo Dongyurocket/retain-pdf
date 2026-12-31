@@ -1,9 +1,9 @@
 // React 阅读会话：
 // 1) 解析 job/document → URL
-// 2) 整文件下载完原文/译文 PDF（遮罩不关）
-// 3) 再展示阅读器；可见页渲染等优化在显示之后进行
+// 2) 原文/译文 PDF 各自独立下载、独立就绪/失败/重试（不再用 Promise.all 互相拖死）
+// 3) 任一栏就绪即解除全局遮罩，慢译文期间可先读原文，单栏失败可原地重试
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   loadProtectedPdfFile,
   type ProtectedPdfFile,
@@ -16,7 +16,6 @@ import {
   defaultReaderDataPort,
   defaultReaderPageConfigPort,
   resolveReaderDocumentId,
-  resolveReaderJobId,
   resolveReaderArtifactUrl,
   resolveReaderSourcePdf,
   resolveReaderTranslatedPdfUrl,
@@ -24,6 +23,13 @@ import {
 } from "../external.js";
 
 export type ReaderMode = "source" | "translated" | "compare";
+
+export type ReaderPaneStatus = "idle" | "loading" | "ready" | "error";
+
+export type ReaderPaneLoadState = {
+  status: ReaderPaneStatus;
+  error: string;
+};
 
 /** 与 legacy ReaderDownloadMenu 相同的下载上下文 */
 export type ReaderDownloadContext = {
@@ -45,10 +51,13 @@ export type ReaderSessionState = {
   setMode: (mode: ReaderMode) => void;
   sourceUrl: string;
   translatedUrl: string;
-  /** 预下载完成的 PDF 字节；展示前已就绪 */
+  /** 预下载完成的 PDF 字节；每栏独立管理 */
   sourceFile: ProtectedPdfFile | null;
   translatedFile: ProtectedPdfFile | null;
-  /** 下载完成、可以挂载 Document */
+  sourceState: ReaderPaneLoadState;
+  translatedState: ReaderPaneLoadState;
+  retryPane: (pane: "source" | "translated") => void;
+  /** URL 已解析、可挂载双栏（允许其中一栏仍在加载或失败） */
   assetsReady: boolean;
   boot: {
     loading: boolean;
@@ -61,6 +70,58 @@ export type ReaderSessionState = {
   title: string;
   download: ReaderDownloadContext;
 };
+
+/** Pure helper: compute global boot state from independent pane states. */
+export function resolveSessionBootFromPanes(input: {
+  sourceUrl: string;
+  translatedUrl: string;
+  sourceState: ReaderPaneLoadState;
+  translatedState: ReaderPaneLoadState;
+}): { loading: boolean; failed: boolean; percent: number; text: string; stage: string } {
+  const hasSource = Boolean(input.sourceUrl);
+  const hasTranslated = Boolean(input.translatedUrl);
+  const declaredStates: ReaderPaneLoadState[] = [];
+  if (hasSource) declaredStates.push(input.sourceState);
+  if (hasTranslated) declaredStates.push(input.translatedState);
+
+  if (declaredStates.length === 0) {
+    return {
+      loading: false,
+      failed: true,
+      percent: 100,
+      text: READER_PROGRESS_COPY.failed,
+      stage: "failed",
+    };
+  }
+  const anyReady = declaredStates.some((s) => s.status === "ready");
+  if (anyReady) {
+    return {
+      loading: false,
+      failed: false,
+      percent: 100,
+      text: READER_PROGRESS_COPY.ready,
+      stage: "ready",
+    };
+  }
+  const allError = declaredStates.every((s) => s.status === "error");
+  if (allError) {
+    const firstError = declaredStates.find((s) => s.error)?.error || "PDF 下载失败，请重试";
+    return {
+      loading: false,
+      failed: true,
+      percent: 100,
+      text: firstError,
+      stage: "failed",
+    };
+  }
+  return {
+    loading: true,
+    failed: false,
+    percent: 45,
+    text: hasSource && !hasTranslated ? "正在下载原文 PDF…" : "正在下载 PDF…",
+    stage: "download",
+  };
+}
 
 /** Keep body `reader-mode-*` in sync (legacy CSS + chrome). */
 function applyBodyReaderMode(mode: ReaderMode) {
@@ -123,6 +184,8 @@ function postProgress({
 
 type BootState = ReaderSessionState["boot"];
 
+const IDLE_PANE_STATE: ReaderPaneLoadState = { status: "idle", error: "" };
+
 function setBootProgress(
   setBoot: (value: BootState | ((prev: BootState) => BootState)) => void,
   percent: number,
@@ -152,6 +215,8 @@ export function useReaderSession(): ReaderSessionState {
   const [translatedUrl, setTranslatedUrl] = useState("");
   const [sourceFile, setSourceFile] = useState<ProtectedPdfFile | null>(null);
   const [translatedFile, setTranslatedFile] = useState<ProtectedPdfFile | null>(null);
+  const [sourceState, setSourceState] = useState<ReaderPaneLoadState>(IDLE_PANE_STATE);
+  const [translatedState, setTranslatedState] = useState<ReaderPaneLoadState>(IDLE_PANE_STATE);
   const [assetsReady, setAssetsReady] = useState(false);
   const [title, setTitle] = useState("");
   const [jobPayload, setJobPayload] = useState<Record<string, unknown> | null>(null);
@@ -163,6 +228,94 @@ export function useReaderSession(): ReaderSessionState {
     stage: "progress",
     failed: false,
   });
+
+  const urlsRef = useRef({ sourceUrl: "", translatedUrl: "" });
+  const paneStateRef = useRef({
+    source: IDLE_PANE_STATE,
+    translated: IDLE_PANE_STATE,
+  });
+  const paneTokensRef = useRef({ source: 0, translated: 0 });
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const syncBootFromPanes = useCallback(() => {
+    const resolved = resolveSessionBootFromPanes({
+      sourceUrl: urlsRef.current.sourceUrl,
+      translatedUrl: urlsRef.current.translatedUrl,
+      sourceState: paneStateRef.current.source,
+      translatedState: paneStateRef.current.translated,
+    });
+    setBoot(resolved);
+    postProgress({ percent: resolved.percent, text: resolved.text, stage: resolved.stage });
+  }, []);
+
+  const fetchPane = useCallback(async (pane: "source" | "translated", url: string) => {
+    const trimmed = `${url || ""}`.trim();
+    const token = ++paneTokensRef.current[pane];
+    const setFile = pane === "source" ? setSourceFile : setTranslatedFile;
+    const setState = pane === "source" ? setSourceState : setTranslatedState;
+
+    if (!trimmed) {
+      paneStateRef.current[pane] = IDLE_PANE_STATE;
+      setFile(null);
+      setState(IDLE_PANE_STATE);
+      return;
+    }
+
+    const loadingState: ReaderPaneLoadState = { status: "loading", error: "" };
+    paneStateRef.current[pane] = loadingState;
+    setFile(null);
+    setState(loadingState);
+    syncBootFromPanes();
+
+    try {
+      const file = await loadProtectedPdfFile(trimmed, defaultReaderDataPort.fetchProtected);
+      if (!mountedRef.current || paneTokensRef.current[pane] !== token) {
+        return;
+      }
+      if (!file) {
+        const errState: ReaderPaneLoadState = {
+          status: "error",
+          error: pane === "source" ? "原文 PDF 不可用" : "译文 PDF 不可用",
+        };
+        paneStateRef.current[pane] = errState;
+        setFile(null);
+        setState(errState);
+        syncBootFromPanes();
+        return;
+      }
+      const readyState: ReaderPaneLoadState = { status: "ready", error: "" };
+      paneStateRef.current[pane] = readyState;
+      setFile(file);
+      setState(readyState);
+      setAssetsReady(true);
+      syncBootFromPanes();
+    } catch (err) {
+      if (!mountedRef.current || paneTokensRef.current[pane] !== token) {
+        return;
+      }
+      const message = err instanceof Error && err.message
+        ? err.message
+        : (pane === "source" ? "原文 PDF 下载失败" : "译文 PDF 下载失败");
+      const errState: ReaderPaneLoadState = { status: "error", error: message };
+      paneStateRef.current[pane] = errState;
+      setFile(null);
+      setState(errState);
+      syncBootFromPanes();
+    }
+  }, [syncBootFromPanes]);
+
+  const retryPane = useCallback((pane: "source" | "translated") => {
+    const url = pane === "source" ? urlsRef.current.sourceUrl : urlsRef.current.translatedUrl;
+    if (!url) return;
+    void fetchPane(pane, url);
+  }, [fetchPane]);
 
   const setMode = useCallback((next: ReaderMode) => {
     if (sourceOnly && next !== "source") {
@@ -185,28 +338,16 @@ export function useReaderSession(): ReaderSessionState {
   useEffect(() => {
     let cancelled = false;
 
-    async function downloadOne(
-      url: string,
-      label: string,
-      percentStart: number,
-      percentEnd: number,
-    ): Promise<ProtectedPdfFile | null> {
-      if (!url) {
-        return null;
-      }
-      setBootProgress(setBoot, percentStart, label, "download");
-      const file = await loadProtectedPdfFile(url, defaultReaderDataPort.fetchProtected);
-      if (cancelled) {
-        return null;
-      }
-      setBootProgress(setBoot, percentEnd, label, "download");
-      return file;
-    }
-
     async function load() {
+      paneTokensRef.current.source += 1;
+      paneTokensRef.current.translated += 1;
+      urlsRef.current = { sourceUrl: "", translatedUrl: "" };
+      paneStateRef.current = { source: IDLE_PANE_STATE, translated: IDLE_PANE_STATE };
       setAssetsReady(false);
       setSourceFile(null);
       setTranslatedFile(null);
+      setSourceState(IDLE_PANE_STATE);
+      setTranslatedState(IDLE_PANE_STATE);
       setBootProgress(setBoot, 8, READER_PROGRESS_COPY.metadata, "metadata");
 
       try {
@@ -215,35 +356,14 @@ export function useReaderSession(): ReaderSessionState {
             ? MOCK_DOCUMENT_SOURCE_PDF_URL
             : resolveResourceUrl(`/api/v1/documents/${encodeURIComponent(documentId)}/source.pdf`);
           if (cancelled) return;
+          urlsRef.current = { sourceUrl: url, translatedUrl: "" };
           setSourceUrl(url);
           setTranslatedUrl("");
           setTitle("");
           setJobPayload(null);
           setManifestPayload(null);
-          const file = await downloadOne(url, "正在下载原文 PDF…", 30, 85);
-          if (cancelled) return;
-          if (!file) {
-            setBoot({
-              loading: false,
-              percent: 100,
-              text: "源文件不可用：该文档没有可读取的源 PDF。",
-              stage: "failed",
-              failed: true,
-            });
-            postProgress({ percent: 100, text: "源文件下载失败", stage: "failed" });
-            return;
-          }
-          setSourceFile(file);
           setAssetsReady(true);
-          setBoot({
-            loading: false,
-            percent: 100,
-            text: READER_PROGRESS_COPY.ready,
-            stage: "ready",
-            failed: false,
-          });
-          postProgress({ percent: 100, text: READER_PROGRESS_COPY.ready, stage: "ready" });
-          // URL 锚点跳页见 useUrlAnchorJump（react-pdf 控制器）
+          void fetchPane("source", url);
           return;
         }
 
@@ -264,12 +384,13 @@ export function useReaderSession(): ReaderSessionState {
 
         const source = resolveReaderSourcePdf(payload.manifestPayload);
         const translated = resolveReaderTranslatedPdfUrl(payload.jobPayload, payload.manifestPayload);
-        const sourceFinal = typeof source === "string"
+        const sourceFinal = (typeof source === "string"
           ? source
-          : resolveReaderArtifactUrl(source);
+          : resolveReaderArtifactUrl(source)) || "";
         const translatedFinal = translated || "";
 
-        setSourceUrl(sourceFinal || "");
+        urlsRef.current = { sourceUrl: sourceFinal, translatedUrl: translatedFinal };
+        setSourceUrl(sourceFinal);
         setTranslatedUrl(translatedFinal);
         setTitle(pickDisplayTitle(payload.jobPayload as Record<string, unknown>, jobId));
         setJobPayload((payload.jobPayload as Record<string, unknown>) || null);
@@ -287,55 +408,14 @@ export function useReaderSession(): ReaderSessionState {
           return;
         }
 
-        // 先下完所有 PDF，再允许界面挂载 Document
-        setBootProgress(setBoot, 25, "正在下载 PDF…", "download");
-        const tasks: Promise<void>[] = [];
-        let sourceBytes: ProtectedPdfFile | null = null;
-        let translatedBytes: ProtectedPdfFile | null = null;
-
+        // URLs 已解析：分别独立加载原文与译文，不因单侧失败封住另一侧
+        setAssetsReady(true);
         if (sourceFinal) {
-          tasks.push(
-            downloadOne(sourceFinal, "正在下载原文 PDF…", 30, 55).then((f) => {
-              sourceBytes = f;
-            }),
-          );
+          void fetchPane("source", sourceFinal);
         }
         if (translatedFinal) {
-          tasks.push(
-            downloadOne(translatedFinal, "正在下载译文 PDF…", 55, 85).then((f) => {
-              translatedBytes = f;
-            }),
-          );
+          void fetchPane("translated", translatedFinal);
         }
-        await Promise.all(tasks);
-        if (cancelled) return;
-
-        const needSource = Boolean(sourceFinal);
-        const needTranslated = Boolean(translatedFinal);
-        if ((needSource && !sourceBytes) || (needTranslated && !translatedBytes)) {
-          setBoot({
-            loading: false,
-            percent: 100,
-            text: "PDF 下载失败，请重试",
-            stage: "failed",
-            failed: true,
-          });
-          postProgress({ percent: 100, text: "PDF 下载失败", stage: "failed" });
-          return;
-        }
-
-        setSourceFile(sourceBytes);
-        setTranslatedFile(translatedBytes);
-        setAssetsReady(true);
-        setBoot({
-          loading: false,
-          percent: 100,
-          text: READER_PROGRESS_COPY.ready,
-          stage: "ready",
-          failed: false,
-        });
-        postProgress({ percent: 100, text: READER_PROGRESS_COPY.ready, stage: "ready" });
-        // URL 锚点跳页见 useUrlAnchorJump（react-pdf 控制器）
       } catch (err) {
         if (cancelled) return;
         const text = err instanceof Error ? err.message : READER_PROGRESS_COPY.failed;
@@ -354,7 +434,7 @@ export function useReaderSession(): ReaderSessionState {
     return () => {
       cancelled = true;
     };
-  }, [jobId, documentId, sourceOnly]);
+  }, [jobId, documentId, sourceOnly, fetchPane]);
 
   const download = useMemo<ReaderDownloadContext>(
     () => ({
@@ -379,6 +459,9 @@ export function useReaderSession(): ReaderSessionState {
     translatedUrl,
     sourceFile,
     translatedFile,
+    sourceState,
+    translatedState,
+    retryPane,
     assetsReady,
     boot,
     title,

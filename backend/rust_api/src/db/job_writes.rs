@@ -2,11 +2,11 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use anyhow::Result;
-use rusqlite::{params, Transaction, TransactionBehavior};
+use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::Value;
 
 use crate::models::api::{redact_text, sensitive_values};
-use crate::models::domain::{JobArtifactRecord, JobSnapshot, ResolvedJobSpec};
+use crate::models::domain::{JobArtifactRecord, JobSnapshot, JobStatusKind, ResolvedJobSpec};
 use crate::ocr_provider::{
     configured_provider_credential_env, is_configured_command_provider, provider_token,
     provider_token_env_name, require_supported_provider,
@@ -125,24 +125,108 @@ pub(super) fn restore_session_ocr_secrets(job_id: &str, spec: &mut ResolvedJobSp
 }
 
 impl Db {
+    /// Atomically reserves a brand-new `job_id` before any job directory or
+    /// config file is written. Returns `Ok(false)` without touching the
+    /// existing row if `job_id` already exists.
+    pub fn reserve_new_job(&self, job: &JobSnapshot) -> Result<bool> {
+        let prepared = prepare_job_write_with_artifacts(self, job, false)?;
+        let mut conn = self.connect()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let exists: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM jobs WHERE job_id = ?1",
+                params![prepared.job.job_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if exists.is_some() {
+            return Ok(false);
+        }
+        persist_prepared_job(&tx, prepared)?;
+        tx.commit()?;
+        Ok(true)
+    }
+
     pub fn save_job(&self, job: &JobSnapshot) -> Result<()> {
-        self.save_job_inner(job, true)
+        let _ = self.save_job_guarded(job, true)?;
+        Ok(())
     }
 
     /// Persist runtime state updates (logs, stage, progress) for non-terminal
     /// jobs without scanning the filesystem via `collect_job_artifact_entries`
     /// or rewriting `job_artifact_entries`.
     pub fn save_job_runtime_progress(&self, job: &JobSnapshot) -> Result<()> {
-        self.save_job_inner(job, false)
+        let _ = self.save_job_guarded(job, false)?;
+        Ok(())
     }
 
-    fn save_job_inner(&self, job: &JobSnapshot, sync_artifact_entries: bool) -> Result<()> {
+    /// Persists a job snapshot only if its `execution_generation` has not been
+    /// superseded by a newer cancel or in-place rerun. Returns `Ok(false)` if
+    /// the write was rejected as stale.
+    pub fn save_job_guarded(
+        &self,
+        job: &JobSnapshot,
+        sync_artifact_entries: bool,
+    ) -> Result<bool> {
         let prepared = prepare_job_write_with_artifacts(self, job, sync_artifact_entries)?;
         let mut conn = self.connect()?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing: Option<(i64, String)> = tx
+            .query_row(
+                "SELECT execution_generation, status_json FROM jobs WHERE job_id = ?1",
+                params![prepared.job.job_id],
+                |row| Ok((row.get::<_, Option<i64>>(0)?.unwrap_or(1), row.get(1)?)),
+            )
+            .optional()?;
+        if let Some((db_gen, db_status_json)) = existing {
+            if db_gen > prepared.job.execution_generation {
+                return Ok(false);
+            }
+            if db_gen == prepared.job.execution_generation {
+                let db_status = serde_json::from_str::<JobStatusKind>(&db_status_json).ok();
+                if matches!(db_status, Some(JobStatusKind::Canceled))
+                    && !matches!(prepared.job.status, JobStatusKind::Canceled)
+                {
+                    return Ok(false);
+                }
+            }
+        }
         persist_prepared_job(&tx, prepared)?;
         tx.commit()?;
-        Ok(())
+        Ok(true)
+    }
+
+    /// Atomically transitions a `Queued`/`Running` job to `Canceled` while
+    /// incrementing `execution_generation` so any late worker exit from the
+    /// prior generation cannot overwrite the canceled state.
+    ///
+    /// Returns `Ok(None)` when cancel succeeded, or `Ok(Some(existing))` if
+    /// the job had already reached a terminal state.
+    pub fn cancel_job_atomically(&self, job: &mut JobSnapshot) -> Result<Option<JobSnapshot>> {
+        let mut conn = self.connect()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing: Option<(i64, String)> = tx
+            .query_row(
+                "SELECT execution_generation, status_json FROM jobs WHERE job_id = ?1",
+                params![job.job_id],
+                |row| Ok((row.get::<_, Option<i64>>(0)?.unwrap_or(1), row.get(1)?)),
+            )
+            .optional()?;
+        let Some((db_gen, db_status_json)) = existing else {
+            anyhow::bail!("job not found: {}", job.job_id);
+        };
+        let db_status = serde_json::from_str::<JobStatusKind>(&db_status_json)?;
+        if !matches!(db_status, JobStatusKind::Queued | JobStatusKind::Running) {
+            drop(tx);
+            drop(conn);
+            return Ok(Some(self.get_job(&job.job_id)?));
+        }
+        job.execution_generation = db_gen.saturating_add(1);
+        job.status = JobStatusKind::Canceled;
+        let prepared = prepare_job_write_with_artifacts(self, job, true)?;
+        persist_prepared_job(&tx, prepared)?;
+        tx.commit()?;
+        Ok(None)
     }
 
     pub(crate) fn save_derived_job(
@@ -317,8 +401,9 @@ pub(crate) fn persist_prepared_job(tx: &Transaction<'_>, prepared: PreparedJobWr
         INSERT INTO jobs (
             job_id, workflow, status_json, created_at, updated_at, started_at, finished_at,
             upload_id, pid, command_json, request_json, error, stage, stage_detail,
-            progress_current, progress_total, log_tail_json, result_json, runtime_json, failure_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            progress_current, progress_total, log_tail_json, result_json, runtime_json, failure_json,
+            execution_generation
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(job_id) DO UPDATE SET
             workflow=excluded.workflow,
             status_json=excluded.status_json,
@@ -338,7 +423,8 @@ pub(crate) fn persist_prepared_job(tx: &Transaction<'_>, prepared: PreparedJobWr
             log_tail_json=excluded.log_tail_json,
             result_json=excluded.result_json,
             runtime_json=excluded.runtime_json,
-            failure_json=excluded.failure_json
+            failure_json=excluded.failure_json,
+            execution_generation=excluded.execution_generation
         "#,
         params![
             stored_job.job_id,
@@ -361,6 +447,7 @@ pub(crate) fn persist_prepared_job(tx: &Transaction<'_>, prepared: PreparedJobWr
             serde_json::to_string(&stored_job.result)?,
             runtime_json,
             failure_json,
+            stored_job.execution_generation,
         ],
     )?;
     persist_job_artifacts(

@@ -564,13 +564,13 @@ impl Db {
         Ok(count as u64)
     }
 
-    /// 存量回填:老库升级为图书馆模型。幂等且只在有缺口时做事,
-    /// 稳态启动只付几条 COUNT 的代价。
+    /// 存量回填:老库升级为源文档模型。幂等且只在有缺口时做事,
+    /// 稳态启动只付几条 COUNT 的代价。RetainPDF Lite 已退役内置知识库全文检索,
+    /// 启动时不再写入或回填 `blocks_fts`。
     pub(super) fn backfill_library_records(&self) -> Result<()> {
         self.backfill_upload_hashes()?;
         self.backfill_job_document_links()?;
         self.backfill_active_jobs()?;
-        self.backfill_fts_indexes()?;
         self.cleanup_orphan_documents()?;
         Ok(())
     }
@@ -618,6 +618,7 @@ impl Db {
         Ok(())
     }
 
+    #[allow(dead_code)]
     fn backfill_fts_indexes(&self) -> Result<()> {
         let conn = self.connect()?;
         let pending: Vec<(String, String)> = {

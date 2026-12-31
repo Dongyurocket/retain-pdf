@@ -649,6 +649,122 @@ class StructuredFailureClassificationTests(unittest.TestCase):
         )
         self.assertNotIn("secret-key", repr(diagnostics._credential_rejections))
 
+    def test_empty_sse_stream_usage_is_counted_before_compensation_retry(self):
+        deepseek_client = load_deepseek_client()
+
+        class _SseResponse:
+            status_code = 200
+            reason = "OK"
+            url = "https://api.deepseek.com/v1/chat/completions"
+            headers = {"Content-Type": "text/event-stream"}
+
+            def __init__(self, lines: list[bytes]):
+                self._lines = lines
+
+            def iter_content(self, chunk_size: int = 8192):
+                del chunk_size
+                for line in self._lines:
+                    yield line
+
+        class _SequenceSession:
+            def __init__(self, responses):
+                self._responses = list(responses)
+                self.calls = 0
+
+            def post(self, *args, **kwargs):
+                self.calls += 1
+                return self._responses.pop(0)
+
+        # Case 1: attempt 1 reports 11 tokens with empty body, attempt 2 succeeds with 17 tokens -> total 28.
+        run1 = TranslationRunDiagnostics(
+            provider_family="deepseek_official",
+            model="deepseek-chat",
+            base_url="https://api.deepseek.com/v1",
+            configured_workers=4,
+            configured_batch_size=1,
+            configured_classify_batch_size=12,
+        )
+        session1 = _SequenceSession(
+            [
+                _SseResponse(
+                    [
+                        b'data: {"choices":[{"delta":{}}],"usage":{"prompt_tokens":6,"completion_tokens":5,"total_tokens":11}}\n\n',
+                        b"data: [DONE]\n\n",
+                    ]
+                ),
+                _SseResponse(
+                    [
+                        b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n',
+                        b'data: {"choices":[{"delta":{}}],"usage":{"prompt_tokens":10,"completion_tokens":7,"total_tokens":17}}\n\n',
+                        b"data: [DONE]\n\n",
+                    ]
+                ),
+            ]
+        )
+        with translation_run_diagnostics_scope(run1):
+            with patch.object(deepseek_client, "should_use_stream_responses", return_value=True), \
+                 patch.object(deepseek_client, "get_session", return_value=session1), \
+                 patch.object(deepseek_client, "_prewarm_dns"), \
+                 patch.object(deepseek_client, "_drop_session"), \
+                 patch.object(deepseek_client.time, "sleep"):
+                out1 = deepseek_client.request_chat_content(
+                    [{"role": "user", "content": "hi"}],
+                    api_key="token",
+                    model="deepseek-chat",
+                    base_url="https://api.deepseek.com/v1",
+                    max_attempts=2,
+                )
+        self.assertEqual(out1, "ok")
+        summary1 = run1.build_summary()
+        self.assertEqual(summary1["token_usage"]["total_tokens"], 28)
+        self.assertEqual(summary1["token_usage"]["prompt_tokens"], 16)
+        self.assertEqual(summary1["token_usage"]["completion_tokens"], 12)
+        self.assertEqual(summary1["token_usage"]["requests_with_usage"], 2)
+        self.assertEqual(summary1["token_usage"]["requests_without_usage"], 0)
+        self.assertEqual(summary1["empty_stream_retries"], 1)
+        self.assertEqual(summary1["empty_stream_recovered"], 1)
+
+        # Case 2: attempt 1 reports empty body without usage, attempt 2 succeeds with 17 tokens -> total 17, missing 1.
+        run2 = TranslationRunDiagnostics(
+            provider_family="deepseek_official",
+            model="deepseek-chat",
+            base_url="https://api.deepseek.com/v1",
+            configured_workers=4,
+            configured_batch_size=1,
+            configured_classify_batch_size=12,
+        )
+        session2 = _SequenceSession(
+            [
+                _SseResponse([b"data: [DONE]\n\n"]),
+                _SseResponse(
+                    [
+                        b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n',
+                        b'data: {"choices":[{"delta":{}}],"usage":{"prompt_tokens":10,"completion_tokens":7,"total_tokens":17}}\n\n',
+                        b"data: [DONE]\n\n",
+                    ]
+                ),
+            ]
+        )
+        with translation_run_diagnostics_scope(run2):
+            with patch.object(deepseek_client, "should_use_stream_responses", return_value=True), \
+                 patch.object(deepseek_client, "get_session", return_value=session2), \
+                 patch.object(deepseek_client, "_prewarm_dns"), \
+                 patch.object(deepseek_client, "_drop_session"), \
+                 patch.object(deepseek_client.time, "sleep"):
+                out2 = deepseek_client.request_chat_content(
+                    [{"role": "user", "content": "hi"}],
+                    api_key="token",
+                    model="deepseek-chat",
+                    base_url="https://api.deepseek.com/v1",
+                    max_attempts=2,
+                )
+        self.assertEqual(out2, "ok")
+        summary2 = run2.build_summary()
+        self.assertEqual(summary2["token_usage"]["total_tokens"], 17)
+        self.assertEqual(summary2["token_usage"]["requests_with_usage"], 1)
+        self.assertEqual(summary2["token_usage"]["requests_without_usage"], 1)
+        self.assertEqual(summary2["empty_stream_retries"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

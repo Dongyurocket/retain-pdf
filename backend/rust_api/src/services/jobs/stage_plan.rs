@@ -1,5 +1,8 @@
+use std::path::Path;
+
 use crate::models::api::RetryStageKind;
 use crate::models::domain::{JobArtifacts, JobSnapshot, JobStatusKind, WorkflowKind};
+use crate::storage_paths::{resolve_data_path, resolve_translation_manifest};
 
 #[derive(Debug, Clone)]
 pub(crate) struct JobStagePlan {
@@ -46,8 +49,34 @@ pub(crate) fn stage_plan(job: &JobSnapshot, stage: RetryStageKind) -> JobStagePl
     plan
 }
 
+#[allow(dead_code)]
 pub(crate) fn resume_plan(job: &JobSnapshot) -> JobResumePlan {
-    let availability = StageArtifactAvailability::from_job(job);
+    resume_plan_inner(job, None)
+}
+
+/// Unified eligibility check shared by `GET /resume-plan` and `POST /resume` /
+/// `POST /rerun`: verifies the job is not currently queued/running and that
+/// referenced checkpoint files (`source_pdf`, `normalized_document_json`, and
+/// `translation-manifest.json` inside `translations_dir`) actually exist on disk.
+pub(crate) fn resume_plan_with_root(job: &JobSnapshot, data_root: &Path) -> JobResumePlan {
+    resume_plan_inner(job, Some(data_root))
+}
+
+fn resume_plan_inner(job: &JobSnapshot, data_root: Option<&Path>) -> JobResumePlan {
+    if matches!(job.status, JobStatusKind::Queued | JobStatusKind::Running) {
+        return JobResumePlan {
+            can_resume: false,
+            from_stage: None,
+            resume_workflow: None,
+            reuses_artifacts: Vec::new(),
+            reruns_stages: Vec::new(),
+            reason: Some(
+                "job is currently queued or running; cancel it or wait for completion before resuming"
+                    .to_string(),
+            ),
+        };
+    }
+    let availability = StageArtifactAvailability::from_job_with_root(job, data_root);
     let failure = job.failure.as_ref();
     let failed_stage = failure
         .and_then(|failure| failure.failed_stage.as_deref())
@@ -293,20 +322,69 @@ struct StageArtifactAvailability {
 
 impl StageArtifactAvailability {
     fn from_job(job: &JobSnapshot) -> Self {
+        Self::from_job_with_root(job, None)
+    }
+
+    fn from_job_with_root(job: &JobSnapshot, data_root: Option<&Path>) -> Self {
         let artifacts = job.artifacts.as_ref();
         let has_request_source = has_request_source(job);
-        let source_artifact_available = has_artifact(artifacts, |item| &item.source_pdf);
+        let source_artifact_available = match data_root {
+            Some(root) => has_existing_file(artifacts, root, |item| &item.source_pdf),
+            None => has_artifact(artifacts, |item| &item.source_pdf),
+        };
+        let normalized_available = match data_root {
+            Some(root) => {
+                has_existing_file(artifacts, root, |item| &item.normalized_document_json)
+            }
+            None => has_artifact(artifacts, |item| &item.normalized_document_json),
+        };
+        let translations_available = match data_root {
+            Some(root) => {
+                source_artifact_available
+                    && has_existing_dir(artifacts, root, |item| &item.translations_dir)
+                    && resolve_translation_manifest(job, root)
+                        .is_some_and(|manifest| manifest.is_file())
+            }
+            None => {
+                source_artifact_available
+                    && has_artifact(artifacts, |item| &item.translations_dir)
+            }
+        };
         let source_available = has_request_source || source_artifact_available;
         Self {
             has_request_source,
             source_available,
             source_retryable_from_request: source_available && has_request_source,
-            ocr_available: source_artifact_available
-                && has_artifact(artifacts, |item| &item.normalized_document_json),
-            translations_available: source_artifact_available
-                && has_artifact(artifacts, |item| &item.translations_dir),
+            ocr_available: source_artifact_available && normalized_available,
+            translations_available,
         }
     }
+}
+
+fn has_existing_file(
+    artifacts: Option<&JobArtifacts>,
+    data_root: &Path,
+    pick: impl Fn(&JobArtifacts) -> &Option<String>,
+) -> bool {
+    artifacts
+        .and_then(|item| pick(item).as_deref())
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .and_then(|raw| resolve_data_path(data_root, raw).ok())
+        .is_some_and(|path| path.is_file())
+}
+
+fn has_existing_dir(
+    artifacts: Option<&JobArtifacts>,
+    data_root: &Path,
+    pick: impl Fn(&JobArtifacts) -> &Option<String>,
+) -> bool {
+    artifacts
+        .and_then(|item| pick(item).as_deref())
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .and_then(|raw| resolve_data_path(data_root, raw).ok())
+        .is_some_and(|path| path.is_dir())
 }
 
 fn has_artifact(

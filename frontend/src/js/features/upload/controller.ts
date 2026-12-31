@@ -316,11 +316,17 @@ export function mountUploadFeature({
     viewPort.showUploadStatus("正在上传…");
 
     const uploadUrl = configPort.buildUploadUrl(apiPrefix);
+    const guardedSetUploadProgress = setUploadProgress
+      ? (loaded: number, total: number) => {
+          if (version !== selectionVersion) return;
+          setUploadProgress(loaded, total);
+        }
+      : undefined;
     try {
       const payload = await submitUploadRequest(
         uploadUrl,
         collectUploadFormData(file),
-        setUploadProgress,
+        guardedSetUploadProgress,
       );
       if (version !== selectionVersion) return;
       const uploadedPageCount = Number(payload.page_count || 0);
@@ -355,6 +361,7 @@ export function mountUploadFeature({
           "DeepSeek 余额检测超时",
         )
           .then((result) => {
+            if (version !== selectionVersion) return;
             const status = `${(result as { status?: string } | null | undefined)?.status || ""}`;
             if (status === "network_error" || status === "missing_key") {
               viewPort.showUploadStatus("上传完成，余额未确认，提交前会再次检测。");
@@ -363,9 +370,11 @@ export function mountUploadFeature({
             viewPort.showUploadStatus("上传完成，可以开始任务。");
           })
           .catch(() => {
+            if (version !== selectionVersion) return;
             viewPort.showUploadStatus("上传完成，余额未确认，提交前会再次检测。");
           })
           .finally(() => {
+            if (version !== selectionVersion) return;
             refreshSubmitControls();
           });
       }

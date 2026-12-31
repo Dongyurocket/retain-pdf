@@ -13,6 +13,7 @@ mod jobs_reader;
 mod jobs_retry;
 mod jobs_security;
 mod library_data;
+mod lite_and_hardening;
 mod providers;
 mod runtime_assets;
 mod translation_debug;

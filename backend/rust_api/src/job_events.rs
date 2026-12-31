@@ -26,7 +26,32 @@ pub fn persist_job_with_resources(
     output_root: &Path,
     job: &JobSnapshot,
 ) -> Result<()> {
+    let _ = persist_job_with_resources_guarded(db, data_root, output_root, job)?;
+    Ok(())
+}
+
+/// Persists `job` only if its `execution_generation` has not been superseded by
+/// a newer cancel or in-place rerun. Returns `Ok(true)` if the write was
+/// applied, or `Ok(false)` if rejected as stale (skipping event emission and
+/// backup restoration).
+pub fn persist_job_with_resources_guarded(
+    db: &Db,
+    data_root: &Path,
+    output_root: &Path,
+    job: &JobSnapshot,
+) -> Result<bool> {
     let previous = db.get_job(&job.job_id).ok();
+    if let Some(prev) = previous.as_ref() {
+        if prev.execution_generation > job.execution_generation {
+            return Ok(false);
+        }
+        if prev.execution_generation == job.execution_generation
+            && matches!(prev.status, JobStatusKind::Canceled)
+            && !matches!(job.status, JobStatusKind::Canceled)
+        {
+            return Ok(false);
+        }
+    }
     let mut current = job.clone();
     restore_previous_output_on_failure(&mut current, data_root);
     current.sync_runtime_state();
@@ -34,13 +59,11 @@ pub fn persist_job_with_resources(
         current.status,
         JobStatusKind::Succeeded | JobStatusKind::Failed | JobStatusKind::Canceled
     );
-    if is_terminal {
-        db.save_job(&current)?;
-    } else {
-        db.save_job_runtime_progress(&current)?;
+    let applied = db.save_job_guarded(&current, is_terminal)?;
+    if applied {
+        emit_job_events_best_effort(db, data_root, output_root, previous.as_ref(), &current);
     }
-    emit_job_events_best_effort(db, data_root, output_root, previous.as_ref(), &current);
-    Ok(())
+    Ok(applied)
 }
 
 pub fn persist_derived_job_with_resources(
@@ -193,6 +216,16 @@ pub fn persist_runtime_job_with_resources(
 ) -> Result<()> {
     let snapshot = job.snapshot();
     persist_job_with_resources(db, data_root, output_root, &snapshot)
+}
+
+pub fn persist_runtime_job_with_resources_guarded(
+    db: &Db,
+    data_root: &Path,
+    output_root: &Path,
+    job: &JobRuntimeState,
+) -> Result<bool> {
+    let snapshot = job.snapshot();
+    persist_job_with_resources_guarded(db, data_root, output_root, &snapshot)
 }
 
 pub fn record_custom_job_event_with_resources(

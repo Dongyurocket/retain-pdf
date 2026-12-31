@@ -8,17 +8,51 @@ import { readRuntimePortsEntries, redactSecrets, rejectSafeStorageValue } from "
 import { registerTool } from "../helpers.mjs";
 import { PermissionTier, requirePermission } from "../permissions.mjs";
 
-async function probeAiServiceSummary(fetchFn = globalThis.fetch) {
+function entryApiBase(entry) {
+  const base = String(entry?.api_base || "").trim().replace(/\/+$/, "");
+  if (base) {
+    return base;
+  }
+  const apiPort = entry?.api_port;
+  if (Number.isInteger(apiPort) && apiPort > 0 && apiPort < 65536) {
+    return `http://127.0.0.1:${apiPort}`;
+  }
+  return "";
+}
+
+async function probeAiServiceSummary(activeApiBase = "", fetchFn = globalThis.fetch, env = process.env) {
+  const normActive = String(activeApiBase || "").trim().replace(/\/+$/, "");
+  const entries = readRuntimePortsEntries(env);
+  let matchedEntry = null;
+  if (normActive) {
+    for (const entry of entries) {
+      if (entryApiBase(entry) === normActive) {
+        matchedEntry = entry;
+        break;
+      }
+    }
+  } else if (entries.length > 0) {
+    matchedEntry = entries[0];
+  }
+
   let aiPort = null;
-  for (const entry of readRuntimePortsEntries()) {
-    const port = entry.ai_port;
+  if (matchedEntry) {
+    const port = matchedEntry.ai_port;
     if (Number.isInteger(port) && port > 0 && port < 65536) {
       aiPort = port;
-      break;
     }
   }
   if (aiPort === null) {
-    return { known: false, status: "unknown" };
+    return {
+      known: false,
+      enabled: false,
+      retired: true,
+      status: "retired",
+      translation_affected: false,
+      message:
+        "Built-in AI Q&A service is retired in RetainPDF Lite; " +
+        "PDF OCR, translation, and rendering capabilities are unaffected.",
+    };
   }
   const aiBase = `http://127.0.0.1:${aiPort}`;
   try {
@@ -27,11 +61,34 @@ async function probeAiServiceSummary(fetchFn = globalThis.fetch) {
       signal: AbortSignal.timeout(1500),
     });
     if (resp.status === 200) {
-      return { known: true, reachable: true, ai_base: aiBase, detail: await resp.json() };
+      return {
+        known: true,
+        enabled: true,
+        retired: false,
+        reachable: true,
+        ai_base: aiBase,
+        translation_affected: false,
+        detail: await resp.json(),
+      };
     }
-    return { known: true, reachable: false, ai_base: aiBase, status_code: resp.status };
+    return {
+      known: true,
+      enabled: true,
+      retired: false,
+      reachable: false,
+      ai_base: aiBase,
+      status_code: resp.status,
+      translation_affected: false,
+    };
   } catch {
-    return { known: true, reachable: false, ai_base: aiBase };
+    return {
+      known: true,
+      enabled: true,
+      retired: false,
+      reachable: false,
+      ai_base: aiBase,
+      translation_affected: false,
+    };
   }
 }
 
@@ -43,7 +100,7 @@ export function registerSystemTools(server, client, registry) {
     {
       name: "retainpdf_health",
       description:
-        "Check whether the local RetainPDF Rust API is healthy and return active connection info.",
+        "Check whether the local RetainPDF Rust API is healthy and return active connection info. When include_ai_probe=true on RetainPDF Lite, reports ai_service.status='retired' with translation_affected=false without degrading core translation health.",
       inputSchema: {
         type: "object",
         properties: {
@@ -63,7 +120,18 @@ export function registerSystemTools(server, client, registry) {
           result.active_api_base = client.activeApiBase;
         }
         if (include_ai_probe) {
-          result.ai_service = await probeAiServiceSummary(client._fetchFn);
+          if (result.ai_service && typeof result.ai_service === "object" && !Array.isArray(result.ai_service)) {
+            result.ai_service = {
+              translation_affected: false,
+              ...result.ai_service,
+            };
+          } else {
+            result.ai_service = await probeAiServiceSummary(
+              client.activeApiBase,
+              client._fetchFn,
+              client._env,
+            );
+          }
         }
         return result;
       }

@@ -11,7 +11,34 @@ use sha2::{Digest, Sha256};
 
 use crate::db::{IdempotencyClaim, IdempotencyScope, StoredIdempotentResponse};
 use crate::error::AppError;
+use crate::models::api::{
+    build_job_actions, build_job_links_with_workflow, ApiResponse, JobSubmissionView,
+};
+use crate::routes::common::request_base_url;
 use crate::AppState;
+
+/// Request extension injected by `idempotency::guard` so job-creation routes
+/// can immediately record the reserved `job_id` on the in-flight idempotency
+/// row before response serialization.
+#[derive(Clone)]
+pub struct IdempotencyLink {
+    db: std::sync::Arc<crate::db::Db>,
+    scope: OwnedScope,
+}
+
+impl IdempotencyLink {
+    pub fn record_job_id(&self, job_id: &str) {
+        if job_id.trim().is_empty() {
+            return;
+        }
+        if let Err(error) = self
+            .db
+            .link_idempotency_job(self.scope.as_borrowed(), job_id)
+        {
+            tracing::warn!("could not link job_id {job_id} to idempotency key: {error:#}");
+        }
+    }
+}
 
 const RETENTION: chrono::Duration = chrono::Duration::hours(24);
 const MAX_KEY_LENGTH: usize = 255;
@@ -98,6 +125,9 @@ pub async fn guard(
     .await;
     match claim {
         Ok(Ok(IdempotencyClaim::Completed(stored))) => replay(stored),
+        Ok(Ok(IdempotencyClaim::RecoveredJob(job_id))) => {
+            recover_or_run(state, scope, request, next, job_id).await
+        }
         Ok(Ok(IdempotencyClaim::InFlight)) => AppError::conflict_because(
             "idempotency_key_in_flight",
             "a request with this Idempotency-Key is still being processed",
@@ -108,7 +138,14 @@ pub async fn guard(
             "this Idempotency-Key was already used with a different request",
         )
         .into_response(),
-        Ok(Ok(IdempotencyClaim::Claimed)) => run_and_record(state, scope, request, next).await,
+        Ok(Ok(IdempotencyClaim::Claimed)) => {
+            let mut request = request;
+            request.extensions_mut().insert(IdempotencyLink {
+                db: state.db.clone(),
+                scope: scope.clone(),
+            });
+            run_and_record(state, scope, request, next).await
+        }
         Ok(Err(error)) => {
             tracing::error!("idempotency claim failed: {error:#}");
             AppError::internal("idempotency key lookup failed").into_response()
@@ -269,6 +306,57 @@ async fn release_key(db: &std::sync::Arc<crate::db::Db>, scope: &OwnedScope) {
         Ok(Ok(())) => {}
         Ok(Err(error)) => tracing::warn!("could not release idempotency key: {error:#}"),
         Err(error) => tracing::warn!("idempotency key release task failed: {error}"),
+    }
+}
+
+async fn recover_or_run(
+    state: AppState,
+    scope: OwnedScope,
+    mut request: Request,
+    next: Next,
+    job_id: String,
+) -> Response {
+    let base_url = request_base_url(request.headers(), state.config.port);
+    let db = state.db.clone();
+    let job_id_lookup = job_id.clone();
+    let job_lookup = tokio::task::spawn_blocking(move || db.get_job(&job_id_lookup)).await;
+    match job_lookup {
+        Ok(Ok(job)) => {
+            let view = JobSubmissionView {
+                job_id: job.job_id.clone(),
+                status: job.status.clone(),
+                workflow: job.workflow.clone(),
+                links: build_job_links_with_workflow(&job.job_id, &job.workflow, &base_url),
+                actions: build_job_actions(&job, &base_url, false, false, false),
+            };
+            let body = serde_json::to_vec(&ApiResponse::ok(view)).unwrap_or_default();
+            let stored = StoredIdempotentResponse {
+                status: StatusCode::OK.as_u16(),
+                content_type: Some("application/json".to_string()),
+                body,
+            };
+            let db_complete = state.db.clone();
+            let scope_complete = scope.clone();
+            let stored_copy = stored.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                db_complete.complete_idempotency_key(
+                    scope_complete.as_borrowed(),
+                    &stored_copy,
+                    chrono::Utc::now(),
+                )
+            })
+            .await;
+            replay(stored)
+        }
+        _ => {
+            // Linked job no longer exists; release stale processing entry and run fresh.
+            release_key(&state.db, &scope).await;
+            request.extensions_mut().insert(IdempotencyLink {
+                db: state.db.clone(),
+                scope: scope.clone(),
+            });
+            run_and_record(state, scope, request, next).await
+        }
     }
 }
 

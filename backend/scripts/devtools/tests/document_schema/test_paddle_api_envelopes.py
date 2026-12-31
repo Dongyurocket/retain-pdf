@@ -67,6 +67,94 @@ def test_http_403_quota_code_is_quota_failure():
         paddle_api._check_submit_response(response, stage="submit")
 
 
+class _TextResponse:
+    def __init__(self, text: str):
+        self.status_code = 200
+        self.text = text
+
+
+def test_download_jsonl_supports_first_line_full_and_per_line_datainfo_and_blank_pages(monkeypatch):
+    import json
+
+    # Format A: first-line full dataInfo across 3 mixed portrait/landscape pages (middle page blank)
+    lines_full = [
+        json.dumps(
+            {
+                "result": {
+                    "layoutParsingResults": [{"pageIndex": 0, "prunedResult": {"parsing_res_list": [{"block_label": "text"}]}}],
+                    "dataInfo": {
+                        "numPages": 3,
+                        "pages": [
+                            {"width": 600, "height": 800},
+                            {"width": 800, "height": 600},
+                            {"width": 612, "height": 792},
+                        ],
+                    },
+                }
+            }
+        ),
+        json.dumps({"result": {"layoutParsingResults": [{"pageIndex": 1, "prunedResult": {"parsing_res_list": []}}]}}),
+        json.dumps({"result": {"layoutParsingResults": [{"pageIndex": 2, "prunedResult": {"parsing_res_list": [{"block_label": "text"}]}}]}}),
+    ]
+    monkeypatch.setattr(paddle_api, "_request_with_retry", lambda *a, **k: _TextResponse("\n".join(lines_full)))
+    full_result = paddle_api.download_jsonl_result(jsonl_url="https://example.test/full.jsonl", expected_pages=3)
+    assert len(full_result["layoutParsingResults"]) == 3
+    assert full_result["layoutParsingResults"][1]["prunedResult"]["parsing_res_list"] == []
+    assert [p["width"] for p in full_result["dataInfo"]["pages"]] == [600, 800, 612]
+    assert full_result["_meta"]["dataInfoComplete"] is True
+
+    # Format B: per-line dataInfo (direct width/height per line) with mixed orientations
+    lines_per_page = [
+        json.dumps(
+            {
+                "result": {
+                    "layoutParsingResults": [{"pageIndex": 0, "prunedResult": {"parsing_res_list": [{"block_label": "text"}]}}],
+                    "dataInfo": {"width": 600, "height": 800},
+                }
+            }
+        ),
+        json.dumps(
+            {
+                "result": {
+                    "layoutParsingResults": [{"pageIndex": 1, "prunedResult": {"parsing_res_list": []}}],
+                    "dataInfo": {"width": 900, "height": 600},
+                }
+            }
+        ),
+        json.dumps(
+            {
+                "result": {
+                    "layoutParsingResults": [{"pageIndex": 2, "prunedResult": {"parsing_res_list": [{"block_label": "text"}]}}],
+                    "dataInfo": {"pages": [{"width": 612, "height": 792}]},
+                }
+            }
+        ),
+    ]
+    monkeypatch.setattr(paddle_api, "_request_with_retry", lambda *a, **k: _TextResponse("\n".join(lines_per_page)))
+    per_line_result = paddle_api.download_jsonl_result(jsonl_url="https://example.test/per-line.jsonl", expected_pages=3)
+    assert len(per_line_result["layoutParsingResults"]) == 3
+    assert [p["width"] for p in per_line_result["dataInfo"]["pages"]] == [600, 900, 612]
+    assert per_line_result["_meta"]["dataInfoComplete"] is True
+
+    # Missing pages fails clearly (both via expected_pages and via declared numPages)
+    with pytest.raises(RuntimeError, match="expected 4"):
+        paddle_api.download_jsonl_result(jsonl_url="https://example.test/per-line.jsonl", expected_pages=4)
+
+    missing_lines = [
+        json.dumps(
+            {
+                "result": {
+                    "layoutParsingResults": [{"pageIndex": 0, "prunedResult": {"parsing_res_list": []}}],
+                    "dataInfo": {"numPages": 10, "pages": [{"width": 600, "height": 800}] * 10},
+                }
+            }
+        )
+    ]
+    monkeypatch.setattr(paddle_api, "_request_with_retry", lambda *a, **k: _TextResponse("\n".join(missing_lines)))
+    with pytest.raises(RuntimeError, match="missing pages"):
+        paddle_api.download_jsonl_result(jsonl_url="https://example.test/missing.jsonl")
+
+
 @pytest.mark.parametrize("status", [429, 500, 502, 503, 504])
 def test_submit_retries_transient_http_status(monkeypatch, status):
     responses = [_Response(status, {}), _Response(200, {"code": 0, "data": {"jobId": "job"}})]

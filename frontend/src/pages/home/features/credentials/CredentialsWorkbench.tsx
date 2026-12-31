@@ -10,14 +10,12 @@
 // 头注释结论：其字段 ref 在保存时被统一读取，卸载会复现"切到 API 面板点
 // 保存，任务选项静默丢失"。
 
-import { useRef } from "react";
 import { Tabs as TabsPrimitive } from "radix-ui";
 import { CREDENTIAL_DOM_IDS } from "./credentials-dom-ids.js";
 import { useCredentialsController } from "./useCredentialsController.js";
 import { OcrProviderPanels } from "./OcrProviderPanels.jsx";
 import { DeepSeekPanel } from "./DeepSeekPanel.jsx";
 import { TaskOptionsPanel } from "./TaskOptionsPanel.jsx";
-import { AiAskOptionsPanel } from "../settings/AiAskOptionsPanel.jsx";
 import { Button as ButtonBase } from "../../../../components/Button.jsx";
 
 // Button.size 在未注解源文件里被推断为必填;unstyled 路径运行时不用 size。
@@ -32,7 +30,6 @@ const TABS = [
 
 export function CredentialsWorkbench({ onOpenTranslationTab }: { onOpenTranslationTab?: () => void } = {}) {
   const { view, feature, handlers } = useCredentialsController();
-  const aiAskFlushRef = useRef<(() => Promise<boolean>) | null>(null);
 
   const setupMode = Boolean(view.setupMode);
   const activeTab = view.activeTab || "api";
@@ -46,11 +43,7 @@ export function CredentialsWorkbench({ onOpenTranslationTab }: { onOpenTranslati
   ].filter(Boolean).join(" ");
 
   async function handleSave() {
-    const saved = await handlers?.save?.();
-    if (saved === true) {
-      // 仅主保存真正落盘后才同步 AI 草稿；校验拦截/异常不得偷存。
-      await aiAskFlushRef.current?.();
-    }
+    await handlers?.save?.();
   }
 
   return (
@@ -109,9 +102,6 @@ export function CredentialsWorkbench({ onOpenTranslationTab }: { onOpenTranslati
           >
             {setupMode ? "保存并启动" : "保存"}
           </Button>
-        </div>
-        <div hidden={activeTab !== "api"}>
-          <AiAskOptionsPanel flushRef={aiAskFlushRef} />
         </div>
       </div>
     </TabsPrimitive.Root>

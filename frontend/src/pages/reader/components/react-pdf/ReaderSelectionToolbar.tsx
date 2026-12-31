@@ -1,9 +1,8 @@
-// 选文浮条：添加批注（新阅读器专用）
+// 选文浮条：添加本地批注（RetainPDF Lite 阅读器专用，已移除服务端收藏写入口）
 
 import { StickyNote, X } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import type { ReaderTextSelection } from "../../hooks/use-reader-text-selection.js";
-import { useServerExcerpt } from "../../hooks/use-server-excerpt.js";
 
 export type ReaderSelectionToolbarProps = {
   selection: ReaderTextSelection | null;
@@ -22,13 +21,12 @@ export function ReaderSelectionToolbar({
   onAddNote,
   onDismiss,
 }: ReaderSelectionToolbarProps) {
-  const excerpt = useServerExcerpt(selection);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
   const [height, setHeight] = useState(160);
   useLayoutEffect(() => {
     const measured = toolbarRef.current?.getBoundingClientRect().height;
     if (measured && measured !== height) setHeight(measured);
-  }, [selection, excerpt.status, height]);
+  }, [selection, height]);
   if (!selection) {
     return null;
   }
@@ -48,6 +46,9 @@ export function ReaderSelectionToolbar({
 
   const paneLabel = selection.pane === "translated" ? "译文" : "原文";
   const quote = clipQuote(selection.quote);
+  const pageLabel = selection.endPage && selection.endPage !== selection.page
+    ? `第 ${selection.page}–${selection.endPage} 页`
+    : `第 ${selection.page} 页`;
 
   return (
     <div
@@ -64,15 +65,13 @@ export function ReaderSelectionToolbar({
         </div>
 
         <div className="reader-sel-pop-meta">
-          <span className="reader-sel-pop-chip">第 {selection.page} 页</span>
+          <span className="reader-sel-pop-chip">{pageLabel}</span>
           <span className={`reader-sel-pop-chip reader-sel-pop-chip--${selection.pane}`}>
             {paneLabel}
           </span>
         </div>
 
         <div className="reader-sel-pop-actions">
-          <button type="button" className="reader-sel-pop-btn reader-sel-pop-btn--primary" disabled={excerpt.busy}
-            onClick={() => excerpt.save(selection)}>{excerpt.busy ? "收藏中…" : "加入收藏 / 摘录"}</button>
           <button
             type="button"
             className="reader-sel-pop-btn reader-sel-pop-btn--primary"
@@ -91,7 +90,6 @@ export function ReaderSelectionToolbar({
             <X size={15} strokeWidth={2.5} aria-hidden />
           </button>
         </div>
-        {excerpt.status ? <p role="status">{excerpt.status}</p> : null}
       </div>
       <span className="reader-sel-pop-caret" aria-hidden="true" />
     </div>

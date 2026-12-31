@@ -3,9 +3,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{anyhow, Result};
 use serde_json::json;
 
-use crate::models::domain::{now_iso, JobRuntimeState, WorkflowKind};
+use crate::models::domain::{now_iso, JobRuntimeState};
 use crate::ocr_provider::paddle::{
-    is_default_or_empty_paddle_api_url, map_task_status as map_paddle_task_status,
+    is_paddle_local_chunking_eligible, map_task_status as map_paddle_task_status,
     normalize_model_name, PaddleClient, PaddleProviderError,
 };
 use crate::ocr_provider::OcrTaskHandle;
@@ -13,7 +13,10 @@ use crate::ocr_provider::OcrTaskHandle;
 use super::artifacts::download_source_pdf;
 use super::artifacts::persist_provider_result;
 use super::paddle_errors::attach_paddle_runtime_error;
-use super::paddle_markdown::{materialize_paddle_markdown_artifacts, merge_paddle_chunk_payloads};
+use super::paddle_markdown::{
+    materialize_paddle_markdown_artifacts, merge_paddle_chunk_payloads,
+    validate_paddle_payload_page_count,
+};
 use super::paddle_payload::build_paddle_optional_payload;
 use super::page_subset::write_page_subset;
 use super::polling::{near_done_poll_interval, should_stop_polling, wait_next_poll_or_timeout_for};
@@ -70,6 +73,9 @@ pub(super) async fn run_local_ocr_transport_paddle(
     if let Some(temp_path) = cache_bust_guard {
         let _ = std::fs::remove_file(&temp_path);
     }
+    let expected_pages = lopdf::Document::load(upload_path)
+        .ok()
+        .map(|doc| doc.get_pages().len());
     let created = created?;
     run_paddle_poll_loop(
         deps,
@@ -80,6 +86,7 @@ pub(super) async fn run_local_ocr_transport_paddle(
         provider_result_json_path,
         job_root,
         parent_job_id,
+        expected_pages,
     )
     .await
 }
@@ -89,20 +96,14 @@ fn should_chunk_local_paddle_pdf(
     job: &JobRuntimeState,
     source_pdf: &Path,
 ) -> Result<bool> {
-    if !matches!(
+    if !is_paddle_local_chunking_eligible(
         &job.request_payload.workflow,
-        WorkflowKind::Book | WorkflowKind::Translate
-    ) || !job.request_payload.source.source_url.trim().is_empty()
-        || !job.request_payload.ocr.page_ranges.trim().is_empty()
-        || !is_default_or_empty_paddle_api_url(&job.request_payload.ocr.paddle_api_url)
-        || job
-            .request_payload
-            .ocr
-            .options
-            .get("transport")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|value| value.trim().eq_ignore_ascii_case("official_cli"))
-    {
+        &job.request_payload.source.source_url,
+        &job.request_payload.ocr.page_ranges,
+        &job.request_payload.ocr.paddle_api_url,
+        &job.request_payload.ocr.options,
+        true,
+    ) {
         return Ok(false);
     }
     let upload_id = job.request_payload.source.upload_id.trim();
@@ -221,6 +222,7 @@ async fn run_local_paddle_chunks(
                 &result_path,
                 job_root,
                 parent_job_id,
+                Some((end_page - start_page) as usize),
             )
             .await?;
             if should_stop_polling(deps, &job.job_id, parent_job_id).await || !result_path.exists()
@@ -228,12 +230,13 @@ async fn run_local_paddle_chunks(
                 return Ok(());
             }
             let payload: serde_json::Value = serde_json::from_slice(&std::fs::read(&result_path)?)?;
-            results.push((start_page, payload));
+            results.push((start_page, end_page, payload));
         }
         if results.is_empty() {
             return Ok(());
         }
-        let merged = merge_paddle_chunk_payloads(results);
+        let merged = merge_paddle_chunk_payloads(results)
+            .map_err(|err| attach_paddle_runtime_error(job, err, "download"))?;
         persist_provider_result(job, provider_result_json_path, &merged).await?;
         if let Some(markdown_path) =
             materialize_paddle_markdown_artifacts(&merged, job_root).await?
@@ -303,6 +306,7 @@ pub(super) async fn run_remote_ocr_transport_paddle(
         provider_result_json_path,
         job_root,
         parent_job_id,
+        None,
     )
     .await
 }
@@ -316,6 +320,7 @@ async fn run_paddle_poll_loop(
     provider_result_json_path: &Path,
     job_root: &Path,
     parent_job_id: Option<&str>,
+    expected_pages: Option<usize>,
 ) -> Result<()> {
     record_provider_trace(job, trace_id);
     ocr_provider_diagnostics_mut(job).handle.task_id = Some(job_id.clone());
@@ -383,6 +388,10 @@ async fn run_paddle_poll_loop(
                 .map_err(|err| attach_paddle_runtime_error(job, err, "download"))?;
             ocr_provider_diagnostics_mut(job).artifacts.full_zip_url = Some(jsonl_url.clone());
             let mut payload = result.payload;
+            if let Some(expected) = expected_pages {
+                validate_paddle_payload_page_count(&payload, expected, task.trace_id.as_deref())
+                    .map_err(|err| attach_paddle_runtime_error(job, err, "download"))?;
+            }
             if let Some(meta) = payload.get_mut("_meta").and_then(|v| v.as_object_mut()) {
                 meta.insert("provider".to_string(), json!("paddle"));
                 meta.insert("taskId".to_string(), json!(job_id));
@@ -535,7 +544,7 @@ mod tests {
 
     #[test]
     fn official_default_paddle_api_url_is_normalized_to_empty() {
-        use super::is_default_or_empty_paddle_api_url;
+        use crate::ocr_provider::paddle::is_default_or_empty_paddle_api_url;
 
         for url in [
             "",
@@ -559,5 +568,76 @@ mod tests {
                 "expected custom endpoint for {custom:?}"
             );
         }
+    }
+
+    #[test]
+    fn child_ocr_job_with_propagated_bounded_chunk_policy_chunks_eleven_page_pdf() {
+        use std::collections::BTreeMap;
+        use crate::models::domain::WorkflowKind;
+        use crate::ocr_provider::paddle::{
+            is_paddle_local_chunking_eligible, PADDLE_CHUNK_POLICY_BOUNDED_LOCAL,
+            PADDLE_CHUNK_POLICY_OPTION_KEY, PADDLE_CHUNK_POLICY_SINGLE_UPLOAD,
+        };
+
+        let mut opts = BTreeMap::new();
+        assert!(!is_paddle_local_chunking_eligible(
+            &WorkflowKind::Ocr,
+            "",
+            "",
+            "",
+            &opts,
+            true,
+        ));
+        opts.insert(
+            PADDLE_CHUNK_POLICY_OPTION_KEY.to_string(),
+            serde_json::json!(PADDLE_CHUNK_POLICY_BOUNDED_LOCAL),
+        );
+        assert!(is_paddle_local_chunking_eligible(
+            &WorkflowKind::Ocr,
+            "",
+            "",
+            "",
+            &opts,
+            true,
+        ));
+        // Custom endpoint, page_ranges, official_cli, or explicit single_upload still disable chunking.
+        assert!(!is_paddle_local_chunking_eligible(
+            &WorkflowKind::Ocr,
+            "",
+            "1-5",
+            "",
+            &opts,
+            true,
+        ));
+        assert!(!is_paddle_local_chunking_eligible(
+            &WorkflowKind::Ocr,
+            "",
+            "",
+            "http://127.0.0.1:9999",
+            &opts,
+            true,
+        ));
+        opts.insert("transport".to_string(), serde_json::json!("official_cli"));
+        assert!(!is_paddle_local_chunking_eligible(
+            &WorkflowKind::Ocr,
+            "",
+            "",
+            "",
+            &opts,
+            true,
+        ));
+        opts.remove("transport");
+        opts.insert(
+            PADDLE_CHUNK_POLICY_OPTION_KEY.to_string(),
+            serde_json::json!(PADDLE_CHUNK_POLICY_SINGLE_UPLOAD),
+        );
+        assert!(!is_paddle_local_chunking_eligible(
+            &WorkflowKind::Book,
+            "",
+            "",
+            "",
+            &opts,
+            true,
+        ));
     }
 }

@@ -13,7 +13,6 @@ const CREDENTIAL_ENV_NAMES = [
   "RETAIN_PADDLE_API_TOKEN",
   "RETAIN_MINERU_API_TOKEN",
   "RETAIN_TRANSLATION_API_KEY",
-  "RETAIN_AI_LLM_API_KEY",
 ];
 
 const MANAGED_ENV_NAMES = [
@@ -22,6 +21,7 @@ const MANAGED_ENV_NAMES = [
   "RETAIN_DEFAULT_TRANSLATION_MODEL",
   "RETAIN_DEFAULT_TRANSLATION_BASE_URL",
   "RETAIN_DEFAULT_RENDER_ENGINE",
+  "RETAIN_AI_LLM_API_KEY",
   "RETAIN_AI_LLM_MODEL",
   "RETAIN_AI_LLM_BASE_URL",
   "RETAIN_AI_LLM_URL",
@@ -67,7 +67,6 @@ test("desktop config encrypts tokens with safeStorage and exports retry env", ()
       paddleToken: "paddle-secret-1",
       mineruToken: "mineru-secret-1",
       modelApiKey: "sk-secret-1",
-      aiAskConfig: { useSeparateModel: true, apiKey: "ask-secret-1" },
     });
 
     const raw = readRawConfig(root);
@@ -79,18 +78,16 @@ test("desktop config encrypts tokens with safeStorage and exports retry env", ()
       assert.ok(raw[key].startsWith("safe:v1:"), `${key} should be encrypted at rest`);
       assert.equal(raw[key].includes(plaintext), false);
     }
-    assert.ok(raw.aiAskConfig.apiKey.startsWith("safe:v1:"));
     assert.equal(JSON.stringify(raw).includes("paddle-secret-1"), false);
 
     const loaded = store.loadDesktopConfig();
     assert.equal(loaded.paddleToken, "paddle-secret-1");
     assert.equal(loaded.mineruToken, "mineru-secret-1");
     assert.equal(loaded.modelApiKey, "sk-secret-1");
-    assert.equal(loaded.aiAskConfig.apiKey, "ask-secret-1");
     assert.equal(process.env.RETAIN_PADDLE_API_TOKEN, "paddle-secret-1");
     assert.equal(process.env.RETAIN_MINERU_API_TOKEN, "mineru-secret-1");
     assert.equal(process.env.RETAIN_TRANSLATION_API_KEY, "sk-secret-1");
-    assert.equal(process.env.RETAIN_AI_LLM_API_KEY, "ask-secret-1");
+    assert.equal(process.env.RETAIN_AI_LLM_API_KEY, undefined);
 
     const response = store.buildDesktopConfigResponse(loaded);
     assert.equal(response.credentialStorageEncrypted, true);
@@ -112,7 +109,6 @@ test("desktop config migrates legacy plaintext tokens to safeStorage once", () =
         firstRunCompleted: true,
         paddleToken: "legacy-paddle",
         modelApiKey: "legacy-model",
-        aiAskConfig: { useSeparateModel: true, apiKey: "legacy-ask" },
       }),
       "utf8",
     );
@@ -125,7 +121,6 @@ test("desktop config migrates legacy plaintext tokens to safeStorage once", () =
     assert.equal(loaded.paddleToken, "legacy-paddle");
     const migrated = readRawConfig(root);
     assert.ok(migrated.paddleToken.startsWith("safe:v1:"));
-    assert.ok(migrated.aiAskConfig.apiKey.startsWith("safe:v1:"));
     assert.equal(JSON.stringify(migrated).includes("legacy-paddle"), false);
 
     const reloaded = createDesktopConfigStore(
@@ -134,7 +129,6 @@ test("desktop config migrates legacy plaintext tokens to safeStorage once", () =
     ).loadDesktopConfig();
     assert.equal(reloaded.paddleToken, "legacy-paddle");
     assert.equal(reloaded.modelApiKey, "legacy-model");
-    assert.equal(reloaded.aiAskConfig.apiKey, "legacy-ask");
   } finally {
     restoreCredentialEnv(envSnapshot);
     rmSync(root, { recursive: true, force: true });
@@ -372,8 +366,8 @@ test("credential changes restart only an idle owned backend", async () => {
   assert.equal(restarts, 1);
 });
 
-test("desktop config publishes AI credential fallback and non-secret default envs", () => {
-  const root = mkdtempSync(join(tmpdir(), "retainpdf-ai-env-"));
+test("desktop config publishes translation/OCR credentials and non-secret defaults without AI sidecar env", () => {
+  const root = mkdtempSync(join(tmpdir(), "retainpdf-lite-env-"));
   const envSnapshot = snapshotCredentialEnv();
   try {
     for (const name of MANAGED_ENV_NAMES) delete process.env[name];
@@ -382,61 +376,41 @@ test("desktop config publishes AI credential fallback and non-secret default env
       { safeStorage: createFakeSafeStorage() },
     );
 
-    // 1. Translation key only -> RETAIN_AI_LLM_API_KEY falls back to modelApiKey,
-    //    and non-secret defaults + AI model/baseUrl are published.
+    const beforeChange = snapshotDesktopCredentialEnv();
     store.saveDesktopConfig({
       ocrProvider: "mineru",
+      paddleToken: "pad-token-1",
+      mineruToken: "mineru-token-1",
       modelApiKey: "sk-trans-only",
       model: "deepseek-chat",
       baseUrl: "https://proxy.example/v1",
       renderConfig: { engine: "rpr_fit" },
     });
+    const afterChange = snapshotDesktopCredentialEnv();
+    assert.notDeepEqual(beforeChange, afterChange);
+    assert.equal(process.env.RETAIN_PADDLE_API_TOKEN, "pad-token-1");
+    assert.equal(process.env.RETAIN_MINERU_API_TOKEN, "mineru-token-1");
     assert.equal(process.env.RETAIN_TRANSLATION_API_KEY, "sk-trans-only");
-    assert.equal(process.env.RETAIN_AI_LLM_API_KEY, "sk-trans-only");
     assert.equal(process.env.RETAIN_DEFAULT_OCR_PROVIDER, "mineru");
     assert.equal(process.env.RETAIN_DEFAULT_TRANSLATION_MODEL, "deepseek-chat");
     assert.equal(process.env.RETAIN_DEFAULT_TRANSLATION_BASE_URL, "https://proxy.example/v1");
     assert.equal(process.env.RETAIN_DEFAULT_RENDER_ENGINE, "rpr_fit");
-    assert.equal(process.env.RETAIN_AI_LLM_MODEL, "deepseek-chat");
-    assert.equal(process.env.RETAIN_AI_LLM_BASE_URL, "https://proxy.example/v1");
 
-    // 2. Separate AI config overrides AI key, model, and baseUrl while keeping translation envs.
-    const beforeAiChange = snapshotDesktopCredentialEnv();
-    store.saveDesktopConfig({
-      aiAskConfig: {
-        useSeparateModel: true,
-        apiKey: "sk-ai-separate",
-        model: "deepseek-reasoner",
-        baseUrl: "https://ai.example/v1",
-      },
-    });
-    const afterAiChange = snapshotDesktopCredentialEnv();
-    assert.notDeepEqual(beforeAiChange, afterAiChange);
-    assert.equal(process.env.RETAIN_TRANSLATION_API_KEY, "sk-trans-only");
-    assert.equal(process.env.RETAIN_AI_LLM_API_KEY, "sk-ai-separate");
-    assert.equal(process.env.RETAIN_AI_LLM_MODEL, "deepseek-reasoner");
-    assert.equal(process.env.RETAIN_AI_LLM_BASE_URL, "https://ai.example/v1");
-    assert.equal(process.env.RETAIN_DEFAULT_TRANSLATION_MODEL, "deepseek-chat");
+    // Translation credentials must never publish or light up retired AI Q&A sidecar env vars.
+    assert.equal(process.env.RETAIN_AI_LLM_API_KEY, undefined);
+    assert.equal(process.env.RETAIN_AI_LLM_MODEL, undefined);
+    assert.equal(process.env.RETAIN_AI_LLM_BASE_URL, undefined);
+    assert.equal(process.env.RETAIN_AI_LLM_URL, undefined);
 
-    // 3. Disabling separate AI model falls back to translation key/model/baseUrl.
-    store.saveDesktopConfig({
-      aiAskConfig: { useSeparateModel: false, apiKey: "sk-ai-separate" },
-    });
-    assert.equal(process.env.RETAIN_AI_LLM_API_KEY, "sk-trans-only");
-    assert.equal(process.env.RETAIN_AI_LLM_MODEL, "deepseek-chat");
-    assert.equal(process.env.RETAIN_AI_LLM_BASE_URL, "https://proxy.example/v1");
-
-    // 4. Clearing modelApiKey clears both RETAIN_TRANSLATION_API_KEY and RETAIN_AI_LLM_API_KEY.
     store.saveDesktopConfig({ modelApiKey: "" });
     assert.equal(process.env.RETAIN_TRANSLATION_API_KEY, undefined);
-    assert.equal(process.env.RETAIN_AI_LLM_API_KEY, undefined);
   } finally {
     restoreCredentialEnv(envSnapshot);
     rmSync(root, { recursive: true, force: true });
   }
 });
 
-test("buildBackendEnv inherits defaults and falls back RETAIN_AI_LLM_API_KEY to RETAIN_TRANSLATION_API_KEY", () => {
+test("buildBackendEnv inherits Lite defaults and omits retired AI sidecar variables", () => {
   const envSnapshot = snapshotCredentialEnv();
   try {
     for (const name of MANAGED_ENV_NAMES) delete process.env[name];
@@ -448,22 +422,19 @@ test("buildBackendEnv inherits defaults and falls back RETAIN_AI_LLM_API_KEY to 
       typstPackagePath: "C:/missing/packages",
     };
 
-    const empty = buildBackendEnv(baseOptions);
-    assert.equal(empty.RETAIN_DEFAULT_OCR_PROVIDER, "paddle");
-    assert.equal(empty.RETAIN_DEFAULT_TRANSLATION_MODEL, "deepseek-flash");
-    assert.equal(empty.RETAIN_DEFAULT_TRANSLATION_BASE_URL, "https://api.deepseek.com/v1");
-    assert.equal(empty.RETAIN_DEFAULT_RENDER_ENGINE, "typst");
-    assert.equal(empty.RETAIN_AI_LLM_MODEL, "deepseek-flash");
-    assert.equal(empty.RETAIN_AI_LLM_BASE_URL, "https://api.deepseek.com/v1");
-    assert.equal(Object.hasOwn(empty, "RETAIN_AI_LLM_API_KEY"), false);
-
-    process.env.RETAIN_TRANSLATION_API_KEY = "sk-fallback-from-translation";
-    const withFallback = buildBackendEnv(baseOptions);
-    assert.equal(withFallback.RETAIN_AI_LLM_API_KEY, "sk-fallback-from-translation");
-
-    process.env.RETAIN_AI_LLM_API_KEY = "sk-explicit-ai";
-    const withExplicit = buildBackendEnv(baseOptions);
-    assert.equal(withExplicit.RETAIN_AI_LLM_API_KEY, "sk-explicit-ai");
+    const env = buildBackendEnv(baseOptions);
+    assert.equal(env.RETAIN_PDF_EDITION, "lite");
+    assert.equal(env.RETAIN_DEFAULT_OCR_PROVIDER, "paddle");
+    assert.equal(env.RETAIN_DEFAULT_TRANSLATION_MODEL, "deepseek-flash");
+    assert.equal(env.RETAIN_DEFAULT_TRANSLATION_BASE_URL, "https://api.deepseek.com/v1");
+    assert.equal(env.RETAIN_DEFAULT_RENDER_ENGINE, "typst");
+    assert.equal(Object.hasOwn(env, "RUST_API_AI_SERVICE_BASE"), false);
+    assert.equal(Object.hasOwn(env, "RETAIN_AI_HOST"), false);
+    assert.equal(Object.hasOwn(env, "RETAIN_AI_PORT"), false);
+    assert.equal(Object.hasOwn(env, "RETAIN_AI_LLM_MODEL"), false);
+    assert.equal(Object.hasOwn(env, "RETAIN_AI_LLM_BASE_URL"), false);
+    assert.equal(Object.hasOwn(env, "RETAIN_AI_LLM_API_KEY"), false);
+    assert.equal(env.PYTHONPATH.includes("ai_service"), false);
   } finally {
     restoreCredentialEnv(envSnapshot);
   }

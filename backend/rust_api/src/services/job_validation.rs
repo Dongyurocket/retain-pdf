@@ -361,24 +361,14 @@ pub fn validate_mineru_upload_limits(
             )?;
         }
         OcrProviderKind::Paddle => {
-            let official_cli = input
-                .ocr
-                .options
-                .get("transport")
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|transport| transport.trim().eq_ignore_ascii_case("official_cli"));
-            let chunked_upload = ocr_then_translation
-                && matches!(
-                    &input.workflow,
-                    crate::models::domain::WorkflowKind::Book
-                        | crate::models::domain::WorkflowKind::Translate
-                )
-                && input.source.source_url.trim().is_empty()
-                && input.ocr.page_ranges.trim().is_empty()
-                && crate::ocr_provider::paddle::is_default_or_empty_paddle_api_url(
-                    &input.ocr.paddle_api_url,
-                )
-                && !official_cli;
+            let chunked_upload = crate::ocr_provider::paddle::is_paddle_local_chunking_eligible(
+                &input.workflow,
+                &input.source.source_url,
+                &input.ocr.page_ranges,
+                &input.ocr.paddle_api_url,
+                &input.ocr.options,
+                ocr_then_translation,
+            );
             validate_upload_limit(
                 upload,
                 "PaddleOCR",

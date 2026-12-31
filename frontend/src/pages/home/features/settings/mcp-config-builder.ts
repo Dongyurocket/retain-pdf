@@ -53,19 +53,15 @@ export const BUILTIN_SKILLS_DISPLAY: readonly DisplaySkillItem[] = [
     summary: "按阶段诊断失败或译文瑕疵，支持单块重放、跳过缓存重翻、零成本原地重渲染与页级预览核验。",
   },
   {
-    id: "retainpdf-library-and-qa",
-    title: "文献检索与多轮问答",
-    summary: "跨书全文检索、分段读取双语对照与坐标，整理合集标签与摘录，并支持带引用锚点的多轮问答。",
-  },
-  {
     id: "retainpdf-ops-and-glossary",
     title: "术语表与运维",
     summary: "维护术语表导入导出、独立 OCR 提取、供应商凭证校验、按需安装可选组件及确认门控清理。",
   },
 ];
 
+const RETIRED_SKILL_IDS = new Set(["retainpdf-library-and-qa"]);
 const BUILTIN_SKILLS_MAP = new Map(BUILTIN_SKILLS_DISPLAY.map((item) => [item.id, item]));
-const DEFAULT_PYTHON_PLACEHOLDER = "<RetainPDF 仓库路径>/mcp/retainpdf_mcp.py";
+const DEFAULT_PYTHON_PLACEHOLDER = "<RetainPDF Lite 仓库路径>/mcp/retainpdf_mcp.py";
 const DEFAULT_LOCAL_API_BASE = "http://127.0.0.1:41000";
 
 function buildCliFlags(profile: McpPermissionProfile, allowRawApi: boolean): string[] {
@@ -172,7 +168,7 @@ export function buildMcpClientConfig(input: McpConfigBuildInput): BuiltMcpClient
         mode,
         language: "shell",
         content: buildClaudeCliSnippet(command, args, env),
-        hint: "在终端运行上述命令即可将 RetainPDF 注册到 Claude Code。",
+        hint: "在终端运行上述命令即可将 RetainPDF Lite 注册到 Claude Code。",
         command,
         args,
         env,
@@ -216,7 +212,7 @@ export function resolveDisplaySkills(
 ): DisplaySkillItem[] {
   const source: McpSkillMetadata[] =
     desktopInfo && Array.isArray(desktopInfo.skills) && desktopInfo.skills.length > 0
-      ? desktopInfo.skills
+      ? desktopInfo.skills.filter((skill) => !RETIRED_SKILL_IDS.has(skill.id))
       : [];
   if (source.length === 0) {
     return [...BUILTIN_SKILLS_DISPLAY];

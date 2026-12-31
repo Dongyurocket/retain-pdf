@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use super::super::live_stage::{list_combined_job_events, load_live_stage_snapshot};
+use super::super::live_stage::{list_combined_job_events, load_listing_stage_snapshot};
 use super::super::query::list_jobs_filtered;
 use super::super::stage_view::build_job_stage_view;
 use super::super::summary_loaders::load_invocation_summary;
@@ -64,7 +64,7 @@ fn build_job_list_item_view(
     base_url: &str,
 ) -> JobListItemView {
     let detail_path = format!("{}/{}", job_path_prefix(job), job.job_id);
-    let live_stage = load_live_stage_snapshot(db, job, data_root);
+    let live_stage = load_listing_stage_snapshot(db, job, data_root);
     let stage = build_job_stage_view(job, live_stage.as_ref());
     let (output_pdf_ready, markdown_ready, bundle_ready) =
         super::super::job_readiness(job, data_root);

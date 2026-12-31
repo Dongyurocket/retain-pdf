@@ -76,6 +76,51 @@ def test_duplicate_plain_items_keep_origin_when_representative_result_failed() -
     assert expanded["b"]["translation_diagnostics"]["degradation_reason"] == "duplicate_representative_not_expandable"
 
 
+def test_dedupe_separates_identical_text_with_different_neighbor_context_and_dedupes_same_context() -> None:
+    pending = [
+        _item(
+            "mech-1",
+            "Load",
+            block_type="image_caption",
+            page_idx=0,
+            translation_context_before="Cantilever beam bending test under vertical force.",
+            translation_context_after="Measured deflection in millimeters.",
+        ),
+        _item(
+            "elec-1",
+            "Load",
+            block_type="image_caption",
+            page_idx=1,
+            translation_context_before="Three-phase AC inverter circuit diagram.",
+            translation_context_after="Impedance measured in ohms.",
+        ),
+        _item(
+            "mech-2",
+            "Load",
+            block_type="image_caption",
+            page_idx=2,
+            translation_context_before="Cantilever beam bending test under vertical force.",
+            translation_context_after="Measured deflection in millimeters.",
+        ),
+    ]
+    unique, duplicates = _dedupe_pending_items(pending)
+    assert [item["item_id"] for item in unique] == ["mech-1", "elec-1"]
+    assert list(duplicates.keys()) == ["mech-1"]
+    assert [item["item_id"] for item in duplicates["mech-1"]] == ["mech-2"]
+
+    expanded = _expand_duplicate_results(
+        {
+            "mech-1": {"decision": "translate", "translated_text": "载荷", "final_status": "translated"},
+            "elec-1": {"decision": "translate", "translated_text": "负载", "final_status": "translated"},
+        },
+        duplicate_items_by_rep_id=duplicates,
+        item_by_id={item["item_id"]: item for item in pending},
+    )
+    assert expanded["mech-1"]["translated_text"] == "载荷"
+    assert expanded["mech-2"]["translated_text"] == "载荷"
+    assert expanded["elec-1"]["translated_text"] == "负载"
+
+
 def test_translate_pending_units_uses_readonly_memory_snapshot_by_default(monkeypatch, tmp_path: Path) -> None:
     captured: dict[str, object] = {}
 

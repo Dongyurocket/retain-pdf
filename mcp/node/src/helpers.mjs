@@ -170,40 +170,139 @@ export function registerTool(
   return handler;
 }
 
-function globToRegExp(globPattern) {
-  const escaped = String(globPattern || "*.pdf")
-    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
-    .replace(/\*/g, "[^/\\\\]*")
-    .replace(/\?/g, "[^/\\\\]");
-  return new RegExp(`^${escaped}$`, process.platform === "win32" ? "i" : "");
+function normalizeGlobPattern(globPattern) {
+  const raw = String(globPattern || "*.pdf")
+    .trim()
+    .replace(/\\/g, "/");
+  if (!raw) {
+    return ["*.pdf"];
+  }
+  if (raw.startsWith("/") || /^[A-Za-z]:/.test(raw)) {
+    throw new RetainPdfApiError(`glob_pattern must be relative to directory: '${globPattern}'`, {
+      errorCode: "invalid_glob_pattern",
+    });
+  }
+  const parts = raw.split("/").filter((seg) => seg && seg !== ".");
+  if (parts.includes("..")) {
+    throw new RetainPdfApiError(`glob_pattern must not contain '..': '${globPattern}'`, {
+      errorCode: "invalid_glob_pattern",
+    });
+  }
+  return parts.length > 0 ? parts : ["*.pdf"];
+}
+
+function segmentGlobToRegExp(segment, flags) {
+  let out = "^";
+  for (let i = 0; i < segment.length; i += 1) {
+    const ch = segment[i];
+    if (ch === "*") {
+      out += "[^/]*";
+    } else if (ch === "?") {
+      out += "[^/]";
+    } else if (ch === "[") {
+      const closeIdx = segment.indexOf("]", i + 1);
+      if (closeIdx > i + 1) {
+        let inner = segment.slice(i + 1, closeIdx);
+        if (inner.startsWith("!")) {
+          inner = `^${inner.slice(1)}`;
+        }
+        out += `[${inner}]`;
+        i = closeIdx;
+      } else {
+        out += "\\[";
+      }
+    } else {
+      out += ch.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+    }
+  }
+  out += "$";
+  return new RegExp(out, flags);
+}
+
+function matchPathSegments(relSegments, patternSegments, regexCache, flags) {
+  const memo = new Map();
+  const getRegex = (seg) => {
+    let re = regexCache.get(seg);
+    if (!re) {
+      re = segmentGlobToRegExp(seg, flags);
+      regexCache.set(seg, re);
+    }
+    return re;
+  };
+  const dp = (ri, pi) => {
+    const key = `${ri}:${pi}`;
+    if (memo.has(key)) {
+      return memo.get(key);
+    }
+    let matched = false;
+    if (pi === patternSegments.length) {
+      matched = ri === relSegments.length;
+    } else if (patternSegments[pi] === "**") {
+      matched = dp(ri, pi + 1) || (ri < relSegments.length && dp(ri + 1, pi));
+    } else if (ri < relSegments.length) {
+      matched = getRegex(patternSegments[pi]).test(relSegments[ri]) && dp(ri + 1, pi + 1);
+    }
+    memo.set(key, matched);
+    return matched;
+  };
+  return dp(0, 0);
+}
+
+function canPrefixMatch(dirSegments, patternSegments, regexCache, flags) {
+  const getRegex = (seg) => {
+    let re = regexCache.get(seg);
+    if (!re) {
+      re = segmentGlobToRegExp(seg, flags);
+      regexCache.set(seg, re);
+    }
+    return re;
+  };
+  for (let i = 0; i < dirSegments.length; i += 1) {
+    if (i >= patternSegments.length) {
+      return false;
+    }
+    if (patternSegments[i] === "**") {
+      return true;
+    }
+    if (!getRegex(patternSegments[i]).test(dirSegments[i])) {
+      return false;
+    }
+  }
+  if (dirSegments.length < patternSegments.length) {
+    return true;
+  }
+  return patternSegments[patternSegments.length - 1] === "**";
 }
 
 export function listMatchingFiles(rootDir, globPattern = "*.pdf") {
-  const normalized = String(globPattern || "*.pdf").replace(/\\/g, "/");
-  const results = [];
+  const resolvedRoot = path.resolve(rootDir);
+  const patternSegments = normalizeGlobPattern(globPattern);
+  const flags = process.platform === "win32" ? "i" : "";
+  const regexCache = new Map();
+  const matched = [];
+  const seen = new Set();
 
-  if (normalized.includes("**")) {
-    const suffixPattern = normalized.split("/").pop() || "*.pdf";
-    const matcher = globToRegExp(suffixPattern);
-    const walk = (dir) => {
-      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-        const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) {
-          walk(full);
-        } else if (entry.isFile() && matcher.test(entry.name)) {
-          results.push(full);
+  const walk = (dir, relSegments) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const nextSegments = [...relSegments, entry.name];
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (canPrefixMatch(nextSegments, patternSegments, regexCache, flags)) {
+          walk(full, nextSegments);
+        }
+      } else if (entry.isFile()) {
+        if (matchPathSegments(nextSegments, patternSegments, regexCache, flags)) {
+          const resolved = path.resolve(full);
+          if (!seen.has(resolved)) {
+            seen.add(resolved);
+            matched.push({ full: resolved, relPosix: nextSegments.join("/") });
+          }
         }
       }
-    };
-    walk(rootDir);
-  } else {
-    const matcher = globToRegExp(normalized);
-    for (const entry of fs.readdirSync(rootDir, { withFileTypes: true })) {
-      const full = path.join(rootDir, entry.name);
-      if (entry.isFile() && matcher.test(entry.name)) {
-        results.push(full);
-      }
     }
-  }
-  return results.sort();
+  };
+
+  walk(resolvedRoot, []);
+  matched.sort((a, b) => (a.relPosix < b.relPosix ? -1 : a.relPosix > b.relPosix ? 1 : 0));
+  return matched.map((item) => item.full);
 }

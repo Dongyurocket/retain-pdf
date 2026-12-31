@@ -18,6 +18,12 @@ def _source_text(item: dict) -> str:
     )
 
 
+def _resolved_neighbor_context(item: dict) -> tuple[str, str]:
+    before = str(item.get("translation_context_before") or item.get("continuation_prev_text") or "").strip()
+    after = str(item.get("translation_context_after") or item.get("continuation_next_text") or "").strip()
+    return before, after
+
+
 def _dedupe_signature(item: dict) -> str | None:
     item_id = str(item.get("item_id", "") or "")
     if item_id.startswith(GROUP_ITEM_PREFIX):
@@ -31,6 +37,7 @@ def _dedupe_signature(item: dict) -> str | None:
     source = _source_text(item).strip()
     if not source:
         return None
+    context_before, context_after = _resolved_neighbor_context(item)
     payload = {
         "block_kind": item_block_kind(item),
         "layout_role": item_layout_role(item),
@@ -38,6 +45,8 @@ def _dedupe_signature(item: dict) -> str | None:
         "source": source,
         "mixed_literal_action": str(item.get("mixed_literal_action", "") or ""),
         "mixed_literal_prefix": str(item.get("mixed_literal_prefix", "") or ""),
+        "context_before": context_before,
+        "context_after": context_after,
     }
     return json.dumps(payload, ensure_ascii=False, sort_keys=True)
 

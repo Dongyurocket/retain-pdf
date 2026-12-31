@@ -12,9 +12,29 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Dongyurocket/retain-pdf/releases/latest"><img src="https://img.shields.io/github/v/release/Dongyurocket/retain-pdf?color=blue&label=Latest%20Release" alt="Latest Release" /></a>
+  <a href="https://github.com/Dongyurocket/retain-pdf/releases"><img src="https://img.shields.io/github/v/release/Dongyurocket/retain-pdf?include_prereleases&color=blue&label=Releases" alt="Releases" /></a>
+  <a href="https://github.com/Dongyurocket/retain-pdf/releases/tag/v5.2.0"><img src="https://img.shields.io/badge/Classic-v5.2.0%20(Latest)-orange.svg" alt="Classic v5.2.0" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green.svg" alt="License" /></a>
 </p>
+
+## 双版本选择（RetainPDF Lite vs RetainPDF Classic v5.2.0）
+
+为兼顾不同使用习惯、零影响老用户数据，本仓库采用**同仓双轨、独立身份发行**，两版支持**同机并存、零数据覆盖、更新通道物理隔离**：
+
+| 对比维度 | **RetainPDF Lite（纯翻译精简版｜持续更新）** | **RetainPDF Classic v5.2.0（完整经典版｜维护版）** |
+| --- | --- | --- |
+| 核心定位 | 专注 PDF 导入、OCR、保留排版翻译、公式/表格/目录渲染、质检重试、MCP 与 PaperQuay 联动 | 保留完整翻译链路 + 内置图书馆、合集、收藏摘录与整本 AI 问答 |
+| 内置知识库与 AI 问答 | ❌ 已移除（长期文献管理与问答推荐搭配 PaperQuay，省去 AI 侧车进程与依赖体积） | ✅ 内置（含 FTS 全文检索、合集、收藏与 `retainpdf-ai` 问答侧车） |
+| 随包 MCP Skills | 3 套精简技能（`retainpdf-translate`、`retainpdf-quality-and-rerender`、`retainpdf-ops-and-glossary`） | 4 套技能（另含 `retainpdf-library-and-qa`） |
+| 应用身份 / `appId` | `RetainPDF Lite`（`com.wxyhgk.retainpdf.lite`） | `RetainPDF`（`com.wxyhgk.retainpdf`） |
+| 本地数据目录 | `%APPDATA%\retain-pdf-lite-desktop`（完全独立，不触碰老版数据） | `%APPDATA%\retain-pdf-desktop`（原封不动） |
+| 更新通道 | 仅追踪 `lite-v*` 标签（`make_latest: false`），不向老版推送 | 永久保持为仓库 `Latest`（`v5.2.x`），应用内检查更新绝不切到 Lite |
+| Windows 安装包 | `RetainPDF-Lite-Windows-<version>-Setup.exe` | `RetainPDF-Windows-5.2.0-Setup.exe` |
+| 下载入口 | [查看全部 Lite Releases（`lite-v*`）](https://github.com/Dongyurocket/retain-pdf/releases) | [v5.2.0 Release 页面](https://github.com/Dongyurocket/retain-pdf/releases/tag/v5.2.0) ｜ [直达下载 Setup.exe](https://github.com/Dongyurocket/retain-pdf/releases/download/v5.2.0/RetainPDF-Windows-5.2.0-Setup.exe) |
+
+> **零覆盖说明**：已安装 `RetainPDF v5.2.0` 的老用户无需任何迁移即可继续使用内置知识库与问答，应用内检查更新不会推送到 Lite；如需体验更轻量的纯翻译版，请直接下载 `RetainPDF-Lite-Windows-*-Setup.exe` 独立安装，两版程序目录、开始菜单入口与数据目录完全隔离，可同时保留在同一台 Windows 电脑上。
+
+---
 
 开源社区做保留排版的项目不少，但大多围绕可复制、可编辑的 PDF 以及行内公式不复杂的场景。
 
@@ -56,11 +76,11 @@ RetainPDF 从设计之初就致力于解决各类 PDF 的保留排版翻译问�
 - **🎨 排版保真、原地重渲染与彻底重跑**
   - 支持 `typst`（默认）与 `rpr_fit`（需 Node ≥22.8 与渲染运行时就绪）双引擎、`pikepdf_text_strip` / `typst_fill` 底本清理、目录与符号表原位替换，以及超链接裁剪作用域修复与原文链接注释清理。
   - 已有译文支持带参数**原地重渲染**（复用译文并备份旧 PDF）；状态卡支持**彻底重跑双模式**（按当前设置或原任务快照重跑，绕过 OCR 与翻译缓存、保留原始选页范围并提交前核对关键参数）。
-- **📖 图书馆、阅读器与整本 AI 问答**
-  - 图书馆支持真实分页（24 项 / 页）、删除防竞态与产物就绪实时同步；阅读器引入 ±5 页视口虚拟化与确定性无刷新关闭，大幅降低百页以上大文档内存占用。
-  - 阅读器选区支持服务端收藏 / 摘录（跨首页与阅读器同步编辑备注与定位）；整本 AI 问答（`/api/v1/ai/ask`）支持独立模型 / Full URL 配置与手动压缩历史记忆。
+- **📖 阅读器校对与联动生态**
+  - 阅读器支持原译对照、±5 页视口虚拟化与确定性无刷新关闭，大幅降低百页以上大文档内存占用；通过标准化 HTTP API、动态端口发现与 3 套精简 MCP Skills 无缝衔接 PaperQuay 等外部知识库工具。
+  - 若需要内置图书馆、合集、收藏摘录与整本 AI 问答，可下载保留该功能的 [RetainPDF Classic v5.2.0](https://github.com/Dongyurocket/retain-pdf/releases/tag/v5.2.0)。
 - **🛡️ Windows 桌面端与服务健壮性**
-  - 主 API、multipart 与 AI 服务启动时按候选顺序做真实 bind 探测，实际端口写入 `runtime-ports.json`（详见 [本地启动与配置](doc/core/api/local-dev.md)）；退出时同步清理子进程树；内置 Worker 产物完整性校验、父子取消传播与重启后孤立 `running` / `queued` 任务回收；客户端支持一键检查本 Fork Releases 更新。
+  - 主 API 与 multipart 端口启动时按候选顺序做真实 bind 探测，实际端口写入 `runtime-ports.json`（含 `edition: "lite"` 与 `mcp_compatible: true`，详见 [本地启动与配置](doc/core/api/local-dev.md)）；退出时同步清理子进程树；内置 Worker 产物完整性校验、父子取消传播与重启后孤立 `running` / `queued` 任务回收；客户端支持按轨道独立检查本 Fork Releases 更新。
 
 ---
 
@@ -106,11 +126,12 @@ RetainPDF 从设计之初就致力于解决各类 PDF 的保留排版翻译问�
 
 ### 桌面端下载（推荐日常使用）
 
-前往 [GitHub Releases](https://github.com/Dongyurocket/retain-pdf/releases/latest) 下载最新安装包（当前源码版本以 [desktop/package.json](desktop/package.json) 与 [CHANGELOG.md](CHANGELOG.md) 为准，当前为 `5.1.0`）：
+前往 [GitHub Releases](https://github.com/Dongyurocket/retain-pdf/releases) 按需选择对应版本的 Windows 安装包（当前 Lite 源码版本以 [desktop/package.json](desktop/package.json) 与 [CHANGELOG.md](CHANGELOG.md) 为准）：
 
-- **Windows**：`RetainPDF-Windows-<version>-Setup.exe`（NSIS 安装包，Windows 10/11 x64；具体文件名以 Releases 为准）
+- **RetainPDF Lite（纯翻译精简版，推荐）**：`RetainPDF-Lite-Windows-<version>-Setup.exe`（NSIS 安装包，Windows 10/11 x64，[查看全部 Releases](https://github.com/Dongyurocket/retain-pdf/releases)）
+- **RetainPDF Classic v5.2.0（含内置知识库与 AI 问答）**：[RetainPDF-Windows-5.2.0-Setup.exe](https://github.com/Dongyurocket/retain-pdf/releases/download/v5.2.0/RetainPDF-Windows-5.2.0-Setup.exe)（[v5.2.0 Release 页面](https://github.com/Dongyurocket/retain-pdf/releases/tag/v5.2.0)）
 
-本项目只发布 Windows 桌面端，不提供 macOS / Linux 安装包。
+本项目只发布 Windows 桌面端，不提供 macOS / Linux 安装包。两版可同机独立并存、互不覆盖。
 
 #### Windows 桌面端界面
 
