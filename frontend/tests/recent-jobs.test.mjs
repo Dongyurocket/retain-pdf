@@ -2844,21 +2844,19 @@ test("recent job covers include stable fallback image endpoints when ready", () 
     }),
     [
       "/api/v1/jobs/job-cover/thumbnail",
-      "/api/v1/library/books/job-cover/thumbnail",
       "/api/v1/jobs/job-cover/cover",
-      "/api/v1/library/books/job-cover/cover",
     ],
   );
 
   assert.deepEqual(
     recentJobRawImageUrls({
       job_id: "job-cover",
-      thumbnail_url: "https://example.test/api/v1/library/books/job-cover/thumbnail",
-      cover_url: "https://example.test/api/v1/library/books/job-cover/cover",
+      thumbnail_url: "https://example.test/api/v1/jobs/job-cover/thumbnail",
+      cover_url: "https://example.test/api/v1/jobs/job-cover/cover",
     }).slice(0, 2),
     [
-      "https://example.test/api/v1/library/books/job-cover/thumbnail",
-      "https://example.test/api/v1/library/books/job-cover/cover",
+      "https://example.test/api/v1/jobs/job-cover/thumbnail",
+      "https://example.test/api/v1/jobs/job-cover/cover",
     ],
   );
 });
@@ -2883,9 +2881,7 @@ test("job image API boundary builds and normalizes recent job cover candidates",
     }),
     [
       "/api/v1/jobs/job%20api/thumbnail",
-      "/api/v1/library/books/job%20api/thumbnail",
       "/api/v1/jobs/job%20api/cover",
-      "/api/v1/library/books/job%20api/cover",
     ],
   );
   assert.equal(normalizeJobImageUrl("/api/v1/jobs/job-cover/cover"), "/api/v1/jobs/job-cover/cover");

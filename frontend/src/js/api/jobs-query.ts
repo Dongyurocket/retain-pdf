@@ -33,11 +33,12 @@ export async function fetchJobList(
     provider = "",
     scope = "jobs",
     q = "",
+    jobIds = [],
   } = {},
 ) {
   if (isMockMode()) {
     void apiPrefix;
-    return getMockJobList();
+    return getMockJobList({ jobIds });
   }
   const params = new URLSearchParams();
   params.set("limit", `${limit}`);
@@ -53,6 +54,9 @@ export async function fetchJobList(
   }
   if (`${q || ""}`.trim()) {
     params.set("q", `${q || ""}`.trim());
+  }
+  if (Array.isArray(jobIds) && jobIds.length) {
+    params.set("job_ids", jobIds.map((id) => `${id}`.trim()).filter(Boolean).join(","));
   }
   const resp = await fetch(`${buildJobsEndpoint(apiPrefix, scope)}?${params.toString()}`, {
     headers: buildApiHeaders(),

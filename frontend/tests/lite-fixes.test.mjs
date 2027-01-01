@@ -56,6 +56,11 @@ const { mergeGlossaryEntries } = await import("../src/js/features/glossaries/imp
 const { buildDeveloperConfigWithDefaults, normalizeHttpUrl } = await import(
   "../src/js/features/workflow/rules.js"
 );
+const { fetchJobList } = await import("../src/js/api/jobs-query.js");
+const { fetchLibraryBookList } = await import("../src/js/api/library-books.js");
+const { collectDocumentLibraryPage } = await import(
+  "../src/js/features/documents-library/document-library-source.js"
+);
 const { mountUploadFeature } = await import("../src/js/features/upload/controller.js");
 const { createUploadViewFeature } = await import(
   "../src/pages/home/features/upload/upload-view-store.js"
@@ -355,6 +360,11 @@ test("deriveRprCapabilityStatus and RenderOptionsPanel distinguish loading, erro
 // ===== 5. RecentJobsLibrary error retry, unified batch mode, and filter/settings ARIA =====
 
 test("RecentJobsLibrary shows in-place retry on initial error and resets parent batch mode on unmount", async () => {
+  const beforeFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(
+    JSON.stringify({ message: "后端暂时不可用" }),
+    { status: 503, headers: { "content-type": "application/json" } },
+  );
   const services = createHomeComposition({
     loadPersistedDeveloperConfig: () => ({}),
     loadPersistedBrowserConfig: () => ({}),
@@ -362,6 +372,7 @@ test("RecentJobsLibrary shows in-place retry on initial error and resets parent 
   });
   let refreshCount = 0;
   services.library.actions.refresh = async () => { refreshCount += 1; };
+  services.stores.homeState.actions.setRecentJobsLoadingState("error", "后端暂时不可用");
   services.library.viewPort.store.actions.setErrorReset("后端暂时不可用");
 
   const batchChanges = [];
@@ -384,6 +395,7 @@ test("RecentJobsLibrary shows in-place retry on initial error and resets parent 
   } finally {
     await panel.stop();
     services.dispose();
+    globalThis.fetch = beforeFetch;
   }
   assert.equal(batchChanges.at(-1), false, "unmount guarantees batchMode resets to false");
 });
@@ -677,4 +689,101 @@ test("normalizeHttpUrl & buildDeveloperConfigWithDefaults normalize uppercase HT
     defaultModelBaseUrl: () => "https://api.deepseek.com",
   });
   assert.equal(config.url, "https://example.test/v1/chat/completions");
+});
+
+// ===== 12. Lite task history uses /api/v1/jobs?job_ids= instead of retired /api/v1/library/books (410) =====
+
+test("fetchJobList and fetchLibraryBookList query /api/v1/jobs?job_ids= and never hit retired /api/v1/library/books", async () => {
+  const beforeFetch = globalThis.fetch;
+  const requestedUrls = [];
+  globalThis.fetch = async (url) => {
+    const raw = String(url);
+    requestedUrls.push(raw);
+    if (raw.includes("/library/books")) {
+      return new Response(
+        JSON.stringify({ code: "feature_retired", message: "retired" }),
+        { status: 410, headers: { "content-type": "application/json" } },
+      );
+    }
+    return Response.json({
+      code: 0,
+      message: "ok",
+      data: {
+        items: [
+          {
+            job_id: "20270101-job1",
+            display_name: "paper.pdf",
+            workflow: "book",
+            status: "running",
+            stage_snapshot: {
+              display_stage: "translate",
+              stage: "translate",
+              substage: "chunks",
+              lane: "main",
+              stage_detail: "translating",
+              progress: { current: 3, total: 10, percent: 30, unit: "chunks" },
+            },
+            background_snapshots: [],
+            page_count: 10,
+            source_file_name: "paper.pdf",
+            cover_url: "http://127.0.0.1:41000/api/v1/jobs/20270101-job1/cover",
+            thumbnail_url: "http://127.0.0.1:41000/api/v1/jobs/20270101-job1/thumbnail",
+            output_pdf_ready: false,
+            markdown_ready: false,
+            bundle_ready: false,
+            created_at: "2027-01-01T05:00:00Z",
+            updated_at: "2027-01-01T05:05:00Z",
+          },
+        ],
+        invocation_summary: { stage_spec_count: 1, unknown_count: 0 },
+      },
+    });
+  };
+  try {
+    const direct = await fetchJobList("/api/v1", {
+      limit: 5,
+      offset: 0,
+      jobIds: ["20270101-job1", " 20270101-job2 "],
+    });
+    assert.equal(direct.items.length, 1);
+    const directUrl = new URL(requestedUrls[0], "http://127.0.0.1:41000");
+    assert.equal(directUrl.pathname, "/api/v1/jobs");
+    assert.equal(directUrl.searchParams.get("job_ids"), "20270101-job1,20270101-job2");
+
+    const page = await collectDocumentLibraryPage({
+      fetchDocumentList: async () => ({
+        documents: [
+          {
+            document_id: "doc-1",
+            title: "Acoustic Feedback",
+            source_filename: "paper.pdf",
+            page_count: 10,
+            active_job_id: "20270101-job1",
+            cover_url: "http://127.0.0.1:41000/api/v1/documents/doc-1/cover",
+            updated_at: "2027-01-01T05:05:00Z",
+          },
+        ],
+        total: 1,
+      }),
+      fetchLibraryBookList,
+      apiPrefix: "/api/v1",
+      startOffset: 0,
+      pageSize: 24,
+      existingJobIds: new Set(),
+      query: "",
+    });
+    assert.equal(requestedUrls.some((u) => u.includes("/library/books")), false);
+    const pageJobUrl = new URL(requestedUrls[1], "http://127.0.0.1:41000");
+    assert.equal(pageJobUrl.pathname, "/api/v1/jobs");
+    assert.equal(pageJobUrl.searchParams.get("job_ids"), "20270101-job1");
+    assert.equal(page.collected.length, 1);
+    assert.equal(page.collected[0].job_id, "20270101-job1");
+    assert.equal(page.collected[0].status, "running");
+    assert.equal(page.collected[0].stage, "translate");
+    assert.equal(page.collected[0].progress.percent, 30);
+    assert.equal(page.collected[0].title, "Acoustic Feedback");
+    assert.equal(page.collected[0].display_name, "paper.pdf");
+  } finally {
+    globalThis.fetch = beforeFetch;
+  }
 });

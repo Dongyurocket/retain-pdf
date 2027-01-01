@@ -6,6 +6,15 @@
 
 ## [Unreleased]
 
+## [lite-v1.0.1] - 2027-01-01
+
+### 修复
+
+- **修复 Lite 首页任务历史加载报 `读取图书馆失败，请稍后重试。(410)`**：Lite 后端已退役 `/api/v1/library/books*`（返回 `410 Gone`），但前端首页在库中存在带 `active_job_id` 的文档时仍请求该旧接口导致列表无法加载。现将 `fetchJobList` 补齐 `job_ids` 查询参数透传，`fetchLibraryBookList` 统一改走 `GET /api/v1/jobs?job_ids=...`，并清理封面/缩略图候选列表中已退役的 `library/books/:job_id/{thumbnail,cover}` 旧路径。
+- **补充回归测试与环境隔离**：新增前端回归锁校验 `/api/v1/jobs?job_ids=` 在 `/api/v1/library/books` 返回 `410` 时的完整加载与卡片映射流程，并隔离 `RecentJobsLibrary` 错误态单测对本机 `127.0.0.1:41000` 服务的外部网络依赖。
+
+[lite-v1.0.1]: https://github.com/Dongyurocket/retain-pdf/releases/tag/lite-v1.0.1
+
 ## [lite-v1.0.0] - 2027-01-01
 
 ### RetainPDF Lite 独立纯翻译版（双轨发布 · 零覆盖老版 `v5.2.0`）

@@ -1,6 +1,6 @@
 {
   "name": "retain-pdf-lite-desktop",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "RetainPDF Lite desktop wrapper",
   "homepage": "https://github.com/Dongyurocket/retain-pdf",

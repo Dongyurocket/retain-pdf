@@ -46,13 +46,11 @@ export function buildJobImageCandidateUrls(item: any = {}, { apiPrefix = API_PRE
     if (artifactReady(item, "thumbnail")) {
       urls.push(
         apiPath(apiPrefix, `jobs/${encodedJobId}/thumbnail`),
-        apiPath(apiPrefix, `library/books/${encodedJobId}/thumbnail`),
       );
     }
     if (artifactReady(item, "cover")) {
       urls.push(
         apiPath(apiPrefix, `jobs/${encodedJobId}/cover`),
-        apiPath(apiPrefix, `library/books/${encodedJobId}/cover`),
       );
     }
   }

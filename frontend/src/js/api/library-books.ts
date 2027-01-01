@@ -1,29 +1,13 @@
 import { buildApiHeaders, isMockMode } from "../config/runtime.js";
 import { unwrapEnvelope } from "../job/core.js";
 import { countMockFavoritesByJob } from "../mock/documents.js";
-import { getMockJobList } from "../mock/index.js";
 import { buildApiEndpoint } from "./http.js";
+import { fetchJobList } from "./jobs-query.js";
 
+// RetainPDF Lite 后端已下线 /api/v1/library/books*（返回 410 Gone），
+// 任务历史统一改由 /api/v1/jobs?job_ids=... 提供实时任务活态。
 export async function fetchLibraryBookList(apiPrefix, { limit = 40, offset = 0, q = "", jobIds = [] } = {}) {
-  if (isMockMode()) {
-    return getMockJobList({ jobIds });
-  }
-  const params = new URLSearchParams();
-  params.set("limit", `${limit}`);
-  params.set("offset", `${offset}`);
-  if (`${q || ""}`.trim()) {
-    params.set("q", `${q || ""}`.trim());
-  }
-  if (Array.isArray(jobIds) && jobIds.length) {
-    params.set("job_ids", jobIds.map((id) => `${id}`.trim()).filter(Boolean).join(","));
-  }
-  const resp = await fetch(`${buildApiEndpoint(apiPrefix, "library/books")}?${params.toString()}`, {
-    headers: buildApiHeaders(),
-  });
-  if (!resp.ok) {
-    throw new Error(`读取图书馆失败，请稍后重试。(${resp.status})`);
-  }
-  return unwrapEnvelope(await resp.json());
+  return fetchJobList(apiPrefix, { limit, offset, q, jobIds });
 }
 
 export async function deleteLibraryBook(apiPrefix, jobId, { force = false } = {}) {
