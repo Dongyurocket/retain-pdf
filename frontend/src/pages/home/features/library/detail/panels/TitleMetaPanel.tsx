@@ -79,10 +79,13 @@ export function TitleMetaPanel({
             >
               {displayTitle || "-"}
             </h1>
-            <p className="mt-0.5 text-sm text-muted-foreground">
-              {authors.length ? authors.join("、") : "未知作者"}
-              {year ? ` · ${year}` : ""}
-            </p>
+            {authors.length > 0 || year ? (
+              <p className="mt-0.5 text-sm text-muted-foreground">
+                {authors.length ? authors.join("、") : ""}
+                {authors.length && year ? " · " : ""}
+                {year ? `${year}` : ""}
+              </p>
+            ) : null}
             {tags.length ? (
               <div className="mt-2 flex flex-wrap gap-1.5">
                 {tags.map((t) => (

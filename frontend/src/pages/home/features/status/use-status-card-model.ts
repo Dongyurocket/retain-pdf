@@ -102,6 +102,75 @@ export type StatusCardModel = {
   visualStageKey: string;
 };
 
+function normalizeKnownFlowStage(raw = ""): string {
+  const value = `${raw || ""}`.trim().toLowerCase();
+  if (!value) return "";
+  if (value === "ocr" || value === "ocr_processing" || value === "normalize" || value === "normalizing") {
+    return "ocr";
+  }
+  if (value === "translate" || value === "translation" || value === "translating") {
+    return "translate";
+  }
+  if (value === "render" || value === "rendering" || value === "export" || value === "exporting") {
+    return "render";
+  }
+  if (value === "done" || value === "finished" || value === "succeeded") {
+    return "done";
+  }
+  return "";
+}
+
+function resolveFailedStageKey(
+  snapshot: StatusCardSnapshot | null | undefined,
+  fallbackItem: StatusCardFallbackItem | null | undefined,
+): string {
+  const job = snapshot?.job as Record<string, any> | null | undefined;
+  const history = Array.isArray(job?.stage_history) ? job.stage_history : [];
+  const lastHistoryStage = history.length ? history[history.length - 1]?.stage : "";
+  const candidates = [
+    snapshot?.stageKey,
+    job?.failed_stage,
+    job?.stage,
+    fallbackItem?.stage,
+    lastHistoryStage,
+    snapshot?.visualStageKey,
+  ];
+  for (const candidate of candidates) {
+    const normalized = normalizeKnownFlowStage(`${candidate || ""}`);
+    if (normalized && normalized !== "done") {
+      return normalized;
+    }
+  }
+  return "ocr";
+}
+
+function resolvePositiveDurationMs(
+  job: Record<string, any> | null | undefined,
+  fallbackItem: StatusCardFallbackItem | null | undefined,
+): number | null {
+  const directMs = Number(job?.total_elapsed_ms);
+  if (Number.isFinite(directMs) && directMs > 0) {
+    return directMs;
+  }
+  const secCandidates = [
+    job?.duration_seconds,
+    job?.elapsed_seconds,
+    job?.metrics?.duration_seconds,
+    (fallbackItem as Record<string, any> | null | undefined)?.duration_seconds,
+    (fallbackItem as Record<string, any> | null | undefined)?.elapsed_seconds,
+  ];
+  for (const raw of secCandidates) {
+    const sec = Number(raw);
+    if (Number.isFinite(sec) && sec > 0) {
+      return Math.round(sec * 1000);
+    }
+  }
+  if (Number.isFinite(directMs) && directMs >= 0) {
+    return directMs;
+  }
+  return null;
+}
+
 function resolveVisualStageKeyForSnapshot(
   snapshot: StatusCardSnapshot | null = null,
   selectedStageKey = "",
@@ -207,9 +276,12 @@ export function useStatusCardModel({
     [embedded, idPrefix],
   );
 
-  const flowStageKey = `${snapshot.status || ""}`.trim() === "succeeded"
+  const normalizedStatus = `${snapshot.status || ""}`.trim().toLowerCase();
+  const flowStageKey = normalizedStatus === "succeeded"
     ? "done"
-    : `${snapshot.stageKey || ""}`.trim();
+    : normalizedStatus === "failed"
+      ? resolveFailedStageKey(snapshot, fallbackItem)
+      : `${snapshot.stageKey || ""}`.trim();
 
   const selection = useStageSelection({
     jobId: snapshot.jobId,
@@ -217,8 +289,8 @@ export function useStatusCardModel({
   }) as StatusCardSelection;
 
   const displaySnapshot = useMemo(() => (
-    flowStageKey === "done" && snapshot.stageKey !== "done"
-      ? { ...snapshot, stageKey: "done" }
+    flowStageKey && snapshot.stageKey !== flowStageKey
+      ? { ...snapshot, stageKey: flowStageKey }
       : snapshot
   ), [snapshot, flowStageKey]);
 
@@ -230,7 +302,46 @@ export function useStatusCardModel({
     [displaySnapshot, selection.selectedStageKey],
   );
 
-  const elapsed = useElapsedTicker(snapshot.job, { finishedAtFallback: "" }) as StatusCardElapsed;
+  const elapsedJob = useMemo(() => {
+    const rawJob = snapshot.job as Record<string, any> | null | undefined;
+    if (!rawJob && !fallbackItem) return null;
+    const base: Record<string, any> = rawJob ? { ...rawJob } : {
+      job_id: snapshot.jobId,
+      status: snapshot.status,
+      stage: flowStageKey,
+    };
+    const timestamps = (base.timestamps && typeof base.timestamps === "object")
+      ? (base.timestamps as Record<string, any>)
+      : {};
+    if (!base.started_at) {
+      base.started_at = timestamps.started_at
+        || base.created_at
+        || (fallbackItem as Record<string, any> | null)?.started_at
+        || fallbackItem?.created_at
+        || "";
+    }
+    if (!base.finished_at) {
+      base.finished_at = timestamps.finished_at
+        || (fallbackItem as Record<string, any> | null)?.finished_at
+        || snapshot?.summary?.fields?.finishedAt
+        || fallbackItem?.updated_at
+        || base.updated_at
+        || "";
+    }
+    const resolvedDurationMs = resolvePositiveDurationMs(base, fallbackItem);
+    if (resolvedDurationMs !== null) {
+      base.total_elapsed_ms = resolvedDurationMs;
+    }
+    return base;
+  }, [snapshot.job, snapshot.jobId, snapshot.status, snapshot.summary?.fields?.finishedAt, flowStageKey, fallbackItem]);
+
+  const finishedAtFallback = `${
+    snapshot?.summary?.fields?.finishedAt
+    || fallbackItem?.updated_at
+    || ""
+  }`.trim();
+
+  const elapsed = useElapsedTicker(elapsedJob, { finishedAtFallback }) as StatusCardElapsed;
 
   const visualStageKey = display.visualStageKey
     || resolveVisualStageKeyForSnapshot(snapshot, display.selected)

@@ -7,7 +7,10 @@ use crate::models::domain::{JobArtifacts, JobSnapshot};
 use super::constants::LEGACY_LAYOUT_DIR_NAMES;
 
 pub fn data_path_is_absolute(raw: &str) -> bool {
-    Path::new(raw).is_absolute()
+    let clean = raw.replace('\\', "/");
+    Path::new(&clean).is_absolute()
+        || clean.starts_with("//")
+        || (clean.as_bytes().get(1) == Some(&b':') && clean.as_bytes().get(2) == Some(&b'/'))
 }
 
 pub fn normalize_relative_data_path(path: &Path) -> Result<String> {
@@ -31,6 +34,10 @@ pub fn normalize_relative_data_path(path: &Path) -> Result<String> {
 }
 
 pub fn to_relative_data_path(data_root: &Path, path: &Path) -> Result<String> {
+    let clean_path = portable_path(path);
+    let clean_root = portable_path(data_root);
+    let path = clean_path.as_path();
+    let data_root = clean_root.as_path();
     // path 可能是三种形态之一:
     //   (a) DATA_ROOT 下的绝对文件系统路径(如 /abs/data/jobs/x);
     //   (b) 由 data_root 拼出来、但本身仍是相对的路径——当 DATA_ROOT 配成相对
@@ -42,7 +49,7 @@ pub fn to_relative_data_path(data_root: &Path, path: &Path) -> Result<String> {
         return normalize_relative_data_path(relative);
     }
     // Already a clean data-root-relative path (e.g. "jobs/x/source.pdf").
-    if !path.is_absolute()
+    if !data_path_is_absolute(&path.to_string_lossy())
         && !path
             .components()
             .any(|component| matches!(component, Component::ParentDir))
@@ -63,19 +70,43 @@ pub fn to_relative_data_path(data_root: &Path, path: &Path) -> Result<String> {
     )
 }
 
+fn portable_path(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    let raw = if let Some(tail) = raw.strip_prefix("//?/UNC/") {
+        format!("//{tail}")
+    } else {
+        raw.strip_prefix("//?/").unwrap_or(&raw).to_string()
+    };
+    PathBuf::from(raw)
+}
 fn absolutize_for_compare(path: &Path) -> PathBuf {
-    if let Ok(canonical) = path.canonicalize() {
-        return canonical;
+    let path = portable_path(path);
+    portable_path(&canonicalize_existing_prefix(&path).unwrap_or(path))
+}
+/// Repair optional metadata from older versions and moved directories.
+pub fn repair_job_artifacts(
+    data_root: &Path,
+    job_id: &str,
+    artifacts: &mut JobArtifacts,
+) -> Result<()> {
+    for slot in [
+        &mut artifacts.events_jsonl,
+        &mut artifacts.previous_output_pdf,
+        &mut artifacts.render_config_json,
+    ] {
+        let Some(raw) = slot.as_ref() else { continue };
+        if let Ok(relative) = to_relative_data_path(data_root, &portable_path(Path::new(raw))) {
+            *slot = Some(relative);
+            continue;
+        }
+        let clean = raw.replace('\\', "/");
+        let marker = format!("jobs/{job_id}/");
+        *slot = clean
+            .match_indices(&marker)
+            .filter(|(index, _)| *index == 0 || clean.as_bytes()[index - 1] == b'/')
+            .find_map(|(index, _)| normalize_relative_data_path(Path::new(&clean[index..])).ok());
     }
-    if path.is_absolute() {
-        return path.to_path_buf();
-    }
-    std::env::current_dir()
-        .map(|cwd| {
-            let joined = cwd.join(path);
-            joined.canonicalize().unwrap_or(joined)
-        })
-        .unwrap_or_else(|_| path.to_path_buf())
+    normalize_job_artifacts_for_storage(data_root, artifacts)
 }
 
 pub fn resolve_data_path(data_root: &Path, raw: &str) -> Result<PathBuf> {
@@ -240,7 +271,9 @@ fn normalize_optional_path(data_root: &Path, slot: &mut Option<String>) -> Resul
     else {
         return Ok(());
     };
-    *slot = Some(to_relative_data_path(data_root, Path::new(value))?);
+    let relative = to_relative_data_path(data_root, Path::new(value))?;
+    resolve_data_path(data_root, &relative)?;
+    *slot = Some(relative);
     Ok(())
 }
 
@@ -250,10 +283,8 @@ mod tests {
 
     #[test]
     fn normalize_job_artifacts_includes_events_jsonl() {
-        let root = std::env::temp_dir().join(format!(
-            "rust-api-path-ops-events-{}",
-            fastrand::u64(..)
-        ));
+        let root =
+            std::env::temp_dir().join(format!("rust-api-path-ops-events-{}", fastrand::u64(..)));
         let data_root = root.join("data");
         std::fs::create_dir_all(&data_root).unwrap();
         let abs_events = data_root.join("jobs/job-1/logs/pipeline_events.jsonl");
@@ -269,5 +300,59 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod compatibility_tests {
+    use super::*;
+
+    #[test]
+    fn strips_verbatim_drive_unc_and_mixed_separators() {
+        assert_eq!(
+            portable_path(Path::new(r"\\?\C:\data/jobs\one")),
+            PathBuf::from("C:/data/jobs/one")
+        );
+        assert_eq!(
+            portable_path(Path::new(r"\\?\UNC\server\share/data\jobs\one")),
+            PathBuf::from("//server/share/data/jobs/one")
+        );
+    }
+
+    #[test]
+    fn repairs_only_exact_job_suffixes_without_parent_traversal() {
+        let root = std::env::temp_dir().join(format!("artifact-repair-{}", fastrand::u64(..)));
+        std::fs::create_dir_all(&root).unwrap();
+        for raw in [
+            "/old/jobs/another/logs/events.jsonl",
+            "/old/notjobs/job/logs/events.jsonl",
+            "/old/jobs/job/../../escape",
+        ] {
+            let mut artifacts = JobArtifacts {
+                events_jsonl: Some(raw.to_string()),
+                ..Default::default()
+            };
+            repair_job_artifacts(&root, "job", &mut artifacts).unwrap();
+            assert!(artifacts.events_jsonl.is_none(), "{raw}");
+        }
+        let mut artifacts = JobArtifacts {
+            output_pdf: Some("/old/jobs/job/rendered/out.pdf".to_string()),
+            ..Default::default()
+        };
+        assert!(repair_job_artifacts(&root, "job", &mut artifacts).is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn canonical_existing_prefix_handles_missing_leaf_and_verbatim_root() {
+        let root =
+            std::env::temp_dir().join(format!("artifact-missing-leaf-{}", fastrand::u64(..)));
+        std::fs::create_dir_all(&root).unwrap();
+        let canonical = root.canonicalize().unwrap();
+        assert_eq!(
+            to_relative_data_path(&canonical, &root.join("jobs/job/missing/out.pdf")).unwrap(),
+            "jobs/job/missing/out.pdf"
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 }

@@ -40,4 +40,66 @@
   --mat-fiber-2: color-mix(in srgb, var(--ink) 2.5%, transparent);
   --mat-edge: color-mix(in srgb, var(--chrome) 25%, var(--bg));
   --mat-center: color-mix(in srgb, var(--paper) 40%, var(--bg));
+
+  /* v1.2 工作台暗色表面微调 */
+  --ws-hairline: color-mix(in srgb, var(--ink) 12%, transparent);
+  --ws-hover-bg: color-mix(in srgb, var(--ink) 6%, transparent);
+  --ws-active-bg: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+/* —— v1.2 8 组语义分类色板（黛瓦夜色暗底高对比适配） —— */
+[data-theme="night"] [data-cat-color="slate"] {
+  --cat-dot: #94a3b8;
+  --cat-fg: #cbd5e1;
+  --cat-bg: rgba(148, 163, 184, 0.16);
+  --cat-border: rgba(148, 163, 184, 0.32);
+}
+
+[data-theme="night"] [data-cat-color="blue"] {
+  --cat-dot: #60a5fa;
+  --cat-fg: #93c5fd;
+  --cat-bg: rgba(96, 165, 250, 0.16);
+  --cat-border: rgba(96, 165, 250, 0.34);
+}
+
+[data-theme="night"] [data-cat-color="teal"] {
+  --cat-dot: #2dd4bf;
+  --cat-fg: #5eead4;
+  --cat-bg: rgba(45, 212, 191, 0.15);
+  --cat-border: rgba(45, 212, 191, 0.32);
+}
+
+[data-theme="night"] [data-cat-color="green"] {
+  --cat-dot: #4ade80;
+  --cat-fg: #86efac;
+  --cat-bg: rgba(74, 222, 128, 0.15);
+  --cat-border: rgba(74, 222, 128, 0.32);
+}
+
+[data-theme="night"] [data-cat-color="amber"] {
+  --cat-dot: #fbbf24;
+  --cat-fg: #fcd34d;
+  --cat-bg: rgba(251, 191, 36, 0.15);
+  --cat-border: rgba(251, 191, 36, 0.32);
+}
+
+[data-theme="night"] [data-cat-color="orange"] {
+  --cat-dot: #fb923c;
+  --cat-fg: #fdba74;
+  --cat-bg: rgba(251, 146, 60, 0.15);
+  --cat-border: rgba(251, 146, 60, 0.32);
+}
+
+[data-theme="night"] [data-cat-color="rose"] {
+  --cat-dot: #fb7185;
+  --cat-fg: #fda4af;
+  --cat-bg: rgba(251, 113, 133, 0.16);
+  --cat-border: rgba(251, 113, 133, 0.34);
+}
+
+[data-theme="night"] [data-cat-color="violet"] {
+  --cat-dot: #a78bfa;
+  --cat-fg: #c4b5fd;
+  --cat-bg: rgba(167, 139, 250, 0.16);
+  --cat-border: rgba(167, 139, 250, 0.34);
 }

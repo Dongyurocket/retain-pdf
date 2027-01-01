@@ -14,10 +14,7 @@ use crate::services::jobs::JobsFacade;
 use super::books::{ensure_deletable, remove_job_files_best_effort, remove_path_best_effort};
 use super::LibraryDeps;
 
-pub(crate) fn document_media_urls(
-    base_url: &str,
-    document_id: &str,
-) -> (String, String, String) {
+pub(crate) fn document_media_urls(base_url: &str, document_id: &str) -> (String, String, String) {
     let base = format!(
         "{}/api/v1/documents/{}",
         base_url.trim_end_matches('/'),
@@ -73,39 +70,21 @@ pub fn list_documents(
     query: &ListDocumentsQuery,
     base_url: &str,
 ) -> Result<DocumentListView, AppError> {
-    if let Some(job_id) = query
-        .job_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-    {
-        let documents: Vec<_> = deps
-            .db
-            .get_document_by_job_id(job_id)?
-            .into_iter()
-            .map(|doc| with_document_media_urls(doc, base_url))
-            .collect();
-        let total = documents.len() as i64;
-        return Ok(DocumentListView { documents, total });
-    }
-    let documents = deps
-        .db
-        .list_documents(
-            query.limit.clamp(1, 500),
-            query.offset,
-            query.reading_status.as_deref(),
-            query.tag.as_deref(),
-            query.collection_id.as_deref(),
-        )?
+    let (documents, total) = deps.db.list_workspace_documents(query)?;
+    let documents = documents
         .into_iter()
         .map(|doc| with_document_media_urls(doc, base_url))
         .collect();
-    let total = deps.db.count_documents(
-        query.reading_status.as_deref(),
-        query.tag.as_deref(),
-        query.collection_id.as_deref(),
-    )?;
-    Ok(DocumentListView { documents, total })
+    let counts = if query.include_counts {
+        Some(deps.db.workspace_counts()?)
+    } else {
+        None
+    };
+    Ok(DocumentListView {
+        documents,
+        total,
+        counts,
+    })
 }
 
 pub fn get_document(
@@ -143,7 +122,10 @@ fn is_document_owned_ocr_child(
     // Conventional `{job_id}-ocr` match without explicit `document_id` or
     // parent `artifacts.ocr_job_id` link applies only to workflows that can
     // derive OCR children and requires matching non-empty upload_id.
-    if !matches!(parent.workflow, WorkflowKind::Book | WorkflowKind::Translate) {
+    if !matches!(
+        parent.workflow,
+        WorkflowKind::Book | WorkflowKind::Translate
+    ) {
         return Ok(false);
     }
     let parent_upload_id = parent
@@ -334,7 +316,11 @@ pub async fn delete_document(
     for upload in deps.db.uploads_for_document(document_id)? {
         let stored = PathBuf::from(&upload.stored_path);
         if let Some(parent) = stored.parent() {
-            remove_path_best_effort(parent.to_path_buf(), &mut removed_paths, &mut unremoved_paths);
+            remove_path_best_effort(
+                parent.to_path_buf(),
+                &mut removed_paths,
+                &mut unremoved_paths,
+            );
         } else {
             remove_path_best_effort(stored, &mut removed_paths, &mut unremoved_paths);
         }

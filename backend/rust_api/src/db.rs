@@ -9,6 +9,8 @@ use rusqlite::Connection;
 mod artifacts;
 #[path = "db/assets.rs"]
 mod assets;
+#[path = "db/categories.rs"]
+mod categories;
 #[path = "db/collections.rs"]
 mod collections;
 #[path = "db/conversations.rs"]
@@ -37,9 +39,7 @@ mod schema;
 mod uploads;
 
 pub use documents::DocumentDeleteGuard;
-pub use idempotency_keys::{
-    IdempotencyClaim, IdempotencyScope, StoredIdempotentResponse,
-};
+pub use idempotency_keys::{IdempotencyClaim, IdempotencyScope, StoredIdempotentResponse};
 pub use job_derivations::DerivedRunWrite;
 pub use job_writes::ReserveJobOutcome;
 use schema::{
@@ -228,12 +228,42 @@ impl Db {
         ensure_jobs_column(&conn, "pid_created_at", "INTEGER")?;
         ensure_idempotency_keys_column(&conn, "job_id", "TEXT")?;
         ensure_idempotency_keys_column(&conn, "stale_recovered", "INTEGER NOT NULL DEFAULT 0")?;
+        schema::ensure_document_favorite_columns(conn)?;
+        let rows = {
+            let mut stmt = conn.prepare("SELECT job_id, artifacts_json FROM artifacts")?;
+            let rows = stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let tx = conn.unchecked_transaction()?;
+        for (job_id, raw) in rows {
+            let Ok(mut artifacts) =
+                serde_json::from_str::<crate::models::domain::JobArtifacts>(&raw)
+            else {
+                continue;
+            };
+            let _ = crate::storage_paths::repair_job_artifacts(
+                &self.data_root,
+                &job_id,
+                &mut artifacts,
+            );
+            let normalized = serde_json::to_string(&artifacts)?;
+            if normalized != raw {
+                tx.execute(
+                    "UPDATE artifacts SET artifacts_json = ?1 WHERE job_id = ?2",
+                    rusqlite::params![normalized, job_id],
+                )?;
+            }
+        }
+        tx.commit()?;
         *ready = true;
         Ok(())
     }
 
     pub fn init(&self) -> Result<()> {
         let conn = self.connect()?;
+        schema::ensure_document_favorite_columns(&conn)?;
         ensure_jobs_column(&conn, "runtime_json", "TEXT")?;
         ensure_jobs_column(&conn, "failure_json", "TEXT")?;
         ensure_jobs_column(&conn, "execution_generation", "INTEGER NOT NULL DEFAULT 1")?;

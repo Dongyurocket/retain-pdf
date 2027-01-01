@@ -258,6 +258,7 @@ export type LibraryActions = RecentJobActions & {
   deleteCard: LibraryController["deleteCard"];
   openBookDetail: LibraryController["openBookDetail"];
   updateDocument: LibraryController["updateDocument"];
+  patchDocumentItem?: LibraryController["patchDocumentItem"];
   storeOnly: LibraryController["storeOnly"];
   attachJobProgress: LibraryController["attachJobProgress"];
 };

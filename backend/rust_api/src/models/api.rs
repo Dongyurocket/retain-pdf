@@ -41,3 +41,9 @@ pub use super::view::{
     TranslationDebugItemView, TranslationDebugListItemView, TranslationDebugListView,
     TranslationDiagnosticsView, TranslationReplayView,
 };
+
+pub use super::library::{
+    CategoryDeleteView, CategoryListView, CategoryRecord, CreateCategoryInput, DocumentBatchInput,
+    DocumentBatchView, DocumentCategoriesInput, DocumentFavoriteInput, PatchCategoryInput,
+    StatusCountsView, WorkspaceCountsView,
+};

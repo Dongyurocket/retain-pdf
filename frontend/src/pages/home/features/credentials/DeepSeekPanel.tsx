@@ -1,6 +1,7 @@
 // 翻译模型与接口设置卡片（支持自定义模型名称、API 密钥、Base URL 与完整 URL，
 // 对照旧 components/dialogs/browser-credentials-dialog.js 的 DeepSeek 区块并扩展）。
 
+import { SettingDisclosure } from "../settings/OptionFields.jsx";
 import { CREDENTIAL_DOM_IDS } from "./credentials-dom-ids.js";
 import { useCredentialsController } from "./useCredentialsController.js";
 import {
@@ -31,7 +32,6 @@ export function DeepSeekPanel() {
   const content = `${validation.message || ""}`.trim();
   const badgeClasses = [
     "token-inline-status",
-    content ? "" : "hidden",
     validation.tone === "valid" ? "is-valid" : "",
     validation.tone === "error" ? "is-error" : "",
     content && !validation.tone ? "is-pending" : "",
@@ -40,32 +40,11 @@ export function DeepSeekPanel() {
   return (
     <section className="credential-card">
       <div className="credential-card-head">
-        <h3>翻译模型与接口</h3>
+        <h3>{view.setupMode ? "Step 2 · AI 翻译模型" : "翻译模型与接口"}</h3>
         <p className="credential-dialog-note">
           可自定义翻译模型、请求地址与密钥；默认使用 DeepSeek 官方接口。
         </p>
       </div>
-
-      {/* 模型名称 */}
-      <label className="credential-option-field">
-        <span className="developer-label">
-          <span>模型名称</span>
-        </span>
-        <input
-          id={BROWSER_IDS.modelName}
-          name="model_name"
-          type="text"
-          list="browser-deepseek-model-presets"
-          autoComplete="off"
-          placeholder={`例如 ${DEFAULT_MODEL}、deepseek-chat`}
-          defaultValue=""
-          ref={(node) => { elementsRef.modelNameInput = node || null; }}
-          onInput={() => handlers?.resetDeepSeekValidation?.()}
-        />
-        <datalist id="browser-deepseek-model-presets">
-          {MODEL_PRESETS.map((model) => <option key={model} value={model} />)}
-        </datalist>
-      </label>
 
       {/* API 密钥 */}
       <label className="credential-option-field">
@@ -103,6 +82,55 @@ export function DeepSeekPanel() {
             {TRANSLATION_PROVIDER_DEFINITION.docsLabel}
           </a>
         </span>
+      </label>
+
+      <div className="credential-card-actions credential-validation-row">
+        <button
+          id={BROWSER_IDS.deepSeekValidateButton}
+          type="button"
+          className="app-button secondary"
+          onClick={() => handlers?.validateDeepSeek?.()}
+        >
+          {TRANSLATION_PROVIDER_DEFINITION.validationButtonLabel}
+        </button>
+        <span
+          id={BROWSER_IDS.deepSeekValidation}
+          className={badgeClasses}
+          title={content || TRANSLATION_PROVIDER_DEFINITION.validationIdleMessage}
+        >
+          <span className="token-inline-icon" aria-hidden="true">{validationIcon(validation.tone, content)}</span>
+          <span className="token-inline-text">{content || "未配置"}</span>
+        </span>
+        <a
+          id={BROWSER_IDS.deepSeekTopUpLink}
+          className={`credential-top-up-link${view.deepSeekTopUpVisible ? "" : " hidden"}`}
+          href="https://platform.deepseek.com/top_up"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          充值
+        </a>
+      </div>
+      <SettingDisclosure title="自定义模型或兼容接口（可选）">
+      {/* 模型名称 */}
+      <label className="credential-option-field">
+        <span className="developer-label">
+          <span>模型名称</span>
+        </span>
+        <input
+          id={BROWSER_IDS.modelName}
+          name="model_name"
+          type="text"
+          list="browser-deepseek-model-presets"
+          autoComplete="off"
+          placeholder={`例如 ${DEFAULT_MODEL}、deepseek-chat`}
+          defaultValue=""
+          ref={(node) => { elementsRef.modelNameInput = node || null; }}
+          onInput={() => handlers?.resetDeepSeekValidation?.()}
+        />
+        <datalist id="browser-deepseek-model-presets">
+          {MODEL_PRESETS.map((model) => <option key={model} value={model} />)}
+        </datalist>
       </label>
 
       {/* Base URL */}
@@ -145,33 +173,7 @@ export function DeepSeekPanel() {
         </span>
       </label>
 
-      <div className="credential-card-actions credential-validation-row">
-        <button
-          id={BROWSER_IDS.deepSeekValidateButton}
-          type="button"
-          className="app-button secondary"
-          onClick={() => handlers?.validateDeepSeek?.()}
-        >
-          {TRANSLATION_PROVIDER_DEFINITION.validationButtonLabel}
-        </button>
-        <span
-          id={BROWSER_IDS.deepSeekValidation}
-          className={badgeClasses}
-          title={content || TRANSLATION_PROVIDER_DEFINITION.validationIdleMessage}
-        >
-          <span className="token-inline-icon" aria-hidden="true">{validationIcon(validation.tone, content)}</span>
-          {content ? <span className="token-inline-text">{content}</span> : null}
-        </span>
-        <a
-          id={BROWSER_IDS.deepSeekTopUpLink}
-          className={`credential-top-up-link${view.deepSeekTopUpVisible ? "" : " hidden"}`}
-          href="https://platform.deepseek.com/top_up"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          充值
-        </a>
-      </div>
+      </SettingDisclosure>
     </section>
   );
 }

@@ -21,6 +21,12 @@ pub struct DocumentRecord {
     pub last_opened_at: Option<String>,
     pub updated_at: String,
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub is_favorite: bool,
+    #[serde(default)]
+    pub favorited_at: Option<String>,
+    #[serde(default)]
+    pub category_ids: Vec<String>,
     /// 源 PDF 下载 URL（列表/详情由 API 层填充，不入库）
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub source_pdf_url: String,
@@ -137,7 +143,7 @@ pub struct BlockSearchHit {
 }
 
 /// GET /api/v1/documents 查询参数。
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Default)]
 pub struct ListDocumentsQuery {
     #[serde(default = "default_documents_limit")]
     pub limit: u32,
@@ -148,6 +154,15 @@ pub struct ListDocumentsQuery {
     pub collection_id: Option<String>,
     /// 按任意 job_id(含历史 run)直查其所属文档,前端无需再扫列表反查
     pub job_id: Option<String>,
+    pub favorite: Option<bool>,
+    pub category_id: Option<String>,
+    pub category_ids: Option<String>,
+    pub category_match: Option<String>,
+    pub q: Option<String>,
+    pub status: Option<String>,
+    pub sort: Option<String>,
+    #[serde(default)]
+    pub include_counts: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -155,6 +170,8 @@ pub struct DocumentListView {
     pub documents: Vec<DocumentRecord>,
     /// 满足过滤条件的文档总数(跨全部页);前端分页 hasMore 判断依赖它。
     pub total: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub counts: Option<WorkspaceCountsView>,
 }
 
 /// PATCH /api/v1/documents/:id
@@ -343,4 +360,72 @@ pub struct CollectionMutationResult {
     pub deleted: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub removed: Option<bool>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct CategoryRecord {
+    pub category_id: String,
+    pub name: String,
+    pub color: String,
+    pub sort_order: i64,
+    pub created_at: String,
+    pub updated_at: String,
+    pub document_count: i64,
+}
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+pub struct StatusCountsView {
+    pub active: i64,
+    pub done: i64,
+    pub untranslated: i64,
+    pub failed: i64,
+}
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+pub struct WorkspaceCountsView {
+    pub total_count: i64,
+    pub favorite_count: i64,
+    pub uncategorized_count: i64,
+    pub status_counts: StatusCountsView,
+}
+#[derive(Debug, Serialize)]
+pub struct CategoryListView {
+    pub categories: Vec<CategoryRecord>,
+    #[serde(flatten)]
+    pub counts: WorkspaceCountsView,
+}
+#[derive(Debug, Deserialize)]
+pub struct CreateCategoryInput {
+    pub name: String,
+    pub color: Option<String>,
+}
+#[derive(Debug, Deserialize, Default)]
+pub struct PatchCategoryInput {
+    pub name: Option<String>,
+    pub color: Option<String>,
+    pub sort_order: Option<i64>,
+}
+#[derive(Debug, Serialize)]
+pub struct CategoryDeleteView {
+    pub deleted: bool,
+    pub category_id: String,
+    pub affected_documents: i64,
+}
+#[derive(Debug, Deserialize)]
+pub struct DocumentFavoriteInput {
+    pub is_favorite: bool,
+}
+#[derive(Debug, Deserialize)]
+pub struct DocumentCategoriesInput {
+    pub category_ids: Vec<String>,
+}
+#[derive(Debug, Deserialize)]
+pub struct DocumentBatchInput {
+    pub document_ids: Vec<String>,
+    pub action: String,
+    #[serde(default)]
+    pub category_ids: Vec<String>,
+}
+#[derive(Debug, Serialize)]
+pub struct DocumentBatchView {
+    pub updated_count: usize,
+    pub document_ids: Vec<String>,
 }

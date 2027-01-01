@@ -1,6 +1,8 @@
 // 快捷键说明：底栏键盘图标 + 浮层列表；h / ? 也可打开。
 
 import { useEffect, useId, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { READER_ZOOM_MIN, READER_ZOOM_MAX } from "../../pdf/reader-zoom.js";
 import { Keyboard } from "lucide-react";
 
 const SHORTCUT_GROUPS: { title: string; items: { keys: string; desc: string }[] }[] = [
@@ -18,7 +20,7 @@ const SHORTCUT_GROUPS: { title: string; items: { keys: string; desc: string }[] 
     title: "缩放",
     items: [
       { keys: "Ctrl + 滚轮", desc: "平滑缩放" },
-      { keys: "+ / −", desc: "放大 / 缩小（最高 250%）" },
+      { keys: "+ / −", desc: `放大 / 缩小（${Math.round(READER_ZOOM_MIN * 100)}% – ${Math.round(READER_ZOOM_MAX * 100)}%）` },
       { keys: "0", desc: "重置为模式默认" },
       { keys: "点百分比", desc: "重置为模式默认" },
     ],
@@ -45,13 +47,14 @@ export function ReaderShortcutsHelp() {
   const [open, setOpen] = useState(false);
   const panelId = useId();
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
     const onDoc = (event: MouseEvent) => {
       const root = rootRef.current;
       if (!root) return;
-      if (event.target instanceof Node && !root.contains(event.target)) {
+      if (event.target instanceof Node && !root.contains(event.target) && !panelRef.current?.contains(event.target)) {
         setOpen(false);
       }
     };
@@ -101,8 +104,9 @@ export function ReaderShortcutsHelp() {
       >
         <Keyboard className="reader-react-shortcuts-icon" size={16} strokeWidth={2.25} aria-hidden />
       </button>
-      {open ? (
+      {open ? createPortal(
         <div
+          ref={panelRef}
           id={panelId}
           className="reader-react-shortcuts-panel"
           role="dialog"
@@ -135,7 +139,7 @@ export function ReaderShortcutsHelp() {
             ))}
           </div>
           <p className="reader-react-shortcuts-foot">在输入框内不会触发快捷键</p>
-        </div>
+        </div>, document.body
       ) : null}
     </div>
   );

@@ -190,3 +190,108 @@ pub async fn search_blocks_route() -> Response {
         "Full-text library search (/api/v1/search) has been retired in RetainPDF Lite. Use PaperQuay for cross-paper search.",
     )
 }
+
+// Lite workspace organization.
+pub async fn categories_route(
+    State(state): State<AppState>,
+) -> Result<Json<ApiResponse<CategoryListView>>, AppError> {
+    let deps = build_library_route_deps(&state);
+    Ok(ok_json(categories_view(&deps.library)?))
+}
+pub async fn create_category_route(
+    State(state): State<AppState>,
+    Json(input): Json<CreateCategoryInput>,
+) -> Result<Json<ApiResponse<CategoryRecord>>, AppError> {
+    let deps = build_library_route_deps(&state);
+    Ok(ok_json(create_category_view(&deps.library, &input)?))
+}
+pub async fn patch_category_route(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(input): Json<PatchCategoryInput>,
+) -> Result<Json<ApiResponse<CategoryRecord>>, AppError> {
+    let deps = build_library_route_deps(&state);
+    Ok(ok_json(patch_category_view(&deps.library, &id, &input)?))
+}
+pub async fn delete_category_route(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<ApiResponse<CategoryDeleteView>>, AppError> {
+    let deps = build_library_route_deps(&state);
+    Ok(ok_json(delete_category_view(&deps.library, &id)?))
+}
+pub async fn batch_documents_route(
+    State(state): State<AppState>,
+    Json(input): Json<DocumentBatchInput>,
+) -> Result<Json<ApiResponse<DocumentBatchView>>, AppError> {
+    let deps = build_library_route_deps(&state);
+    Ok(ok_json(batch_documents_view(&deps.library, &input)?))
+}
+pub async fn document_favorite_route(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(input): Json<DocumentFavoriteInput>,
+) -> Result<Json<ApiResponse<DocumentRecord>>, AppError> {
+    let deps = build_library_route_deps(&state);
+    let base = request_base_url(&headers, deps.default_port);
+    Ok(ok_json(document_favorite_view(
+        &deps.library,
+        &id,
+        &input,
+        &base,
+    )?))
+}
+pub async fn document_categories_route(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(input): Json<DocumentCategoriesInput>,
+) -> Result<Json<ApiResponse<DocumentRecord>>, AppError> {
+    let deps = build_library_route_deps(&state);
+    let base = request_base_url(&headers, deps.default_port);
+    Ok(ok_json(document_categories_view(
+        &deps.library,
+        &id,
+        &input,
+        &base,
+    )?))
+}
+pub async fn add_document_category_route(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath((id, category)): AxumPath<(String, String)>,
+) -> Result<Json<ApiResponse<DocumentRecord>>, AppError> {
+    let deps = build_library_route_deps(&state);
+    let base = request_base_url(&headers, deps.default_port);
+    Ok(ok_json(document_category_view(
+        &deps.library,
+        &id,
+        &category,
+        true,
+        &base,
+    )?))
+}
+pub async fn remove_document_category_route(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath((id, category)): AxumPath<(String, String)>,
+) -> Result<Json<ApiResponse<DocumentRecord>>, AppError> {
+    let deps = build_library_route_deps(&state);
+    let base = request_base_url(&headers, deps.default_port);
+    Ok(ok_json(document_category_view(
+        &deps.library,
+        &id,
+        &category,
+        false,
+        &base,
+    )?))
+}
+use crate::models::api::{
+    CategoryDeleteView, CategoryListView, CategoryRecord, CreateCategoryInput, DocumentBatchInput,
+    DocumentBatchView, DocumentCategoriesInput, DocumentFavoriteInput, PatchCategoryInput,
+};
+use crate::services::library_api::{
+    batch_documents_view, categories_view, create_category_view, delete_category_view,
+    document_categories_view, document_category_view, document_favorite_view, patch_category_view,
+};

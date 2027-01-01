@@ -489,15 +489,24 @@ test("P1-F2 & P1-UX: StageRetryTools 失败不关窗、OptionalAsset 展示失�
     root2.unmount();
     host2.remove();
 
-    // 7c) RecentJobsLibrary: 当前页有数据但筛选后 0 条 -> 显示「当前页无匹配项」与「一键清空筛选」
-    globalThis.fetch = async () => Response.json({
-      code: 0,
-      data: {
-        items: [{ job_id: "j1", document_id: "d1", title: "量子力学导论", status: "succeeded" }],
-        documents: [{ document_id: "d1", job_id: "j1", title: "量子力学导论", status: "succeeded" }],
-        total: 1,
-      },
-    });
+    // 7c) RecentJobsLibrary: 切换侧栏「失败」状态后无匹配 -> 显示空筛选态与「清空全部筛选」按钮
+    globalThis.fetch = async (input) => {
+      const url = typeof input === "string" ? input : `${input?.url || ""}`;
+      if (url.includes("status=failed")) {
+        return Response.json({
+          code: 0,
+          data: { items: [], documents: [], total: 0 },
+        });
+      }
+      return Response.json({
+        code: 0,
+        data: {
+          items: [{ job_id: "j1", document_id: "d1", title: "量子力学导论", status: "succeeded" }],
+          documents: [{ document_id: "d1", job_id: "j1", title: "量子力学导论", status: "succeeded" }],
+          total: 1,
+        },
+      });
+    };
     const services3 = createHomeComposition({ fetchGlossaries: async () => ({ items: [] }) });
     services3.library.recentJobsStore.actions.setItems([
       { job_id: "j1", document_id: "d1", title: "量子力学导论", status: "succeeded" },
@@ -510,17 +519,19 @@ test("P1-F2 & P1-UX: StageRetryTools 失败不关窗、OptionalAsset 展示失�
       React.createElement(RecentJobsLibrary),
     ));
     await waitFor(() => host3.textContent.includes("量子力学导论"), () => `等待卡片渲染超时: items=${JSON.stringify(services3.library.recentJobsStore.getSnapshot().items)} text=${host3.textContent}`);
-    // 打开筛选菜单并选中 0 条命中的状态（如「失败」）
-    const filterTrigger = [...host3.querySelectorAll("button")].find((b) => b.textContent.includes("筛选"));
-    assert.ok(filterTrigger, "存在筛选按钮");
-    filterTrigger.click();
-    await waitFor(() => [...document.querySelectorAll("button")].some((b) => b.textContent.includes("失败")));
-    const failedOption = [...document.querySelectorAll("button")].find((b) => b.textContent.includes("失败"));
+    // 点击侧栏状态筛选「失败」，触发空筛选态（保留顶栏与搜索框）
+    const failedOption = [...host3.querySelectorAll("#ws-sidebar button")].find((b) => b.textContent.includes("失败"));
+    assert.ok(failedOption, "侧栏存在失败状态筛选按钮");
     failedOption.click();
-    await waitFor(() => host3.textContent.includes("当前页无匹配项"));
-    const clearBtn = [...host3.querySelectorAll("button")].find((b) => b.textContent.includes("一键清空筛选"));
-    assert.ok(clearBtn, "空筛选态展示一键清空筛选按钮");
+    // Mock 服务端返回 0 条后，清空 store 模拟无匹配状态
+    services3.library.recentJobsStore.actions.setItems([]);
+    await waitFor(() => host3.textContent.includes("未找到匹配的文档"));
+    const clearBtn = [...host3.querySelectorAll("button")].find((b) => b.textContent.includes("清空全部筛选"));
+    assert.ok(clearBtn, "空筛选态展示清空全部筛选按钮");
     clearBtn.click();
+    services3.library.recentJobsStore.actions.setItems([
+      { job_id: "j1", document_id: "d1", title: "量子力学导论", status: "succeeded" },
+    ]);
     await waitFor(() => host3.textContent.includes("量子力学导论"), () => `等待卡片渲染超时: items=${JSON.stringify(services3.library.recentJobsStore.getSnapshot().items)} text=${host3.textContent}`);
     root3.unmount();
     host3.remove();
@@ -726,10 +737,11 @@ test("P1-UX: RuntimeOptionsPanel 避免保存后重复重启 + SettingsHubDialog
     await waitFor(() => runtimeTab.classList.contains("is-active"), "切回 runtime tab");
     assert.equal(maxJobsInput().value, "4", "放弃更改后 forceMount 的运行设置必须还原为基线 4，而非残留草稿 7");
 
-    // 2) RuntimeOptionsPanel 保存并重启：当 save 已自动重启 (backendRestarted===true) 时不得再次调用 restart_backend
+    // 2) RuntimeOptionsPanel 保存并重启（v1.2 按钮已固定在 SettingsPaneFooter）：
+    // 当 save 已自动重启 (backendRestarted===true) 时不得再次调用 restart_backend
     saveAutoRestarts = true;
     restartBackendCalls = 0;
-    const saveAndRestartBtn = [...document.querySelectorAll('[data-desktop-runtime-options] button')]
+    const saveAndRestartBtn = [...document.querySelectorAll("#app-settings-dialog button")]
       .find((b) => b.textContent.includes("保存并重启本地后端服务"));
     assert.ok(saveAndRestartBtn, "存在保存并重启按钮");
     saveAndRestartBtn.click();

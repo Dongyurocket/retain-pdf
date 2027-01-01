@@ -6,6 +6,31 @@
 
 ## [Unreleased]
 
+## [lite-v1.2.0] - 2027-01-02
+
+### 线上回归修复、单一「任务历史工作台」重构与收藏夹/多标签分类全栈上线
+
+- **线上高优缺陷彻底修复**：
+  - **历史译文产物清单 409 与首页封面缺失根治**：Rust 后端启动新增 `artifacts_json` 幂等迁移，自动归一化 `lite-v1.0.x` 遗留的 Windows verbatim/UNC 与旧目录 `events_jsonl` 绝对路径，读取端对可归一化次级路径原地兼容，不再对历史译文误报 `409 Conflict`；前端 `job-images` 与 `document-card-item` 补齐文档级 `/api/v1/documents/:id/{thumbnail,cover}` 双层回退，杜绝首页封面退化为灰框。
+  - **版本更新缓存陈旧修复**：`app-update` 启动读取缓存强校验 `cached.currentVersion === APP_VERSION`，升级后自动驱逐旧版缓存并重算 `hasUpdate`，展示版本号始终钉死实时运行版本（同步桌面桥接）；修正更新红点压字与更新详情模态居中。
+  - **全局三段式弹性弹窗壳层与初次设置重构**：修复 `.desktop-dialog` 贴顶不居中，统一「固定顶栏 + 唯一可滚主体 + 固定底栏」三段式布局，彻底解决初次设置弹窗（展开高级参数或切 MinerU）与原地重渲染弹窗在 `1280×760` 下滚轮锁死及保存钮裁出视口问题；初次设置重构为 700px 单列两步清晰引导（OCR + AI 翻译），修复 `.credential-input-row` 三元素换行错位。
+  - **设置中心与阅读器确定性缺陷清零**：修复 API「请求控制」核采样 `top_p` 默认值失配空白（归一化 `1.0`）、设置中心滚走 `×` 关闭钮与未吸底保存栏（新增 `SettingsPaneFooter`）、术语表编辑器「语境」列压扁至 3px（弹窗加宽至 `1080px` 并重分 7 列宽）、冷启动 `./runtime-config.local.js` 404；双栏阅读器修复 `60%+` 缩放中缝撞边与左缘裁切、HUD 当前页判定滞后（35% 视口焦点线）、缩放上限对齐 `200%` 与快捷键浮层防溢出、Markdown/批注浮窗高不透明度背板，并新增可选「夜间柔和护眼」滤镜开关。
+- **单一「任务历史工作台」IA 重构与审美升级**：
+  - 移除冗余顶部单标签「任务历史」栏与底部常驻大胶囊（彻底解决顶栏竖排事故与 `1280×760` 列表遮挡），重构为左侧可折叠轻量化导航栏（`232px ↔ 56px` 及 `<900px` 抽屉）+ 右侧一体化顶栏（含 `Ctrl+K` 搜索、排序、网格/列表切换、批量、刷新与 `+ 新建翻译`）+ 条件式浮动批量栏；暗色主题 `BrandLogo` 改用 `currentColor` 自适应。
+  - `BookCard` / `BookListRow` 移除 JS 30 字硬截断改用 CSS `line-clamp-2` / 整行省略、高对比失败红底与清晰勾选框、区分「排队中」与「翻译中（底部细进度条）」、支持悬停快捷条与右键上下文菜单；拆分真正空库态与无匹配筛选态（提供「清空全部筛选」），全部批量/单篇/分类删除替换原生 `window.confirm` 为应用内确认弹窗。
+  - 详情弹窗（`BookDetailDialog`）清理 Classic 残留「合集/未知作者」并移除「更多」Tab 重复导出面板，固定右栏最小高度消除切 Tab 跳动，「简介」Tab 嵌入收藏开关、多标签分类管理与 Lite 真实元数据；修复状态卡失败态阶段标红与真实耗时展示。
+- **收藏夹（Favorites）与多标签分类（Multi-Tag Categories）全栈实现**：
+  - SQLite 无损迁移至 v5（新增 `categories` 与 `document_categories` 多对多关联表及 `documents.is_favorite` / `favorited_at` 列，零触碰 `LITE_RETIRED_TABLES`），删除分类仅清理关联关系、绝不删文档。
+  - 新增 `GET/POST/PATCH/DELETE /api/v1/categories`、`PATCH /api/v1/documents/:id/favorite`、`PUT/POST/DELETE /api/v1/documents/:id/categories`、`POST /api/v1/documents/batch`（单事务原子回滚）并扩展 `GET /api/v1/documents` 服务端多标签（`any`/`all`/`__uncategorized__`）、收藏、状态、关键词、排序与 `include_counts` 批量计数（无 N+1 查询）；前端接入乐观更新、失败回滚与撤销提示。
+
+### 验证
+
+- **Rust 后端**：`cargo test` **574 passed, 0 failed**（含老库 verbatim `events_jsonl` 迁移、v4→v5 升级、多标签 CRUD 与批量回滚回归）；`check_architecture.py` 通过。
+- **前端**：`typecheck` 0 错误、`build`（4 套 CSS + 3 套 JS）通过、全量单测 **918 passed, 0 failed**（含零字面色值与架构边界守卫）。
+- **真机浏览器（Playwright Chromium）**：覆盖 `1440×900` / `1280×760` / `840×760` 与浅色/暗色主题 19 项核心链路实测与全量人工视觉核验，0 `pageerror`、初次设置展开 6 项折叠后滚轮正常且保存钮 100% 在视口内、术语表 7 列完整无横滚、阅读器缩放与 HUD 同步正常。
+
+[lite-v1.2.0]: https://github.com/Dongyurocket/retain-pdf/releases/tag/lite-v1.2.0
+
 ## [lite-v1.1.0] - 2027-01-02
 
 ### 全栈深度优化：可靠性、排版保真度、翻译质量与 UI/UX 全面升级

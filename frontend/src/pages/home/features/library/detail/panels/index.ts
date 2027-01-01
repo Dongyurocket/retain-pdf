@@ -7,4 +7,5 @@ export { BookTranslateLaunchForm } from "./BookTranslateLaunchForm.jsx";
 export { BookTranslateProgressPanel } from "./BookTranslateProgressPanel.jsx";
 export { ReadingStatusPanel, READING_STATUSES } from "./ReadingStatusPanel.jsx";
 export { CollectionsPanel } from "./CollectionsPanel.jsx";
+export { DocumentCategoriesSection } from "./DocumentCategoriesSection.jsx";
 export { DeleteFooterPanel } from "./DeleteFooterPanel.jsx";

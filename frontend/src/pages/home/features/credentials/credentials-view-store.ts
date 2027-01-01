@@ -14,6 +14,7 @@ import type {
   CredentialsElementsRef,
   HandlersBag,
 } from "../../composition/types.js";
+import { formatTopPValue } from "../../composition/external.js";
 import { createStore } from "../../composition/external.js";
 import type { Store } from "../../composition/external.js";
 
@@ -165,7 +166,13 @@ export function createCredentialsViewFeature({
       modelUrlInput: elementsRef.modelUrlInput,
       mathModeSelect: elementsRef.mathModeSelect,
       temperatureSelect: elementsRef.temperatureSelect,
-      topPSelect: elementsRef.topPSelect,
+      // Normalize the legacy synchronizer's numeric string before DOM assignment.
+      topPSelect: elementsRef.topPSelect ? {
+        get value() { return elementsRef.topPSelect?.value || formatTopPValue(); },
+        set value(value: string) {
+          if (elementsRef.topPSelect) elementsRef.topPSelect.value = formatTopPValue(value);
+        },
+      } : null,
       timeoutSelect: elementsRef.timeoutSelect,
       maxRetriesSelect: elementsRef.maxRetriesSelect,
       reasoningEffortSelect: elementsRef.reasoningEffortSelect,

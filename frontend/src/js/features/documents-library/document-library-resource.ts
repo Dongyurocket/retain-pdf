@@ -21,7 +21,10 @@ export function createDocumentLibraryResource({
   fetchDocumentList,
   fetchLibraryBookList,
   apiPrefix,
+  getFilterParams = null,
+  onCountsReceived = null,
 }: any = {}) {
+  const resolveFilterParams = () => (typeof getFilterParams === "function" ? getFilterParams() : null);
   return createResource({
     name: "documentLibrary",
     cacheKey: ({
@@ -33,6 +36,7 @@ export function createDocumentLibraryResource({
       startOffset: Number(startOffset) || 0,
       pageSize: Number(pageSize) || RECENT_JOBS_PAGE_SIZE,
       query: `${query || ""}`.trim(),
+      filterParams: resolveFilterParams(),
       existingJobIds: Array.from(normalizeExistingJobIds(existingJobIds)).sort(),
     }),
     loader: ({
@@ -48,6 +52,8 @@ export function createDocumentLibraryResource({
       pageSize,
       existingJobIds: normalizeExistingJobIds(existingJobIds),
       query,
+      filterParams: resolveFilterParams(),
+      onCountsReceived,
     }),
   });
 }

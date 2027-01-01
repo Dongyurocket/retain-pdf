@@ -2,12 +2,14 @@
 // 业务状态见 use-book-detail-*.js；UI 见 shell / tabs / panels。
 
 import { useEffect, useState } from "react";
+import type { ReactNode } from "react";
 import { useHomeServices } from "../../../home-services-context.js";
 import { useDialogState } from "../../../state/use-dialog-state.js";
 import { useDialogReturnFocus } from "../../../../../shared/react/use-dialog-return-focus.js";
 import { useRecentJobCover } from "../display/useRecentJobCover.js";
 import { BookDetailShell } from "./shell/BookDetailShell.jsx";
 import { CoverActionsPanel } from "./panels/CoverActionsPanel.jsx";
+import type { DocumentCategoryTag } from "./panels/DocumentCategoriesSection.jsx";
 import {
   BookDetailRightTabs,
   BookDetailOverviewTab,
@@ -21,11 +23,74 @@ import { isLibraryCardProcessing } from "../display/library-card-badge.js";
 import { statusCardMatchesBook } from "./progress-job.js";
 import { useStoreSnapshot } from "../../../../../shared/react/use-store.js";
 import {
+  APP_EVENTS,
   isRecentJobActive,
   recentJobStageLabel,
   recentJobStatusLabel,
   isLibraryOnlyItem,
 } from "../../../composition/external.js";
+
+export type BookDetailDialogProps = {
+  isFavorite?: boolean;
+  favoriteBusy?: boolean;
+  onToggleFavorite?: (documentId: string, nextFavorite: boolean) => void | Promise<void>;
+  categoryIds?: string[];
+  categories?: DocumentCategoryTag[];
+  availableCategories?: DocumentCategoryTag[];
+  categoriesBusy?: boolean;
+  onAddCategory?: (documentId: string, categoryId: string) => void | Promise<void>;
+  onRemoveCategory?: (documentId: string, categoryId: string) => void | Promise<void>;
+  renderCategoryPicker?: (ctx: {
+    documentId: string;
+    selectedCategoryIds: string[];
+    disabled: boolean;
+  }) => ReactNode;
+};
+
+function resolveTranslationEngine(resourceItem: Record<string, any>, cardJob: Record<string, any> | null | undefined): string {
+  const parts: string[] = [];
+  const ocr = `${
+    resourceItem.ocr_provider
+    || cardJob?.ocr_provider
+    || cardJob?.options?.ocr?.provider
+    || ""
+  }`.trim();
+  const translator = `${
+    resourceItem.translation_engine
+    || resourceItem.translation_provider
+    || resourceItem.provider
+    || cardJob?.translation_engine
+    || cardJob?.options?.translation?.engine
+    || cardJob?.options?.translation?.provider
+    || cardJob?.options?.translation?.model
+    || ""
+  }`.trim();
+  if (ocr) parts.push(ocr);
+  if (translator && translator.toLowerCase() !== ocr.toLowerCase()) parts.push(translator);
+  return parts.join(" / ");
+}
+
+function resolveDurationSeconds(resourceItem: Record<string, any>, cardJob: Record<string, any> | null | undefined): number | undefined {
+  const candidates = [
+    resourceItem.duration_seconds,
+    cardJob?.duration_seconds,
+    cardJob?.elapsed_seconds,
+    cardJob?.metrics?.duration_seconds,
+  ];
+  for (const value of candidates) {
+    const num = Number(value);
+    if (Number.isFinite(num) && num > 0) return num;
+  }
+  const totalMs = Number(cardJob?.total_elapsed_ms);
+  if (Number.isFinite(totalMs) && totalMs > 0) return totalMs / 1000;
+  const startedRaw = `${cardJob?.started_at || cardJob?.timestamps?.started_at || resourceItem.started_at || ""}`.trim();
+  const finishedRaw = `${cardJob?.finished_at || cardJob?.timestamps?.finished_at || resourceItem.finished_at || ""}`.trim();
+  if (startedRaw && finishedRaw) {
+    const diff = (new Date(finishedRaw).getTime() - new Date(startedRaw).getTime()) / 1000;
+    if (Number.isFinite(diff) && diff > 0) return diff;
+  }
+  return undefined;
+}
 
 function statusOf(item) {
   if (isLibraryOnlyItem(item)) return { label: "未翻译", tone: "muted" };
@@ -36,7 +101,7 @@ function statusOf(item) {
   return { label: recentJobStatusLabel(status), tone: "muted" };
 }
 
-export function BookDetailDialog() {
+export function BookDetailDialog(props: BookDetailDialogProps = {}) {
   const services = useHomeServices();
   const { dialogStore } = services.bookDetail;
   const actions = services.library.actions;
@@ -121,6 +186,13 @@ export function BookDetailDialog() {
     if (!next) close();
   };
 
+  const cardJob = cardMatchesBook ? (cardSnapshot?.job as Record<string, any> | null | undefined) : null;
+  const translationEngine = resolveTranslationEngine(resourceItem, cardJob);
+  const durationSeconds = resolveDurationSeconds(resourceItem, cardJob);
+  const resolvedIsFavorite = props.isFavorite ?? Boolean(resourceItem.is_favorite);
+  const resolvedCategoryIds = props.categoryIds
+    ?? (Array.isArray(resourceItem.category_ids) ? resourceItem.category_ids : []);
+
   const defaultTab = (
     preferTranslateTab
     || readerAvailable
@@ -159,10 +231,23 @@ export function BookDetailDialog() {
           defaultTab={defaultTab}
           overviewTab={(
             <BookDetailOverviewTab
+              documentId={documentId}
               pageCount={docState.pageCount}
-              bytes={docState.doc?.bytes}
-              addedAt={docState.doc?.added_at}
-              memberCollections={docState.memberCollections}
+              bytes={docState.doc?.bytes ?? item.bytes}
+              addedAt={docState.doc?.added_at ?? item.added_at ?? item.created_at}
+              updatedAt={resourceItem.updated_at}
+              translationEngine={translationEngine}
+              durationSeconds={durationSeconds}
+              isFavorite={resolvedIsFavorite}
+              favoriteBusy={props.favoriteBusy}
+              onToggleFavorite={props.onToggleFavorite}
+              categoryIds={resolvedCategoryIds}
+              categories={props.categories}
+              availableCategories={props.availableCategories}
+              categoriesBusy={props.categoriesBusy}
+              onAddCategory={props.onAddCategory}
+              onRemoveCategory={props.onRemoveCategory}
+              renderCategoryPicker={props.renderCategoryPicker}
               editing={docState.editing}
               titleText={docState.titleText}
               tagsText={docState.tagsText}
@@ -202,16 +287,31 @@ export function BookDetailDialog() {
               onTranslate={translateState.handleTranslate}
             />
           )}
-          moreTab={(
+          moreTab={({ setActiveTab }) => (
             <BookDetailMoreTab
               jobId={resourceItem.job_id || ""}
-              updatedAt={resourceItem.updated_at || ""}
+              isActive={isActive}
               readingStatus={docState.readingStatus}
               busy={docState.busy}
               onReadingStatusChange={docState.handleReadingStatus}
-              collections={docState.collections}
-              collectionsBusy={docState.collectionsBusy}
-              onToggleCollection={docState.toggleCollection}
+              onForceRetranslate={() => {
+                const targetJobId = `${resourceItem.job_id || ""}`.trim();
+                if (!targetJobId) return;
+                setActiveTab?.("translate");
+                if (globalThis.document?.dispatchEvent && typeof globalThis.CustomEvent === "function") {
+                  globalThis.document.dispatchEvent(
+                    new globalThis.CustomEvent(APP_EVENTS.retryStage, {
+                      bubbles: true,
+                      composed: true,
+                      detail: {
+                        stage: "ocr",
+                        jobId: targetJobId,
+                        forceFullReprocess: true,
+                      },
+                    }),
+                  );
+                }
+              }}
               error={docState.error}
               confirmingDelete={docState.confirmingDelete}
               onDelete={docState.handleDelete}

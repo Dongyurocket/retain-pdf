@@ -1,4 +1,5 @@
 import { normalizeOcrOptions, normalizeOcrProvider } from "../../config/providers.js";
+import { formatTopPValue } from "../../config/model-constants.js";
 import { createCredentialDialogElementsPort } from "./dialog-elements-port.js";
 
 function syncOptionInputs(optionInputs: any = {}, ocrOptions: any = {}) {
@@ -82,19 +83,19 @@ export function syncCredentialDialogFields({
     mathModeSelect.value = mathMode === "placeholder" ? "placeholder" : "direct_typst";
   }
   if (temperatureSelect) {
-    const temp = taskOptions.temperature ?? translationOpts.temperature;
+    const temp = translationOpts.temperature ?? taskOptions.temperature;
     temperatureSelect.value = temp !== undefined && temp !== null ? `${temp}` : "0.2";
   }
   if (topPSelect) {
-    const topP = taskOptions.topP ?? translationOpts.topP;
-    topPSelect.value = topP !== undefined && topP !== null ? `${topP}` : "1.0";
+    const topP = translationOpts.topP ?? taskOptions.topP;
+    topPSelect.value = topP !== undefined && topP !== null ? formatTopPValue(topP) : formatTopPValue();
   }
   if (timeoutSelect) {
-    const timeout = taskOptions.timeoutSeconds ?? translationOpts.timeoutSeconds;
+    const timeout = translationOpts.timeoutSeconds ?? taskOptions.timeoutSeconds;
     timeoutSelect.value = timeout !== undefined && timeout !== null ? `${timeout}` : "120";
   }
   if (maxRetriesSelect) {
-    const retries = taskOptions.maxRetries ?? translationOpts.maxRetries;
+    const retries = translationOpts.maxRetries ?? taskOptions.maxRetries;
     maxRetriesSelect.value = retries !== undefined && retries !== null ? `${retries}` : "2";
   }
   if (reasoningEffortSelect) {

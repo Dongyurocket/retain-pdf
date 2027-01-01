@@ -15,9 +15,39 @@ import type { JobSubmissionView } from "../../pages/home/features/library/types.
 import { clearIdempotencyKey } from "./idempotency.js";
 import { ensureRenderEngineAvailable } from "./capabilities.js";
 import { submitJson, activeDerivedJobId, buildApiEndpoint } from "./http.js";
+import type { WorkspaceCountsView } from "./categories.js";
 
-/** Document record returned by documents API (media URLs included). */
-export type DocumentRecord = MockDocumentWithMedia;
+export type DocumentStatusFilter = "active" | "done" | "untranslated" | "failed";
+export type DocumentSortMode = "updated" | "created" | "opened" | "title" | "favorited";
+export type CategoryMatchMode = "any" | "all";
+
+/** Document record returned by documents API (media URLs + v1.2 favorites/categories included). */
+export type DocumentRecord = MockDocumentWithMedia & {
+  is_favorite?: boolean;
+  favorited_at?: string | null;
+  category_ids?: string[];
+};
+
+export interface DocumentListQuery {
+  limit?: number;
+  offset?: number;
+  readingStatus?: string;
+  tag?: string;
+  collectionId?: string;
+  favorite?: boolean;
+  category_id?: string;
+  category_ids?: string[];
+  category_match?: CategoryMatchMode;
+  q?: string;
+  status?: DocumentStatusFilter;
+  sort?: DocumentSortMode;
+  include_counts?: boolean;
+}
+
+export interface DocumentListResult extends Omit<MockDocumentListResult, "documents"> {
+  documents: DocumentRecord[];
+  counts?: WorkspaceCountsView;
+}
 
 export async function fetchDocumentList(
   apiPrefix: string,
@@ -27,14 +57,16 @@ export async function fetchDocumentList(
     readingStatus = "",
     tag = "",
     collectionId = "",
-  }: {
-    limit?: number;
-    offset?: number;
-    readingStatus?: string;
-    tag?: string;
-    collectionId?: string;
-  } = {},
-): Promise<MockDocumentListResult> {
+    favorite,
+    category_id: categoryId = "",
+    category_ids: categoryIds,
+    category_match: categoryMatch,
+    q = "",
+    status,
+    sort,
+    include_counts: includeCounts,
+  }: DocumentListQuery = {},
+): Promise<DocumentListResult> {
   if (isMockMode()) {
     return getMockDocumentList({ limit, offset, readingStatus, tag, collectionId });
   }
@@ -50,14 +82,43 @@ export async function fetchDocumentList(
   if (`${collectionId || ""}`.trim()) {
     params.set("collection_id", `${collectionId}`.trim());
   }
+  if (typeof favorite === "boolean") {
+    params.set("favorite", favorite ? "true" : "false");
+  }
+  if (`${categoryId || ""}`.trim()) {
+    params.set("category_id", `${categoryId}`.trim());
+  }
+  if (Array.isArray(categoryIds) && categoryIds.length > 0) {
+    const normalizedIds = categoryIds.map((id) => `${id || ""}`.trim()).filter(Boolean);
+    if (normalizedIds.length > 0) {
+      params.set("category_ids", normalizedIds.join(","));
+    }
+  }
+  if (categoryMatch === "any" || categoryMatch === "all") {
+    params.set("category_match", categoryMatch);
+  }
+  if (`${q || ""}`.trim()) {
+    params.set("q", `${q}`.trim());
+  }
+  if (status && `${status}`.trim()) {
+    params.set("status", `${status}`.trim());
+  }
+  if (sort && `${sort}`.trim()) {
+    params.set("sort", `${sort}`.trim());
+  }
+  if (typeof includeCounts === "boolean") {
+    params.set("include_counts", includeCounts ? "true" : "false");
+  }
   const resp = await fetch(`${buildApiEndpoint(apiPrefix, "documents")}?${params.toString()}`, {
     headers: buildApiHeaders(),
   });
   if (!resp.ok) {
     throw new Error(`读取文档库失败，请稍后重试。(${resp.status})`);
   }
-  return unwrapEnvelope<MockDocumentListResult>(await resp.json());
+  return unwrapEnvelope<DocumentListResult>(await resp.json());
 }
+
+export const listDocuments = fetchDocumentList;
 
 // 按任意 job_id(含历史 run)直查其所属文档,后端负责解析——前端不再扫列表反查。
 // 返回该文档记录或 null(job 不属于任何文档时)。

@@ -303,3 +303,53 @@ test("app update controller can be disabled for web runtimes", async () => {
     globalThis.window = previousWindow;
   }
 });
+
+
+test("app upgrade evicts a still-fresh cache before scheduling a new check", () => {
+  const storage = createMemoryStorage();
+  storage.setItem("retainpdf:update-check:v1", JSON.stringify({
+    checkedAt: 1000, currentVersion: "0.0.0-old", latestVersion: "0.0.1", hasUpdate: true,
+  }));
+  const cache = createUpdateCachePort({ storage, now: () => 1100 });
+  assert.deepEqual(cache.read(), { info: null, fresh: false });
+  assert.equal(storage.getItem("retainpdf:update-check:v1"), null);
+});
+
+test("cache pins the running version and recomputes the update flag", async () => {
+  const { APP_VERSION } = await import("../src/js/features/app-update/current-version.js");
+  const storage = createMemoryStorage();
+  const cache = createUpdateCachePort({ storage, now: () => 1000 });
+  cache.write({ currentVersion: "0.0.0-old", latestVersion: APP_VERSION, hasUpdate: true });
+  const { info, fresh } = cache.read();
+  assert.equal(fresh, true);
+  assert.equal(info.currentVersion, APP_VERSION);
+  assert.equal(info.hasUpdate, false);
+});
+
+test("view state ignores cached versions and uses a valid desktop bridge version", async () => {
+  const { createAppUpdateViewFeature } = await import("../src/pages/home/features/app-update/app-update-store.js");
+  const { APP_VERSION } = await import("../src/js/features/app-update/current-version.js");
+  const previous = globalThis.window;
+  try {
+    globalThis.window = {};
+    const feature = createAppUpdateViewFeature();
+    feature.viewPort.setAvailable({ currentVersion: "0.0.1", latestVersion: "99.0.0" });
+    assert.equal(feature.store.getSnapshot().panel.currentVersion, APP_VERSION);
+    globalThis.window.retainPdfDesktop = { appVersion: "1.2.3" };
+    feature.viewPort.setLatest({ currentVersion: "0.0.1" });
+    assert.equal(feature.store.getSnapshot().panel.currentVersion, "1.2.3");
+    feature.viewPort.setReady();
+    assert.equal(feature.store.getSnapshot().panel.currentVersion, "1.2.3");
+    globalThis.window.retainPdfDesktop.appVersion = "invalid";
+    feature.viewPort.setReady();
+    assert.equal(feature.store.getSnapshot().panel.currentVersion, APP_VERSION);
+  } finally { globalThis.window = previous; }
+});
+
+
+test("browser entry does not request optional local or desktop runtime config without the bridge", () => {
+  const html = fs.readFileSync(path.join(frontendRoot, "index.html"), "utf8");
+  assert.doesNotMatch(html, /<script\s+src=["']\.\/runtime-config\.local\.js["']/);
+  assert.match(html, /if \(window\.retainPdfDesktop\)/);
+  assert.match(html, /runtime-config\.js/);
+});

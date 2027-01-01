@@ -91,7 +91,8 @@ export function ConfirmActionDialog({
                 {warning}
               </p>
             ) : null}
-            <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
+          </div>
+          <div className="desktop-footer flex-wrap">
               <button
                 type="button"
                 className="app-button secondary min-h-9 px-4 text-xs"
@@ -110,7 +111,6 @@ export function ConfirmActionDialog({
               >
                 {busy ? "执行中…" : confirmLabel}
               </button>
-            </div>
           </div>
         </div>
       </div>

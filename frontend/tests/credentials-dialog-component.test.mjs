@@ -147,7 +147,7 @@ test("CredentialsDialog：常规入口走设置 API；setupMode 仍开独立首�
     detail: { setupMode: true },
   }));
   await waitFor(() => byId("browser-credentials-dialog") !== null, "setupMode 打开独立弹窗");
-  await waitFor(() => byId("browser-credentials-title")?.textContent === "首次配置", "setupMode 标题切换");
+  await waitFor(() => byId("browser-credentials-title")?.textContent === "快速配置 RetainPDF Lite", "setupMode 标题切换");
 
   for (const id of [
     "browser-credentials-title", "browser-credentials-close-btn", "browser-credentials-status",
@@ -162,7 +162,7 @@ test("CredentialsDialog：常规入口走设置 API；setupMode 仍开独立首�
   }
   assert.equal(byId("browser-translation-custom-rules"), null, "API 设置中不再重复渲染自定义翻译规则输入框");
 
-  assert.equal(byId("browser-credentials-save-btn").textContent, "保存并启动");
+  assert.equal(byId("browser-credentials-save-btn").textContent, "保存并开始使用");
   assert.equal(byId("browser-credentials-tabs").classList.contains("hidden"), true);
   assert.equal(byId("browser-credentials-dialog").dataset.setupMode, "1");
 
@@ -533,4 +533,46 @@ test("SettingsHubDialog：术语表/外观/更新 tab 契约", async () => {
   root.unmount();
   services.dispose();
   host.remove();
+});
+
+
+test("核采样默认与重置保持 1.0，旧同步器回填不会清空选中项", async () => {
+  const services = createServices({ loadPersistedDeveloperConfig: () => ({ topP: 1 }) });
+  const { host, root } = await mountHome(services);
+  try {
+    services.settingsHub.dialogStore.open({ tab: "api" });
+    await waitFor(() => byId("browser-translation-top-p"), "核采样挂载");
+    click(byId("browser-credential-tab-task"));
+    await wait(30);
+    const select = byId("browser-translation-top-p");
+    assert.equal(select.value, "1.0");
+    assert.notEqual(select.selectedIndex, -1);
+    assert.doesNotMatch(select.closest("details").querySelector("summary").textContent, /已自定义/);
+    select.value = "0.95";
+    select.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+    assert.equal(select.value, "0.95");
+    const reset = [...document.querySelectorAll("button")].find((button) => button.textContent === "重置请求参数为默认值");
+    click(reset);
+    assert.equal(select.value, "1.0");
+    assert.notEqual(select.selectedIndex, -1);
+    assert.ok(byId("browser-credentials-save-btn").closest(".app-settings-pane-footer"));
+  } finally { root.unmount(); services.dispose(); host.remove(); }
+});
+
+test("设置标题与关闭按钮独立于所有 Tab 正文，保存操作留在固定页脚", async () => {
+  const services = createServices();
+  const { host, root } = await mountHome(services);
+  try {
+    services.settingsHub.dialogStore.open({ tab: "rendering" });
+    await waitFor(() => document.querySelector(".app-settings-pane-footer button[type=submit]"), "固定页脚挂载");
+    const close = byId("app-settings-close-btn");
+    assert.ok(close.closest(".app-settings-pane-head"));
+    assert.equal(close.closest("[data-settings-panel]"), null);
+    assert.equal(document.querySelectorAll(".app-settings-pane-head").length, 1);
+    const submit = document.querySelector(".app-settings-pane-footer button[type=submit]");
+    assert.equal(submit.form.id, "settings-render-form");
+    click(document.querySelector('[data-settings-tab="translation"]'));
+    await waitFor(() => document.querySelector(".app-settings-pane-footer button[type=submit]")?.form?.id === "settings-translation-form", "切换后页脚提交关联新表单");
+    assert.equal(document.querySelectorAll(".app-settings-pane-footer button[type=submit]").length, 1);
+  } finally { root.unmount(); services.dispose(); host.remove(); }
 });

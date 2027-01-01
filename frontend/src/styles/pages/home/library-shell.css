@@ -99,6 +99,83 @@
   flex: 0 0 auto;
 }
 
+/* v1.2 单一「任务历史工作台」满屏宿主：消除外层白纸台留白与双滚动条 */
+.app-shell.ws-app-shell {
+  padding: 0;
+  max-width: none;
+  align-items: stretch;
+  gap: 0;
+}
+
+.ws-canvas:has(> #library-view) {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.ws-canvas > #library-view {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.ws-canvas > #library-view > #recent-jobs-scroll-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 20px var(--ws-gutter, 24px) 32px;
+}
+
+.ws-canvas .library-grid-host {
+  display: block;
+  width: 100%;
+}
+
+.ws-canvas #recent-jobs-list.library-grid {
+  display: grid;
+  width: 100%;
+  grid-template-columns: repeat(auto-fill, minmax(var(--ws-card-min-width, 178px), 1fr));
+  gap: 22px 20px;
+  align-items: start;
+}
+
+.ws-empty-filter-box {
+  margin: 48px auto;
+  max-width: 460px;
+  padding: 32px 24px;
+  border-radius: var(--ws-card-radius, 12px);
+  border: 1px dashed var(--line);
+  background: color-mix(in srgb, var(--paper) 80%, transparent);
+  text-align: center;
+}
+
+.ws-empty-filter-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.ws-empty-filter-desc {
+  margin: 8px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.55;
+}
+
+.ws-empty-filter-actions {
+  margin-top: 18px;
+  display: inline-flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
 .soft-reader-fallback-close-label {
   line-height: 1;
 }

@@ -51,6 +51,7 @@
 @import "../pages/home/app-update.css";
 @import "../pages/home/app-settings.css";
 @import "../pages/home/library-shell.css";
+@import "../pages/home/workspace-shell.css";
 @import "../pages/home/upload-workflow.css";
 @import "../pages/home/upload-workflow.utilities.css";
 @import "../pages/home/job-dialogs.css";

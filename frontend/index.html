@@ -16,12 +16,15 @@
     <title>RetainPDF Lite</title>
     <link rel="icon" type="image/svg+xml" href="./src/assets/RetainPDF-logo.svg" />
     <link rel="shortcut icon" href="./src/assets/RetainPDF-logo.svg" />
-    <link rel="stylesheet" href="./dist/css/home.css?v=31c7527730" />
-    <script src="./runtime-config.js"></script>
-    <script src="./runtime-config.local.js"></script>
+    <link rel="stylesheet" href="./dist/css/home.css?v=52715b60d8" />
+    <script>
+      if (window.retainPdfDesktop) {
+        document.write('<script src="./runtime-config.js"><\/script>');
+      }
+    </script>
   </head>
   <body>
     <div id="home-root"></div>
-    <script type="module" src="./dist/app.bundle.js?v=5d7473bec0"></script>
+    <script type="module" src="./dist/app.bundle.js?v=528398c5cd"></script>
   </body>
 </html>

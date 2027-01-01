@@ -76,7 +76,7 @@ export function BookDetailRightTabs({
     onTabChange?.(next);
   }
 
-  const tabCtx = { activeTab };
+  const tabCtx = { activeTab, setActiveTab: handleTabChange };
   const overviewNode = typeof overviewTab === "function" ? overviewTab(tabCtx) : overviewTab;
   const translateNode = typeof translateTab === "function" ? translateTab(tabCtx) : translateTab;
   const moreNode = typeof moreTab === "function" ? moreTab(tabCtx) : moreTab;
@@ -103,6 +103,7 @@ export function BookDetailRightTabs({
               aria-label={tab.title}
               className={cn("book-detail-right-tab", isActive && "is-active")}
               data-active={isActive ? "true" : "false"}
+              onClick={() => handleTabChange(tab.id)}
             >
               <Icon className="book-detail-right-tab-icon" />
               <span className="book-detail-right-tab-label">{tab.label}</span>
@@ -111,11 +112,11 @@ export function BookDetailRightTabs({
         })}
       </TabsPrimitive.List>
 
-      {/* forceMount：面板始终在 DOM（用 CSS 隐藏），便于测试定位 + 保留表单状态 */}
       <TabsPrimitive.Content
         value="overview"
-        forceMount
         id="book-detail-panel-overview"
+        forceMount
+        hidden={activeTab !== "overview"}
         className="book-detail-right-panel outline-none data-[state=inactive]:hidden"
       >
         {overviewNode}
@@ -123,8 +124,9 @@ export function BookDetailRightTabs({
 
       <TabsPrimitive.Content
         value="translate"
-        forceMount
         id="book-detail-panel-translate"
+        forceMount
+        hidden={activeTab !== "translate"}
         className="book-detail-right-panel outline-none data-[state=inactive]:hidden"
       >
         {translateNode}
@@ -132,8 +134,9 @@ export function BookDetailRightTabs({
 
       <TabsPrimitive.Content
         value="more"
-        forceMount
         id="book-detail-panel-more"
+        forceMount
+        hidden={activeTab !== "more"}
         className="book-detail-right-panel outline-none data-[state=inactive]:hidden"
       >
         {moreNode}

@@ -3,8 +3,8 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
-use crate::models::domain::{now_iso, UploadRecord};
 use crate::models::api::{BlockSearchHit, DocumentRecord, FavoriteRecord, FtsBlockRow};
+use crate::models::domain::{now_iso, UploadRecord};
 use crate::storage_paths::resolve_data_path;
 
 use super::Db;
@@ -239,6 +239,7 @@ impl Db {
         for document in &mut documents {
             document.tags = load_document_tags(&conn, &document.document_id)?;
         }
+        populate_document_categories(&conn, &mut documents)?;
         Ok(documents)
     }
 
@@ -414,7 +415,10 @@ impl Db {
 
     pub fn delete_upload(&self, upload_id: &str) -> Result<bool> {
         let conn = self.connect()?;
-        let changed = conn.execute("DELETE FROM uploads WHERE upload_id = ?1", params![upload_id])?;
+        let changed = conn.execute(
+            "DELETE FROM uploads WHERE upload_id = ?1",
+            params![upload_id],
+        )?;
         Ok(changed > 0)
     }
 
@@ -431,7 +435,12 @@ impl Db {
     /// 删除文档行(清理残余 favorites + FK 级联清 document_tags/collection_documents,
     /// ai_conversations.document_id 置 NULL)+ 派生的 blocks_fts 行。
     pub fn delete_document(&self, document_id: &str) -> Result<bool> {
-        let conn = self.connect()?;
+        let mut connection = self.connect()?;
+        let conn = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        conn.execute(
+            "DELETE FROM document_categories WHERE document_id = ?1",
+            [document_id],
+        )?;
         conn.execute(
             "DELETE FROM favorites WHERE document_id = ?1",
             params![document_id],
@@ -444,6 +453,7 @@ impl Db {
             "DELETE FROM documents WHERE document_id = ?1",
             params![document_id],
         )?;
+        conn.commit()?;
         Ok(changed > 0)
     }
 
@@ -591,8 +601,7 @@ impl Db {
                 LIMIT ?3
                 "#,
             )?;
-            let rows =
-                stmt.query_map(params![pattern, doc_id, limit as i64], row_to_search_hit)?;
+            let rows = stmt.query_map(params![pattern, doc_id, limit as i64], row_to_search_hit)?;
             for row in rows {
                 hits.push(row?);
             }
@@ -714,7 +723,8 @@ impl Db {
     /// root-cause(retention 不再删 document-backed upload)已堵住新孤儿产生,
     /// 此清理只处理历史遗留。
     fn cleanup_orphan_documents(&self) -> Result<()> {
-        let conn = self.connect()?;
+        let mut connection = self.connect()?;
+        let conn = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let orphan_ids: Vec<String> = {
             let mut stmt = conn.prepare(
                 r#"
@@ -736,6 +746,10 @@ impl Db {
         }
         for document_id in &orphan_ids {
             conn.execute(
+                "DELETE FROM document_categories WHERE document_id = ?1",
+                [document_id],
+            )?;
+            conn.execute(
                 "DELETE FROM blocks_fts WHERE document_id = ?1",
                 params![document_id],
             )?;
@@ -744,6 +758,7 @@ impl Db {
                 params![document_id],
             )?;
         }
+        conn.commit()?;
         eprintln!(
             "[library] cleaned {} orphan document(s) with no backing upload",
             orphan_ids.len()
@@ -870,7 +885,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-const DOCUMENT_COLUMNS: &str = "d.document_id, d.title, d.authors_json, d.year, d.doi, d.source_filename, d.page_count, d.bytes, d.active_job_id, d.reading_status, d.added_at, d.last_opened_at, d.updated_at";
+const DOCUMENT_COLUMNS: &str = "d.document_id, d.title, d.authors_json, d.year, d.doi, d.source_filename, d.page_count, d.bytes, d.active_job_id, d.reading_status, d.added_at, d.last_opened_at, d.updated_at, d.is_favorite, d.favorited_at";
 
 /// list/count 共用的文档过滤子句(含“必须有 upload 支撑”的防御条件)。
 fn build_document_filters(
@@ -932,6 +947,7 @@ fn query_document(conn: &Connection, document_id: &str) -> Result<Option<Documen
         return Ok(None);
     };
     record.tags = load_document_tags(conn, document_id)?;
+    populate_document_categories(conn, std::slice::from_mut(&mut record))?;
     Ok(Some(record))
 }
 
@@ -962,6 +978,9 @@ fn row_to_document(row: &rusqlite::Row<'_>) -> rusqlite::Result<DocumentRecord> 
         last_opened_at: row.get(11)?,
         updated_at: row.get(12)?,
         tags: Vec::new(),
+        is_favorite: row.get(13)?,
+        favorited_at: row.get(14)?,
+        category_ids: Vec::new(),
         source_pdf_url: String::new(),
         cover_url: String::new(),
         thumbnail_url: String::new(),
@@ -1006,7 +1025,10 @@ fn row_to_favorite(row: &rusqlite::Row<'_>) -> rusqlite::Result<FavoriteRecord> 
 ///   字符串对齐)。
 /// 译文缺失时只索引原文。
 pub fn build_fts_rows_from_job_dir(job_root: &Path) -> Result<Vec<FtsBlockRow>> {
-    let normalized_path = job_root.join("ocr").join("normalized").join("document.v1.json");
+    let normalized_path = job_root
+        .join("ocr")
+        .join("normalized")
+        .join("document.v1.json");
     let raw = std::fs::read_to_string(&normalized_path)
         .with_context(|| format!("read {}", normalized_path.display()))?;
     let document: serde_json::Value = serde_json::from_str(&raw)?;
@@ -1180,7 +1202,7 @@ mod tests {
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("user_version");
         // 与迁移数组长度同步:v1-v3 图书馆结构 + v4 请求幂等和派生任务
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
     }
 
     #[test]
@@ -1216,8 +1238,11 @@ mod tests {
             .expect("save favorite");
         assert_eq!(db.favorites_referencing_job("job-1").expect("count"), 1);
         let conn = db.connect().expect("connect");
-        conn.execute("DELETE FROM documents WHERE document_id = ?1", params![hash])
-            .expect("delete document");
+        conn.execute(
+            "DELETE FROM documents WHERE document_id = ?1",
+            params![hash],
+        )
+        .expect("delete document");
         assert_eq!(db.list_favorites(None).expect("list").len(), 0);
     }
 
@@ -1269,7 +1294,9 @@ mod tests {
             }],
         )
         .expect("fts rebuild");
-        let rebuilt = db.search_blocks("光学光谱", 10, None).expect("search rebuilt");
+        let rebuilt = db
+            .search_blocks("光学光谱", 10, None)
+            .expect("search rebuilt");
         assert_eq!(rebuilt.len(), 1);
         assert_eq!(rebuilt[0].job_id, "job-2");
     }
@@ -1302,5 +1329,170 @@ mod tests {
             .list_documents(10, 0, None, Some("生物"), None)
             .expect("list by other tag");
         assert!(missed.is_empty());
+    }
+}
+
+fn populate_document_categories(conn: &Connection, documents: &mut [DocumentRecord]) -> Result<()> {
+    if documents.is_empty() {
+        return Ok(());
+    }
+    let placeholders = vec!["?"; documents.len()].join(",");
+    let mut stmt = conn.prepare(&format!("SELECT document_id, category_id FROM document_categories WHERE document_id IN ({placeholders}) ORDER BY assigned_at ASC, category_id ASC"))?;
+    let rows = stmt.query_map(
+        rusqlite::params_from_iter(documents.iter().map(|d| &d.document_id)),
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+    )?;
+    let mut categories = std::collections::HashMap::<String, Vec<String>>::new();
+    for row in rows {
+        let (doc, category) = row?;
+        categories.entry(doc).or_default().push(category);
+    }
+    for document in documents {
+        document.category_ids = categories.remove(&document.document_id).unwrap_or_default();
+    }
+    Ok(())
+}
+
+// The latest translation attempt determines the workspace status. OCR child jobs
+// never turn an otherwise untranslated document into a completed translation.
+const DOCUMENT_STATUS_SQL: &str = r#"CASE COALESCE((SELECT j.status_json FROM jobs j WHERE
+ (j.document_id = d.document_id OR j.upload_id IN (SELECT u.upload_id FROM uploads u WHERE u.content_hash = d.document_id))
+ AND j.workflow <> '"ocr"' ORDER BY j.created_at DESC, j.job_id DESC LIMIT 1), '')
+ WHEN '"queued"' THEN 'active' WHEN '"running"' THEN 'active'
+ WHEN '"succeeded"' THEN 'done' WHEN '"failed"' THEN 'failed'
+ WHEN '"canceled"' THEN 'failed' ELSE 'untranslated' END"#;
+
+impl Db {
+    pub fn workspace_counts(&self) -> Result<crate::models::api::WorkspaceCountsView> {
+        let conn = self.connect()?;
+        let (filter, _) = build_document_filters(None, None, None);
+        let sql = format!("SELECT COUNT(*), COALESCE(SUM(d.is_favorite), 0), COALESCE(SUM(NOT EXISTS(SELECT 1 FROM document_categories dc WHERE dc.document_id=d.document_id)), 0), COALESCE(SUM(({DOCUMENT_STATUS_SQL})='active'), 0), COALESCE(SUM(({DOCUMENT_STATUS_SQL})='done'), 0), COALESCE(SUM(({DOCUMENT_STATUS_SQL})='untranslated'), 0), COALESCE(SUM(({DOCUMENT_STATUS_SQL})='failed'), 0) FROM documents d {filter}");
+        Ok(conn.query_row(&sql, [], |row| {
+            Ok(crate::models::api::WorkspaceCountsView {
+                total_count: row.get(0)?,
+                favorite_count: row.get(1)?,
+                uncategorized_count: row.get(2)?,
+                status_counts: crate::models::api::StatusCountsView {
+                    active: row.get(3)?,
+                    done: row.get(4)?,
+                    untranslated: row.get(5)?,
+                    failed: row.get(6)?,
+                },
+            })
+        })?)
+    }
+    pub fn list_workspace_documents(
+        &self,
+        query: &crate::models::api::ListDocumentsQuery,
+    ) -> Result<(Vec<DocumentRecord>, i64), crate::error::AppError> {
+        use crate::error::AppError;
+        let sort = match query.sort.as_deref().unwrap_or("created") {
+            "updated" => "d.updated_at DESC",
+            "created" => "d.added_at DESC",
+            "opened" => "d.last_opened_at DESC",
+            "title" => "d.title COLLATE NOCASE ASC",
+            "favorited" => "d.is_favorite DESC, d.favorited_at DESC, d.added_at DESC",
+            _ => return Err(AppError::bad_request("invalid document sort")),
+        };
+        let category_match = query.category_match.as_deref().unwrap_or("any");
+        if !["any", "all"].contains(&category_match) {
+            return Err(AppError::bad_request("invalid category_match"));
+        }
+        let (mut filter, mut args) = build_document_filters(
+            query.reading_status.as_deref(),
+            query.tag.as_deref(),
+            query.collection_id.as_deref(),
+        );
+        if let Some(value) = query.favorite {
+            filter.push_str(&format!(" AND d.is_favorite = ?{}", args.len() + 1));
+            args.push(Box::new(value));
+        }
+        if let Some(value) = &query.status {
+            if !["active", "done", "untranslated", "failed"].contains(&value.as_str()) {
+                return Err(AppError::bad_request("invalid document status"));
+            }
+            filter.push_str(&format!(
+                " AND ({DOCUMENT_STATUS_SQL}) = ?{}",
+                args.len() + 1
+            ));
+            args.push(Box::new(value.clone()));
+        }
+        if let Some(value) = query.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            filter.push_str(&format!(" AND (instr(lower(d.title), lower(?{0})) > 0 OR instr(lower(d.source_filename), lower(?{0})) > 0)", args.len()+1));
+            args.push(Box::new(value.to_string()));
+        }
+        if let Some(value) = &query.job_id {
+            filter.push_str(&format!(" AND d.document_id = (SELECT COALESCE(NULLIF(j.document_id, ''), (SELECT u.content_hash FROM uploads u WHERE u.upload_id=j.upload_id)) FROM jobs j WHERE j.job_id = ?{})", args.len()+1));
+            args.push(Box::new(value.clone()));
+        }
+        if query.category_id.as_deref() == Some("__uncategorized__") {
+            filter.push_str(" AND NOT EXISTS(SELECT 1 FROM document_categories dc WHERE dc.document_id=d.document_id)");
+        } else if let Some(value) = &query.category_id {
+            filter.push_str(&format!(" AND EXISTS(SELECT 1 FROM document_categories dc WHERE dc.document_id=d.document_id AND dc.category_id = ?{})", args.len()+1));
+            args.push(Box::new(value.clone()));
+        }
+        let mut categories: Vec<&str> = query
+            .category_ids
+            .as_deref()
+            .unwrap_or("")
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        categories.sort_unstable();
+        categories.dedup();
+        if !categories.is_empty() {
+            let start = args.len() + 1;
+            let slots = (start..start + categories.len())
+                .map(|i| format!("?{i}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            if category_match == "all" {
+                filter.push_str(&format!(" AND (SELECT COUNT(*) FROM document_categories dc WHERE dc.document_id=d.document_id AND dc.category_id IN ({slots})) = {}", categories.len()));
+            } else {
+                filter.push_str(&format!(" AND EXISTS(SELECT 1 FROM document_categories dc WHERE dc.document_id=d.document_id AND dc.category_id IN ({slots}))"));
+            }
+            for id in categories {
+                args.push(Box::new(id.to_string()));
+            }
+        }
+        let mut conn = self.connect()?;
+        let tx = conn.transaction()?;
+        let total = tx.query_row(
+            &format!("SELECT COUNT(*) FROM documents d {filter}"),
+            rusqlite::params_from_iter(args.iter().map(|a| a.as_ref())),
+            |r| r.get(0),
+        )?;
+        let sql = format!("SELECT {DOCUMENT_COLUMNS} FROM documents d {filter} ORDER BY {sort}, d.document_id ASC LIMIT ?{} OFFSET ?{}", args.len()+1, args.len()+2);
+        args.push(Box::new(query.limit.clamp(1, 500) as i64));
+        args.push(Box::new(query.offset as i64));
+        let mut documents = {
+            let mut stmt = tx.prepare(&sql)?;
+            let rows = stmt.query_map(
+                rusqlite::params_from_iter(args.iter().map(|a| a.as_ref())),
+                row_to_document,
+            )?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        populate_document_categories(&tx, &mut documents)?;
+        // Legacy text tags are also fetched in a single query for the entire page.
+        if !documents.is_empty() {
+            let slots = vec!["?"; documents.len()].join(",");
+            let mut stmt = tx.prepare(&format!("SELECT document_id, tag FROM document_tags WHERE document_id IN ({slots}) ORDER BY tag"))?;
+            let rows = stmt.query_map(
+                rusqlite::params_from_iter(documents.iter().map(|d| &d.document_id)),
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )?;
+            let mut tags = std::collections::HashMap::<String, Vec<String>>::new();
+            for row in rows {
+                let (id, tag) = row?;
+                tags.entry(id).or_default().push(tag);
+            }
+            for doc in &mut documents {
+                doc.tags = tags.remove(&doc.document_id).unwrap_or_default();
+            }
+        }
+        tx.commit()?;
+        Ok((documents, total))
     }
 }

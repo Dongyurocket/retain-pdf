@@ -85,8 +85,8 @@
 
 @utility app-update-dot {
   position: absolute;
-  right: 7px;
-  top: 7px;
+  right: -3px;
+  top: -3px;
   width: 7px;
   height: 7px;
   border-radius: 999px;

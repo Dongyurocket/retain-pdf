@@ -23,6 +23,8 @@ import {
   createLibraryController,
   createRecentJobsReactViewPort,
 } from "../features/library/index.js";
+import { workspaceFilterStore } from "../features/workspace/workspace-filter-store.js";
+import { categoriesStore } from "../features/workspace/categories-store.js";
 import { createCollectionsController } from "../features/collections/controller.js";
 import { createCollectionManageDialogStore } from "../features/collections/collection-manage-dialog-store.js";
 import type {
@@ -58,6 +60,33 @@ export function createLibraryDomain({ features, documentRef, statusArea }: Creat
     fetchDocumentList,
     fetchLibraryBookList,
     apiPrefix: API_PREFIX,
+    getFilterParams: () => {
+      const state = workspaceFilterStore.getState();
+      const params: Record<string, unknown> = {
+        sort: state.sortMode || "updated",
+        include_counts: true,
+      };
+      if (state.statusFilter) {
+        params.status = state.statusFilter;
+      }
+      const scope = state.activeScope;
+      if (scope.kind === "favorites") {
+        params.favorite = true;
+      } else if (scope.kind === "uncategorized") {
+        params.category_id = "__uncategorized__";
+      } else if (scope.kind === "categories" && scope.categoryIds.length > 0) {
+        if (scope.categoryIds.length === 1) {
+          params.category_id = scope.categoryIds[0];
+        } else {
+          params.category_ids = scope.categoryIds;
+          params.category_match = scope.match || "any";
+        }
+      }
+      return params;
+    },
+    onCountsReceived: (counts) => {
+      categoriesStore.setCounts(counts);
+    },
   });
 
   // 下层 port 工厂 `= {}` 默认参会丢掉无默认字段（openJob / closeDialog 等）。

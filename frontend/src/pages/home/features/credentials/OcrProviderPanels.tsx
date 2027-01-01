@@ -189,14 +189,13 @@ export function OcrProviderPanels({ active = true }: { active?: boolean } = {}) 
         const crossPageOptions = PADDLE_ADVANCED_OPTIONS.filter((option) => CROSS_PAGE_KEYS.includes(option.key));
         const badgeClasses = [
           "token-inline-status",
-          content ? "" : "hidden",
           validation.tone === "valid" ? "is-valid" : "",
           validation.tone === "error" ? "is-error" : "",
           content && !validation.tone ? "is-pending" : "",
         ].filter(Boolean).join(" ");
         const validationBadge = <span id={credentialValidationId(provider.id)} className={badgeClasses} title={content || provider.validationIdleMessage}>
           <span className="token-inline-icon" aria-hidden="true">{validationIcon(validation.tone, content)}</span>
-          {content ? <span className="token-inline-text">{content}</span> : null}
+          <span className="token-inline-text">{content || "未配置"}</span>
         </span>;
         const validationAction = provider.supportsValidation ? <button
           id={credentialValidateButtonId(provider.id)}
@@ -249,57 +248,68 @@ export function OcrProviderPanels({ active = true }: { active?: boolean } = {}) 
                   </a>
                 </span>
               </label>
-              {(provider.options || []).map((option) =>
-                renderOptionField(
-                  provider,
-                  option,
-                  savedOptions[option.key],
-                  optionInputRef,
-                  changed,
-                ))}
               <div className="credential-card-actions credential-validation-row">
                 {validationAction}
                 {validationBadge}
               </div>
-              {provider.id === "paddle" ? <>
-                {structure ? <p className="credential-dialog-note">PP-StructureV3 使用固定识别参数；版面与后处理参数适用于 PaddleOCR-VL 模型。</p> : <SettingDisclosure
-                  title="高级参数"
-                  badge={vl18 ? "新版版面增强" : "识别与后处理"}
-                >
-                  <div className="setting-option-group">
-                    <p className="setting-option-group-title">版面与识别增强</p>
-                    {advanced(recognitionOptions)}
-                    {vl18 && current.use_layout_deform === true ? <div className="setting-threshold-group">
-                      <p className="setting-threshold-note">留空均使用模型默认阈值</p>
-                      <div className="setting-threshold-grid">{advanced(PADDLE_THRESHOLD_OPTIONS)}</div>
-                    </div> : null}
-                  </div>
-                  <div className="setting-option-group setting-option-group-divided">
-                    <p className="setting-option-group-title">
-                      <span>跨页后处理</span>
-                    </p>
-                    {advanced(crossPageOptions)}
-                    <p className="credential-dialog-note">{vl18 ? "VL-1.8 默认关闭跨页处理，可按需开启。" : "跨页处理默认开启，可按需关闭。"}</p>
-                  </div>
-                  <p className="credential-dialog-note scan-ocr-status"><span>扫描件公式编号增强</span><span className={`runtime-asset-state ${scanReady ? "is-ready" : scanReady === false ? "is-missing" : ""}`}>{scanReady === null ? "状态未确认" : scanReady ? "已就绪" : "未启用（可选）"}</span></p>
-                  <OptionalAssetInstallControl
-                    assetId="scan_ocr"
-                    active={scanInstallEligible}
-                    installed={Boolean(scanReady)}
-                    blocked={scanOcrReason === "python_abi_mismatch"}
-                    blockedNotice={!scanReady && scanOcrReason === "python_abi_mismatch"
-                      ? <p className="credential-dialog-note scan-ocr-install-note" role="status">当前 Python 运行环境版本与扫描公式识别离线包不匹配，暂不可用</p>
-                      : null}
-                    fallbackAsset={capability.scanOcrAsset}
-                    onReady={capability.refresh}
-                  />
-                </SettingDisclosure>}
-              </> : <SettingDisclosure title="高级参数" badge="可选">
-                {advanced(MINERU_ADVANCED_OPTIONS.filter((option) => option.type === "checkbox"))}
-                <div className="setting-threshold-grid">
-                  {advanced(MINERU_ADVANCED_OPTIONS.filter((option) => option.type !== "checkbox"))}
-                </div>
-              </SettingDisclosure>}
+              {(() => {
+                const providerOptionNodes = (
+                  <>
+                    {(provider.options || []).map((option) =>
+                      renderOptionField(
+                        provider,
+                        option,
+                        savedOptions[option.key],
+                        optionInputRef,
+                        changed,
+                      ))}
+                    {provider.id === "paddle" ? <>
+                      {structure ? <p className="credential-dialog-note">PP-StructureV3 使用固定识别参数；版面与后处理参数适用于 PaddleOCR-VL 模型。</p> : <SettingDisclosure
+                        title="高级参数"
+                        badge={vl18 ? "新版版面增强" : "识别与后处理"}
+                      >
+                        <div className="setting-option-group">
+                          <p className="setting-option-group-title">版面与识别增强</p>
+                          {advanced(recognitionOptions)}
+                          {vl18 && current.use_layout_deform === true ? <div className="setting-threshold-group">
+                            <p className="setting-threshold-note">留空均使用模型默认阈值</p>
+                            <div className="setting-threshold-grid">{advanced(PADDLE_THRESHOLD_OPTIONS)}</div>
+                          </div> : null}
+                        </div>
+                        <div className="setting-option-group setting-option-group-divided">
+                          <p className="setting-option-group-title">
+                            <span>跨页后处理</span>
+                          </p>
+                          {advanced(crossPageOptions)}
+                          <p className="credential-dialog-note">{vl18 ? "VL-1.8 默认关闭跨页处理，可按需开启。" : "跨页处理默认开启，可按需关闭。"}</p>
+                        </div>
+                        <p className="credential-dialog-note scan-ocr-status"><span>扫描件公式编号增强</span><span className={`runtime-asset-state ${scanReady ? "is-ready" : scanReady === false ? "is-missing" : ""}`}>{scanReady === null ? "状态未确认" : scanReady ? "已就绪" : "未启用（可选）"}</span></p>
+                        <OptionalAssetInstallControl
+                          assetId="scan_ocr"
+                          active={scanInstallEligible}
+                          installed={Boolean(scanReady)}
+                          blocked={scanOcrReason === "python_abi_mismatch"}
+                          blockedNotice={!scanReady && scanOcrReason === "python_abi_mismatch"
+                            ? <p className="credential-dialog-note scan-ocr-install-note" role="status">当前 Python 运行环境版本与扫描公式识别离线包不匹配，暂不可用</p>
+                            : null}
+                          fallbackAsset={capability.scanOcrAsset}
+                          onReady={capability.refresh}
+                        />
+                      </SettingDisclosure>}
+                    </> : <SettingDisclosure title="高级参数" badge="可选">
+                      {advanced(MINERU_ADVANCED_OPTIONS.filter((option) => option.type === "checkbox"))}
+                      <div className="setting-threshold-grid">
+                        {advanced(MINERU_ADVANCED_OPTIONS.filter((option) => option.type !== "checkbox"))}
+                      </div>
+                    </SettingDisclosure>}
+                  </>
+                );
+                return view.setupMode ? (
+                  <SettingDisclosure title="高级 OCR 参数（可选）">
+                    {providerOptionNodes}
+                  </SettingDisclosure>
+                ) : providerOptionNodes;
+              })()}
             </>}
           </section>
         );

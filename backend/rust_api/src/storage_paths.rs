@@ -27,7 +27,7 @@ pub use job_paths::{attach_job_paths, build_job_paths, JobPaths};
 pub use path_ops::{
     data_path_is_absolute, job_uses_legacy_output_layout, job_uses_legacy_path_storage,
     normalize_job_artifacts_for_storage, normalize_job_paths_for_storage,
-    normalize_relative_data_path, resolve_data_path, to_relative_data_path,
+    normalize_relative_data_path, repair_job_artifacts, resolve_data_path, to_relative_data_path,
 };
 pub use registry::collect_job_artifact_entries;
 pub use resolvers::{

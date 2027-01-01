@@ -20,6 +20,8 @@ import {
   WORKERS_OPTIONS,
 } from "../../composition/external.js";
 
+import { formatTopPValue } from "../../composition/external.js";
+
 const { browser: BROWSER_IDS } = CREDENTIAL_DOM_IDS;
 
 export function TaskOptionsPanel({ hidden = false, onOpenTranslationTab }: {
@@ -33,7 +35,7 @@ export function TaskOptionsPanel({ hidden = false, onOpenTranslationTab }: {
   function readAdvancedCustomized() {
     return [
       elementsRef.temperatureSelect?.value !== `${DEFAULT_TEMPERATURE}`,
-      elementsRef.topPSelect?.value !== `${DEFAULT_TOP_P}`,
+      elementsRef.topPSelect?.value !== formatTopPValue(DEFAULT_TOP_P),
     ].some(Boolean);
   }
 
@@ -55,7 +57,7 @@ export function TaskOptionsPanel({ hidden = false, onOpenTranslationTab }: {
       elementsRef.temperatureSelect.value = `${DEFAULT_TEMPERATURE}`;
     }
     if (elementsRef.topPSelect) {
-      elementsRef.topPSelect.value = `${DEFAULT_TOP_P}`;
+      elementsRef.topPSelect.value = formatTopPValue(DEFAULT_TOP_P);
     }
     if (elementsRef.timeoutSelect) {
       elementsRef.timeoutSelect.value = `${DEFAULT_TIMEOUT_SECONDS}`;
@@ -184,7 +186,7 @@ export function TaskOptionsPanel({ hidden = false, onOpenTranslationTab }: {
                 <select
                   id={BROWSER_IDS.topP}
                   aria-label="核采样"
-                  defaultValue={`${DEFAULT_TOP_P}`}
+                  defaultValue={formatTopPValue(DEFAULT_TOP_P)}
                   ref={(node) => { elementsRef.topPSelect = node || null; }}
                   onChange={markAdvancedCustomized}
                 >

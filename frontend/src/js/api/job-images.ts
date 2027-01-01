@@ -37,9 +37,12 @@ function artifactReady(item, ...keys) {
 
 export function buildJobImageCandidateUrls(item: any = {}, { apiPrefix = API_PREFIX } = {}) {
   const jobId = `${item?.job_id || item?.id || ""}`.trim();
+  const documentId = `${item?.document_id || ""}`.trim();
   const urls = [
     item?.thumbnail_url,
     item?.cover_url,
+    item?.document_thumbnail_url,
+    item?.document_cover_url,
   ];
   if (jobId) {
     const encodedJobId = encodeURIComponent(jobId);
@@ -53,6 +56,13 @@ export function buildJobImageCandidateUrls(item: any = {}, { apiPrefix = API_PRE
         apiPath(apiPrefix, `jobs/${encodedJobId}/cover`),
       );
     }
+  }
+  if (documentId) {
+    const encodedDocumentId = encodeURIComponent(documentId);
+    urls.push(
+      apiPath(apiPrefix, `documents/${encodedDocumentId}/thumbnail`),
+      apiPath(apiPrefix, `documents/${encodedDocumentId}/cover`),
+    );
   }
   return dedupe(urls);
 }

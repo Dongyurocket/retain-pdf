@@ -26,6 +26,7 @@ import { useDialogReturnFocus } from "../../../../shared/react/use-dialog-return
 import { APP_SETTINGS_DIALOG_IDS } from "../credentials/credentials-dom-ids.js";
 import { AppUpdateBanner } from "../app-update/AppUpdateBanner.jsx";
 import { CredentialsWorkbench } from "../credentials/CredentialsWorkbench.jsx";
+import { SettingsPaneFooterContext } from "./SettingsPaneFooter.jsx";
 import { ThemeAppearancePanel } from "./ThemeAppearancePanel.jsx";
 import { RenderOptionsPanel } from "./RenderOptionsPanel.jsx";
 import { TranslationOptionsPanel } from "./TranslationOptionsPanel.jsx";
@@ -129,18 +130,20 @@ const PANE_HEADS = {
   update: { title: "更新", desc: "查看 RetainPDF Lite 当前版本，并从独立发布通道（lite-v*）重新检查更新。" },
 };
 
-function PaneHead({ tab }: { tab: keyof typeof PANE_HEADS }) {
+function PaneHead({ tab, children }: { tab: keyof typeof PANE_HEADS; children?: React.ReactNode }) {
   const head = PANE_HEADS[tab];
   return (
     <header className="app-settings-pane-head">
       <h3>{head.title}</h3>
       <p>{head.desc}</p>
+      {children}
     </header>
   );
 }
 
 export function SettingsHubDialog() {
   const services = useHomeServices();
+  const [footerHost, setFooterHost] = useState<HTMLDivElement | null>(null);
   const { dialogStore } = services.settingsHub;
   const dialogState = useDialogState(dialogStore);
   const open = Boolean(dialogState.open);
@@ -255,6 +258,7 @@ export function SettingsHubDialog() {
   const activeTabLabel = TABS.find((t) => t.id === activeTab)?.label || "当前页";
 
   return (
+    <SettingsPaneFooterContext.Provider value={footerHost}>
     <DialogPrimitive.Root open={open} onOpenChange={handleOpenChange}>
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="desktop-dialog-overlay" />
@@ -301,6 +305,7 @@ export function SettingsHubDialog() {
               </aside>
 
               <div className="app-settings-pane">
+                <PaneHead tab={activeTab as keyof typeof PANE_HEADS}>
                 <DialogPrimitive.Close asChild>
                   <Button
                     id={APP_SETTINGS_DIALOG_IDS.closeButton}
@@ -310,9 +315,9 @@ export function SettingsHubDialog() {
                     ×
                   </Button>
                 </DialogPrimitive.Close>
+                </PaneHead>
 
                 <TabsPrimitive.Content value="translation" forceMount hidden={activeTab !== "translation"} className={panelClass("translation")} data-settings-panel="translation">
-                  <PaneHead tab="translation" />
                   <TranslationOptionsPanel
                     active={open && activeTab === "translation"}
                     onOpenApiTab={() => handleTabChange("api")}
@@ -321,7 +326,6 @@ export function SettingsHubDialog() {
                   />
                 </TabsPrimitive.Content>
                 <TabsPrimitive.Content value="rendering" forceMount hidden={activeTab !== "rendering"} className={panelClass("rendering")} data-settings-panel="rendering">
-                  <PaneHead tab="rendering" />
                   <RenderOptionsPanel
                     active={open && activeTab === "rendering"}
                     onDirtyChange={markRenderingDirty}
@@ -329,7 +333,6 @@ export function SettingsHubDialog() {
                   />
                 </TabsPrimitive.Content>
                 <TabsPrimitive.Content value="runtime" forceMount hidden={activeTab !== "runtime"} className={panelClass("runtime")} data-settings-panel="runtime">
-                  <PaneHead tab="runtime" />
                   <RuntimeOptionsPanel
                     active={open && activeTab === "runtime"}
                     onDirtyChange={markRuntimeDirty}
@@ -337,7 +340,6 @@ export function SettingsHubDialog() {
                   />
                 </TabsPrimitive.Content>
                 <TabsPrimitive.Content value="mcp" forceMount hidden={activeTab !== "mcp"} className={panelClass("mcp")} data-settings-panel="mcp">
-                  <PaneHead tab="mcp" />
                   <McpIntegrationPanel active={open && activeTab === "mcp"} />
                 </TabsPrimitive.Content>
                 <TabsPrimitive.Content
@@ -347,7 +349,6 @@ export function SettingsHubDialog() {
                   className={panelClass("api")}
                   data-settings-panel="api"
                 >
-                  <PaneHead tab="api" />
                   {/* 凭据工作台直接内嵌（无二层弹窗）；透传 active 避免设置关闭时后台探测。 */}
                   <CredentialsWorkbench
                     active={open && activeTab === "api"}
@@ -363,7 +364,6 @@ export function SettingsHubDialog() {
                   className={panelClass("glossary")}
                   data-settings-panel="glossary"
                 >
-                  <PaneHead tab="glossary" />
                   <section className="credential-card setting-section">
                     <p className="credential-dialog-note">
                       术语表决定翻译时的固定译法与保留词。可维护多张术语表并
@@ -384,7 +384,6 @@ export function SettingsHubDialog() {
                   className={panelClass("appearance")}
                   data-settings-panel="appearance"
                 >
-                  <PaneHead tab="appearance" />
                   <ThemeAppearancePanel />
                 </TabsPrimitive.Content>
 
@@ -395,11 +394,11 @@ export function SettingsHubDialog() {
                   className={panelClass("update")}
                   data-settings-panel="update"
                 >
-                  <PaneHead tab="update" />
                   {/* AppUpdateBanner:按钮 + 详情 dialog 合并一体(蓝图 §5)。
                       挂载生命周期与后台自检解耦的结论见文件头注释。 */}
                   <AppUpdateBanner />
                 </TabsPrimitive.Content>
+                <div className="app-settings-pane-footer" ref={setFooterHost} />
               </div>
             </TabsPrimitive.Root>
           </div>
@@ -420,5 +419,6 @@ export function SettingsHubDialog() {
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>
+    </SettingsPaneFooterContext.Provider>
   );
 }

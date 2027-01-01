@@ -287,12 +287,15 @@ test("HomeApp：RetainPDF Lite 仅保留任务历史主导航，移除合集/收
   await waitFor(() => byId("app-shell"), "HomeApp 首帧渲染");
   await wait(0);
 
-  assert.match(dom.window.document.querySelector(".library-brand-link")?.textContent || "", /RetainPDF Lite/);
-  assert.ok(byId("library-top-tab-library"), "保留任务历史 tab");
+  assert.match(dom.window.document.querySelector(".ws-brand")?.textContent || "", /RetainPDF.*Lite/);
+  assert.equal(byId("library-top-tab-library"), null, "v1.2 移除冗余顶部单标签栏");
   assert.equal(byId("library-top-tab-categories"), null, "已移除合集 tab");
   assert.equal(byId("library-top-tab-favorites"), null, "已移除收藏 tab");
   assert.equal(byId("library-top-tab-ask"), null, "已移除 AI 问答 tab");
   assert.ok(byId("library-view"), "默认落在任务历史视图");
+  assert.ok(byId("ws-sidebar"), "挂载统一工作台左侧导航栏");
+  assert.ok(byId("library-add-pdf-btn"), "保留新建翻译主按钮");
+  assert.ok(byId("app-settings-btn"), "保留设置入口按钮");
   assert.equal(byId("categories-view"), null, "不挂载合集视图");
   assert.equal(byId("favorites-view"), null, "不挂载收藏视图");
   assert.equal(byId("home-ask-view"), null, "不挂载 AI 问答视图");

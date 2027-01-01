@@ -5,7 +5,7 @@ use crate::error::AppError;
 use crate::models::api::ListJobsQuery;
 use crate::models::domain::{JobSnapshot, WorkflowKind};
 use crate::storage_paths::{
-    job_uses_legacy_output_layout, job_uses_legacy_path_storage, LEGACY_JOB_UNSUPPORTED_MESSAGE,
+    job_uses_legacy_output_layout, repair_job_artifacts, LEGACY_JOB_UNSUPPORTED_MESSAGE,
 };
 
 pub(super) fn load_job_or_404(db: &Db, job_id: &str) -> Result<JobSnapshot, AppError> {
@@ -13,8 +13,13 @@ pub(super) fn load_job_or_404(db: &Db, job_id: &str) -> Result<JobSnapshot, AppE
         .map_err(|_| AppError::not_found(format!("job not found: {job_id}")))
 }
 
-fn ensure_supported_job_layout(data_root: &Path, job: &JobSnapshot) -> Result<(), AppError> {
-    if job_uses_legacy_output_layout(job, data_root) || job_uses_legacy_path_storage(job) {
+fn ensure_supported_job_layout(data_root: &Path, job: &mut JobSnapshot) -> Result<(), AppError> {
+    let job_id = job.job_id.clone();
+    if let Some(artifacts) = job.artifacts.as_mut() {
+        repair_job_artifacts(data_root, &job_id, artifacts)
+            .map_err(|_| AppError::conflict(LEGACY_JOB_UNSUPPORTED_MESSAGE))?;
+    }
+    if job_uses_legacy_output_layout(job, data_root) {
         return Err(AppError::conflict(LEGACY_JOB_UNSUPPORTED_MESSAGE));
     }
     Ok(())
@@ -25,8 +30,8 @@ pub(super) fn load_supported_job(
     data_root: &Path,
     job_id: &str,
 ) -> Result<JobSnapshot, AppError> {
-    let job = load_job_or_404(db, job_id)?;
-    ensure_supported_job_layout(data_root, &job)?;
+    let mut job = load_job_or_404(db, job_id)?;
+    ensure_supported_job_layout(data_root, &mut job)?;
     Ok(job)
 }
 
@@ -43,8 +48,8 @@ pub(super) fn load_ocr_job_with_supported_layout(
     data_root: &Path,
     job_id: &str,
 ) -> Result<JobSnapshot, AppError> {
-    let job = load_ocr_job_or_404(db, job_id)?;
-    ensure_supported_job_layout(data_root, &job)?;
+    let mut job = load_ocr_job_or_404(db, job_id)?;
+    ensure_supported_job_layout(data_root, &mut job)?;
     Ok(job)
 }
 

@@ -101,6 +101,19 @@ function resolveStageAction(
   return null;
 }
 
+function normalizeCompactCopy(text: string): string {
+  return `${text || ""}`.trim().replace(/\s+/g, "").replace(/[。！!…\.]+$/g, "");
+}
+
+function isDuplicateCopy(candidate: string, peers: string[]): boolean {
+  const compact = normalizeCompactCopy(candidate);
+  if (!compact) return true;
+  return peers.some((peer) => {
+    const p = normalizeCompactCopy(peer);
+    return Boolean(p) && p === compact;
+  });
+}
+
 function isRedundantDoneDetail(detail: string, value: string, title: string) {
   const d = `${detail || ""}`.trim();
   if (!d) return true;
@@ -202,17 +215,28 @@ export function StatusCardEmbedded({
 
   const status = `${snapshot?.status || ""}`.trim().toLowerCase();
   const percent = resolvePercent(renderOptions, snapshot);
-  const valueText = `${snapshot?.value || ""}`.trim()
-    || (status === "succeeded" ? "翻译 PDF 已生成" : "准备中");
-  const rawDetail = `${display?.detailText || snapshot?.detail || ""}`.trim();
   const failed = status === "failed";
   const succeeded = status === "succeeded";
   const canceled = status === "canceled" || status === "cancelled";
   const terminal = succeeded || failed || canceled;
+  const fallbackValueText = succeeded
+    ? "翻译 PDF 已生成"
+    : failed
+      ? "任务失败"
+      : canceled
+        ? "任务已取消"
+        : status === "queued"
+          ? "排队等待中"
+          : "准备中";
+  const valueText = `${snapshot?.value || ""}`.trim() || fallbackValueText;
+  const rawDetail = `${display?.detailText || snapshot?.detail || ""}`.trim();
   const doneStage = normalizeFlowKey(selectedForFlow) === "done"
     || normalizeFlowKey(stageKeyForFlow) === "done"
     || succeeded;
-  const detailText = (doneStage && isRedundantDoneDetail(rawDetail, valueText, ringLabel))
+  const detailText = (
+    (doneStage && isRedundantDoneDetail(rawDetail, valueText, ringLabel))
+    || isDuplicateCopy(rawDetail, [valueText, ringLabel])
+  )
     ? ""
     : rawDetail;
   const showError = Boolean(display?.errorState?.showError && display?.errorState?.errorText);
@@ -221,7 +245,10 @@ export function StatusCardEmbedded({
   const rawProgressText = renderOptions
     ? (buildProgressRenderModel(renderOptions).text || "")
     : "";
-  const progressText = (doneStage && isRedundantDoneDetail(rawProgressText, valueText, ringLabel))
+  const progressText = (
+    (doneStage && isRedundantDoneDetail(rawProgressText, valueText, ringLabel))
+    || isDuplicateCopy(rawProgressText, [valueText, detailText, ringLabel])
+  )
     ? ""
     : rawProgressText;
   const stageActions = snapshot?.stageRetryActions || {};
@@ -241,7 +268,7 @@ export function StatusCardEmbedded({
     label: "彻底重跑",
     dispatchStage: "ocr",
     disabled: !canForceRetry,
-    title: ocrAction?.disabledReason || "从 OCR 重新执行，并完全绕过 OCR 与翻译缓存",
+    title: ocrAction?.disabledReason || "忽略已有 OCR 与翻译缓存，从头重新解析与翻译",
   } : null;
   const exportUpdatedAt = `${
     (snapshot?.job as any)?.updated_at
@@ -301,6 +328,7 @@ export function StatusCardEmbedded({
             <StageFlow
               currentStageKey={stageKeyForFlow}
               selectedStageKey={selectedForFlow}
+              failed={failed}
               onSelectStage={selection.selectStage}
             />
           </div>

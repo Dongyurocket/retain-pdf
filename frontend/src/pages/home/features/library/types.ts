@@ -75,6 +75,8 @@ export type LibraryCardItem = {
   page_count?: number | null;
   cover_url?: string;
   thumbnail_url?: string;
+  document_cover_url?: string;
+  document_thumbnail_url?: string;
   updated_at?: string;
   created_at?: string;
   added_at?: string;
@@ -83,6 +85,9 @@ export type LibraryCardItem = {
   // 文档元数据
   reading_status?: string;
   tags?: string[];
+  is_favorite?: boolean;
+  favorited_at?: string | null;
+  category_ids?: string[];
   source_pdf_url?: string;
   bytes?: number | null;
 
@@ -257,6 +262,8 @@ export type LibraryController = {
     documentId?: string | null,
     payload?: UpdateDocumentPayload,
   ) => Promise<unknown>;
+  /** 乐观更新单篇文档（如收藏/多标签），同步网格与已打开详情 */
+  patchDocumentItem?: PatchLibraryDocumentItemFn;
   /** 详情内嵌进度：静默 startPolling，不弹工作流、不亮主状态区 */
   attachJobProgress: (jobId?: string | null, options?: { isTerminal?: boolean }) => void;
 };

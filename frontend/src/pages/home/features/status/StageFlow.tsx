@@ -25,6 +25,8 @@ type StageFlowProps = {
   currentStageKey?: string;
   selectedStageKey?: string;
   onSelectStage?: (stageKey: string) => void;
+  /** 当前任务处于失败态时高亮失败阶段胶囊 */
+  failed?: boolean;
   /** 覆盖上下文 id；默认走 StatusCardIdsContext */
   id?: string;
   /** @deprecated 忽略；重试由外层进度区渲染 */
@@ -35,6 +37,7 @@ export function StageFlow({
   currentStageKey = "",
   selectedStageKey = "",
   onSelectStage,
+  failed = false,
   id,
 }: StageFlowProps) {
   const ids = useStatusCardIds();
@@ -49,11 +52,13 @@ export function StageFlow({
         const stepIndex = statusStageIndex(stageKey);
         const isDone = activeIndex >= 0 && stepIndex >= 0 && stepIndex < activeIndex;
         const isActive = activeIndex >= 0 && stepIndex === activeIndex;
+        const isFailedStep = Boolean(failed) && isActive;
         const isSelected = Boolean(selected) && stageKey === selected;
-        const selectable = isSelectableStatusStage(stageKey, normalized);
+        const selectable = isSelectableStatusStage(stageKey, normalized) || isFailedStep;
         const classNames = ["status-stage-step"];
         if (isDone) classNames.push("is-done");
         if (isActive) classNames.push("is-active");
+        if (isFailedStep) classNames.push("is-failed");
         if (isSelected) classNames.push("is-selected");
         if (!selectable) classNames.push("is-disabled");
         return (
@@ -63,6 +68,7 @@ export function StageFlow({
             className={classNames.join(" ")}
             role="tab"
             data-stage-key={stageKey}
+            data-failed={isFailedStep ? "true" : undefined}
             disabled={!selectable}
             aria-selected={isSelected ? "true" : "false"}
             onClick={() => {

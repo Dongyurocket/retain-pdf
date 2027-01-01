@@ -1,3 +1,4 @@
+import { SettingsPaneFooter } from "./SettingsPaneFooter.jsx";
 import { useEffect, useState } from "react";
 import { useHomeServices } from "../../home-services-context.js";
 import { normalizeRenderConfig, RENDER_DEFAULTS } from "../../composition/external.js";
@@ -229,7 +230,8 @@ export function RenderOptionsPanel({ active = true, onDirtyChange, resetToken = 
       setPending(false);
     }
   }
-  return <form onSubmit={save} className="capability-options-form" data-render-options-panel>
+  return <form id="settings-render-form" onSubmit={save} className="capability-options-form settings-pane-form" data-render-options-panel>
+    <div className="app-settings-pane-body">
     <RenderOptionFields value={value} onChange={(patch) => setValue((previous) => ({ ...previous, ...patch }))} active={active} capability={capability} />
     <OptionalAssetInstallControl
       assetId="rpr_fit"
@@ -240,11 +242,14 @@ export function RenderOptionsPanel({ active = true, onDirtyChange, resetToken = 
       fallbackAsset={rprAsset}
       onReady={refresh}
     />
+    </div>
+    <SettingsPaneFooter active={active}>
     <div className="capability-actions-bar">
       <span className="setting-section-badge" data-render-nondefault>{nonDefault ? `自定义 ${nonDefault} 项` : "默认参数"}</span>
       <button type="button" className="app-button secondary" onClick={() => { setValue({ ...RENDER_DEFAULTS }); setStatus("已恢复默认值，保存后生效。"); setStatusTone("status"); }}>恢复默认</button>
-      <button type="submit" className="app-button" disabled={pending}>{pending ? "保存中…" : "保存渲染设置"}</button>
+      <button type="submit" form="settings-render-form" className="app-button" disabled={pending}>{pending ? "保存中…" : "保存渲染设置"}</button>
     </div>
     {status ? <SettingAlert tone={statusTone}>{status}</SettingAlert> : null}
+    </SettingsPaneFooter>
   </form>;
 }

@@ -41,13 +41,14 @@ import {
   READER_ZOOM_DEFAULT,
 } from "../src/pages/reader/pdf/reader-zoom.ts";
 
-test("clampReaderZoom: 0.25–1.5 (fraction of full shell, memory-safe cap)", () => {
+test("clampReaderZoom: 0.25–2.0 (fraction of full shell)", () => {
   assert.equal(clampReaderZoom(0.1), READER_ZOOM_MIN);
   assert.equal(clampReaderZoom(9), READER_ZOOM_MAX);
   assert.equal(clampReaderZoom(2.5), READER_ZOOM_MAX);
   assert.equal(clampReaderZoom(0.75), 0.75);
   assert.equal(clampReaderZoom(1.5), 1.5);
-  assert.equal(READER_ZOOM_MAX, 1.5);
+  assert.equal(READER_ZOOM_MAX, 2);
+  assert.equal(clampReaderZoom(2), 2);
   assert.equal(READER_ZOOM_DEFAULT, 0.5);
 });
 
@@ -201,7 +202,7 @@ function makeScrollRootWithPages(pageCount = 5, pageHeight = 200) {
 test("scrollShellToPage moves shared shell scrollTop near page top", () => {
   const { root, dom } = makeScrollRootWithPages(5, 200);
   assert.equal(scrollShellToPage(root, 3, "auto", "source"), true);
-  assert.ok(Math.abs(root.scrollTop - 352) < 2, `scrollTop=${root.scrollTop}`);
+  assert.ok(Math.abs(root.scrollTop - 260) < 2, `scrollTop=${root.scrollTop}`);
   dom.window.close();
 });
 
@@ -211,7 +212,7 @@ import {
   cloneProgress,
   readingFocusY,
   pickPageAtFocus,
-  READER_SCROLL_FOCUS_PX,
+  READER_SCROLL_FOCUS_RATIO,
 } from "../src/pages/reader/pdf/scroll-to-page.ts";
 
 test("locked progress apply is stable (no drift when re-applied)", () => {
@@ -230,9 +231,9 @@ test("locked progress apply is stable (no drift when re-applied)", () => {
   dom.window.close();
 });
 
-test("readingFocusY uses READER_SCROLL_FOCUS_PX from root top", () => {
+test("readingFocusY uses viewport-relative focus from root top", () => {
   const { root, dom } = makeScrollRootWithPages(3, 200);
-  assert.equal(readingFocusY(root), READER_SCROLL_FOCUS_PX);
+  assert.equal(readingFocusY(root), 400 * READER_SCROLL_FOCUS_RATIO);
   assert.equal(readingFocusY(root, 20), 20);
   dom.window.close();
 });
@@ -257,5 +258,16 @@ test("pickPageAtFocus picks last page whose top is at or above focus line", () =
   const picked = pickPageAtFocus(pages, focusY);
   assert.ok(picked);
   assert.equal(picked.page, 2);
+  dom.window.close();
+});
+
+
+test("viewport focus follows the dominant second page and agrees with navigation", () => {
+  const { root, dom } = makeScrollRootWithPages(3, 900);
+  Object.defineProperty(root, "clientHeight", { value: 900, configurable: true });
+  root.scrollTop = 747;
+  assert.equal(measurePageScrollProgress(root, "source").page, 2);
+  assert.equal(scrollShellToPage(root, 2, "auto", "source"), true);
+  assert.equal(measurePageScrollProgress(root, "source").page, 2);
   dom.window.close();
 });

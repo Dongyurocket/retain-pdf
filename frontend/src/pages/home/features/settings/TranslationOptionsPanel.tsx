@@ -1,3 +1,4 @@
+import { SettingsPaneFooter } from "./SettingsPaneFooter.jsx";
 import { useEffect, useLayoutEffect, useState } from "react";
 import { useHomeServices } from "../../home-services-context.js";
 import {
@@ -147,7 +148,8 @@ export function TranslationOptionsPanel({ active = true, onOpenApiTab, onDirtyCh
     finally { setPending(false); }
   }
 
-  return <form onSubmit={save} className="capability-options-form" data-translation-options-panel>
+  return <form id="settings-translation-form" onSubmit={save} className="capability-options-form settings-pane-form" data-translation-options-panel>
+    <div className="app-settings-pane-body">
     <p className="setting-guidance setting-guidance-with-action">
       <span>模型密钥、API 地址、并发、超时、重试与思考强度请前往「API 设置」配置。</span>
       {onOpenApiTab ? <button type="button" className="setting-guidance-action" onClick={onOpenApiTab}>
@@ -300,11 +302,14 @@ export function TranslationOptionsPanel({ active = true, onOpenApiTab, onDirtyCh
         />
       </div>
     </SettingDisclosure>
+    </div>
+    <SettingsPaneFooter active={active}>
     <div className="capability-actions-bar">
       <span className="setting-section-badge" data-translation-nondefault>{nonDefault ? `自定义 ${nonDefault} 项` : "默认参数"}</span>
       <button type="button" className="app-button secondary" onClick={restoreDefaults}>恢复默认</button>
-      <button type="submit" className="app-button" disabled={pending}>{pending ? "保存中…" : "保存翻译设置"}</button>
+      <button type="submit" form="settings-translation-form" className="app-button" disabled={pending}>{pending ? "保存中…" : "保存翻译设置"}</button>
     </div>
     {status ? <SettingAlert tone={statusTone}>{status}</SettingAlert> : null}
+    </SettingsPaneFooter>
   </form>;
 }

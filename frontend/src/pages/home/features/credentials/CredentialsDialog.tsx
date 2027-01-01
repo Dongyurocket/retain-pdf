@@ -93,10 +93,13 @@ export function CredentialsDialog() {
           <div className="desktop-shell">
             <div className="desktop-head">
               <div className="credential-dialog-head">
+                <img className="credential-brand-icon" src="./src/assets/RetainPDF-logo.svg" width="28" height="28" alt="" />
                 <DialogPrimitive.Title asChild>
-                  <h2 id={BROWSER_IDS.title}>{setupMode ? "首次配置" : "接口设置"}</h2>
+                  <h2 id={BROWSER_IDS.title}>{setupMode ? "快速配置 RetainPDF Lite" : "接口设置"}</h2>
                 </DialogPrimitive.Title>
-                <p id={BROWSER_IDS.subtitle} className="muted hidden"></p>
+                <DialogPrimitive.Description asChild>
+                  <p id={BROWSER_IDS.subtitle} className="muted">填入 OCR 与 AI 翻译密钥即可开始翻译，其余参数已预设推荐默认值。</p>
+                </DialogPrimitive.Description>
               </div>
               <DialogPrimitive.Close asChild>
                 <Button id={BROWSER_IDS.closeButton} className="dialog-close-btn" aria-label="关闭">×</Button>

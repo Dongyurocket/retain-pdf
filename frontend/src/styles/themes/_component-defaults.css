@@ -39,4 +39,77 @@
   --stage-shadow:
     inset 0 1px 0 color-mix(in srgb, var(--paper) 90%, var(--line)),
     0 12px 32px color-mix(in srgb, var(--ink) 2.5%, transparent);
+
+  /* —— v1.2 任务历史工作台布局与表面令牌 —— */
+  --ws-sidebar-width: 232px;
+  --ws-sidebar-collapsed-width: 56px;
+  --ws-topbar-height: 54px;
+  --ws-card-min-width: 178px;
+  --ws-card-radius: 12px;
+  --ws-control-radius: 8px;
+  --ws-fav-color: var(--gold);
+  --ws-fav-bg: var(--gold-weak);
+  --ws-hairline: color-mix(in srgb, var(--ink) 8%, transparent);
+  --ws-hover-bg: color-mix(in srgb, var(--ink) 4.5%, transparent);
+  --ws-active-bg: color-mix(in srgb, var(--accent) 11%, transparent);
+  --ws-sidebar-bg: color-mix(in srgb, var(--bg) 78%, var(--paper));
+  --ws-canvas-bg: var(--paper);
+  --ws-card-bg: var(--paper);
+}
+
+/* —— v1.2 8 组语义分类色板（浅色皮肤默认，满足 WCAG AA 对比度） —— */
+[data-cat-color="slate"] {
+  --cat-dot: #64748b;
+  --cat-fg: #334155;
+  --cat-bg: #f1f5f9;
+  --cat-border: #cbd5e1;
+}
+
+[data-cat-color="blue"] {
+  --cat-dot: #2563eb;
+  --cat-fg: #1d4ed8;
+  --cat-bg: #eff6ff;
+  --cat-border: #bfdbfe;
+}
+
+[data-cat-color="teal"] {
+  --cat-dot: #0d9488;
+  --cat-fg: #0f766e;
+  --cat-bg: #f0fdfa;
+  --cat-border: #99f6e4;
+}
+
+[data-cat-color="green"] {
+  --cat-dot: #16a34a;
+  --cat-fg: #15803d;
+  --cat-bg: #f0fdf4;
+  --cat-border: #bbf7d0;
+}
+
+[data-cat-color="amber"] {
+  --cat-dot: #d97706;
+  --cat-fg: #92400e;
+  --cat-bg: #fffbeb;
+  --cat-border: #fde68a;
+}
+
+[data-cat-color="orange"] {
+  --cat-dot: #ea580c;
+  --cat-fg: #9a3412;
+  --cat-bg: #fff7ed;
+  --cat-border: #fed7aa;
+}
+
+[data-cat-color="rose"] {
+  --cat-dot: #e11d48;
+  --cat-fg: #be123c;
+  --cat-bg: #fff1f2;
+  --cat-border: #fecdd3;
+}
+
+[data-cat-color="violet"] {
+  --cat-dot: #7c3aed;
+  --cat-fg: #6d28d9;
+  --cat-bg: #f5f3ff;
+  --cat-border: #ddd6fe;
 }

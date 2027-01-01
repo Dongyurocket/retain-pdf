@@ -13,14 +13,18 @@ export type PageScrollProgress = {
 };
 
 /** 视口内「阅读线」相对滚动容器顶的偏移（与 measure/apply / HUD 当前页必须一致） */
-export const READER_SCROLL_FOCUS_PX = 48;
+export const READER_SCROLL_FOCUS_RATIO = 0.35;
+
+function focusOffset(root: HTMLElement, override?: number): number {
+  return override ?? root.clientHeight * READER_SCROLL_FOCUS_RATIO;
+}
 
 /** Y coordinate of reading focus line in viewport coords */
 export function readingFocusY(
   root: HTMLElement,
-  readingOffsetPx = READER_SCROLL_FOCUS_PX,
+  readingOffsetPx?: number,
 ): number {
-  return root.getBoundingClientRect().top + readingOffsetPx;
+  return root.getBoundingClientRect().top + focusOffset(root, readingOffsetPx);
 }
 
 /**
@@ -88,7 +92,7 @@ export function pickPageAtFocus(
 export function measurePageScrollProgress(
   root: HTMLElement | null | undefined,
   pane?: ReaderPaneId | null,
-  readingOffsetPx = READER_SCROLL_FOCUS_PX,
+  readingOffsetPx?: number,
 ): PageScrollProgress | null {
   if (!root) {
     return null;
@@ -115,7 +119,7 @@ export function applyPageScrollProgress(
   progress: PageScrollProgress,
   behavior: ScrollBehavior = "auto",
   pane?: ReaderPaneId | null,
-  readingOffsetPx = READER_SCROLL_FOCUS_PX,
+  readingOffsetPx?: number,
 ): boolean {
   if (!root || !progress) {
     return false;
@@ -140,7 +144,7 @@ export function applyPageScrollProgress(
   }
   const pageHeight = elRect.height > 0 ? elRect.height : el.offsetHeight;
   const elTop = root.scrollTop + (elRect.top - rootRect.top);
-  const nextTop = Math.max(0, elTop + fraction * pageHeight - readingOffsetPx);
+  const nextTop = Math.max(0, elTop + fraction * pageHeight - focusOffset(root, readingOffsetPx));
   if (behavior === "auto") {
     root.scrollTop = nextTop;
   } else {

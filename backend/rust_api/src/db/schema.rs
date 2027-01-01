@@ -138,6 +138,23 @@ const VERSIONED_MIGRATIONS: &[&str] = &[
     CREATE INDEX IF NOT EXISTS idx_job_derivations_source_created
         ON job_derivations(source_job_id, created_at DESC);
     "#,
+    // v5: Lite document stars and many-to-many categories.
+    r#"
+    CREATE TABLE IF NOT EXISTS categories (
+        category_id TEXT PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+        color TEXT NOT NULL DEFAULT 'slate', sort_order INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_categories_sort ON categories(sort_order ASC, created_at ASC);
+    CREATE TABLE IF NOT EXISTS document_categories (
+        document_id TEXT NOT NULL REFERENCES documents(document_id) ON DELETE CASCADE,
+        category_id TEXT NOT NULL REFERENCES categories(category_id) ON DELETE CASCADE,
+        assigned_at TEXT NOT NULL, PRIMARY KEY(document_id, category_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_document_categories_category ON document_categories(category_id, assigned_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_document_categories_document ON document_categories(document_id, assigned_at ASC);
+    CREATE INDEX IF NOT EXISTS idx_documents_favorite_added ON documents(is_favorite, favorited_at DESC, added_at DESC);
+    "#,
 ];
 
 pub(super) fn run_versioned_migrations(conn: &Connection) -> Result<()> {
@@ -145,6 +162,14 @@ pub(super) fn run_versioned_migrations(conn: &Connection) -> Result<()> {
     for (index, migration) in VERSIONED_MIGRATIONS.iter().enumerate() {
         let version = (index + 1) as i64;
         if version <= current {
+            continue;
+        }
+        if version == 5 {
+            let tx = conn.unchecked_transaction()?;
+            ensure_document_favorite_columns(&tx)?;
+            tx.execute_batch(migration)?;
+            tx.pragma_update(None, "user_version", version)?;
+            tx.commit()?;
             continue;
         }
         conn.execute_batch(&format!(
@@ -242,4 +267,14 @@ pub(super) fn ensure_no_legacy_artifacts_json(conn: &Connection) -> Result<()> {
         );
     }
     Ok(())
+}
+
+pub(super) fn ensure_document_favorite_columns(conn: &Connection) -> Result<()> {
+    ensure_table_column(
+        conn,
+        "documents",
+        "is_favorite",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    ensure_table_column(conn, "documents", "favorited_at", "TEXT")
 }

@@ -1,3 +1,4 @@
+import { SettingsPaneFooter } from "./SettingsPaneFooter.jsx";
 import { useEffect, useState } from "react";
 import {
   isDesktopRuntime, loadPersistedConfig,
@@ -19,11 +20,13 @@ export function formatAssetTitle(asset: { id: string; title: string }) {
 }
 
 export function DesktopRuntimeOptions({
+  active = true,
   onDirtyChange,
   resetToken = 0,
 }: {
   onDirtyChange?: (dirty: boolean) => void;
   resetToken?: number;
+  active?: boolean;
 } = {}) {
   let hasRunningJob = false;
   try {
@@ -146,11 +149,13 @@ export function DesktopRuntimeOptions({
       choices={[[30, "30 天"], [90, "90 天"], [365, "365 天"]]}
       onChange={(next) => change({ translationCacheTtlDays: Number(next) })} />
     </div>
+    <SettingsPaneFooter active={active}>
     <div className="capability-actions-bar runtime-actions">
       <button type="button" className="app-button secondary" disabled={busy} onClick={() => void save(false)}>保存运行设置</button>
       <button type="button" className="app-button" disabled={busy} onClick={() => setConfirmRestartOpen(true)}>保存并重启本地后端服务</button>
     </div>
     {status ? <SettingAlert tone={statusTone}>{status}</SettingAlert> : null}
+    </SettingsPaneFooter>
     <ConfirmActionDialog
       open={confirmRestartOpen}
       title="确认重启本地后端服务？"
@@ -207,6 +212,6 @@ export function RuntimeOptionsPanel({ active = true, onDirtyChange, resetToken =
       {adminInstallRequired ? <p className="credential-dialog-note">当前服务未启用在线下载，请由服务端管理员安装缺失资产。</p> : null}
       {runtime.error ? <SettingAlert tone="error">{runtime.error}</SettingAlert> : null}
     </SettingSection>
-    {isDesktopRuntime() ? <DesktopRuntimeOptions onDirtyChange={onDirtyChange} resetToken={resetToken} /> : null}
+    {isDesktopRuntime() ? <DesktopRuntimeOptions active={active} onDirtyChange={onDirtyChange} resetToken={resetToken} /> : null}
   </div>;
 }

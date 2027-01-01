@@ -126,7 +126,8 @@ export function PageRangeDialog() {
                 <SettingDisclosure title="高级任务选项">
                   <ToggleField label="仅翻译暂不渲染" value={overrides.workflow === "translate"} onChange={(translateOnly) => update({ workflow: translateOnly ? "translate" : undefined })} />
                 </SettingDisclosure>
-                <div className="actions">
+              </div>
+                <div className="desktop-footer actions">
                   <button
                     id="page-range-clear-btn"
                     type="button"
@@ -148,7 +149,6 @@ export function PageRangeDialog() {
                     完成
                   </button>
                 </div>
-              </div>
             </div>
           </DialogPrimitive.Content>
         </DialogPrimitive.Portal>

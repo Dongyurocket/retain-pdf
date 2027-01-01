@@ -29,17 +29,34 @@ export async function collectDocumentLibraryPage({
   pageSize,
   existingJobIds = new Set(),
   query = "",
+  filterParams = null,
+  onCountsReceived = null,
 }: any) {
-  const trimmedQuery = `${query || ""}`.trim().toLowerCase();
-  const searching = trimmedQuery.length > 0;
+  const trimmedQuery = `${query || ""}`.trim();
+  const normalizedQuery = trimmedQuery.toLowerCase();
+  const hasServerFilters = Boolean(filterParams && typeof filterParams === "object");
+  const searching = normalizedQuery.length > 0;
   const seen = existingJobIds instanceof Set
     ? new Set(existingJobIds)
     : new Set((Array.isArray(existingJobIds) ? existingJobIds : []).map(normalizedJobId).filter(Boolean));
 
-  const limit = searching ? Math.max(pageSize, SEARCH_FETCH_LIMIT) : pageSize;
-  const offset = searching ? 0 : startOffset;
+  const useClientSearchSlice = searching && !hasServerFilters;
+  const limit = useClientSearchSlice ? Math.max(pageSize, SEARCH_FETCH_LIMIT) : pageSize;
+  const offset = useClientSearchSlice ? 0 : startOffset;
 
-  const payload = await fetchDocumentList(apiPrefix, { limit, offset });
+  const requestParams: Record<string, unknown> = hasServerFilters
+    ? {
+      limit,
+      offset,
+      ...filterParams,
+      ...(trimmedQuery ? { q: trimmedQuery } : {}),
+    }
+    : { limit, offset };
+
+  const payload = await fetchDocumentList(apiPrefix, requestParams);
+  if (payload?.counts && typeof onCountsReceived === "function") {
+    onCountsReceived(payload.counts);
+  }
   const documents = Array.isArray(payload?.documents) ? payload.documents : [];
   const documentTotal = Number.isFinite(Number(payload?.total)) ? Number(payload.total) : documents.length;
 
@@ -53,9 +70,9 @@ export async function collectDocumentLibraryPage({
     if (!key || seen.has(key) || isTombstoned(item)) {
       continue;
     }
-    if (searching) {
+    if (useClientSearchSlice) {
       const haystack = `${item.title || ""} ${item.display_name || ""} ${item.source_file_name || ""}`.toLowerCase();
-      if (!haystack.includes(trimmedQuery)) {
+      if (!haystack.includes(normalizedQuery)) {
         continue;
       }
     }
@@ -63,16 +80,15 @@ export async function collectDocumentLibraryPage({
     matched.push(item);
   }
 
-  // 搜索当前仍走客户端筛选:先取上限内候选,再按 startOffset 切成真正的 24 条页。
-  // 普通浏览直接使用 /documents 返回的 total(服务端分页)。
-  const total = searching ? matched.length : documentTotal;
-  const collected = searching
+  // 未传 filterParams（如历史单测）保留客户端搜索切片；工作台模式下由服务端精确筛选分页。
+  const total = useClientSearchSlice ? matched.length : documentTotal;
+  const collected = useClientSearchSlice
     ? matched.slice(startOffset, startOffset + pageSize)
     : matched;
-  const hasMore = searching
+  const hasMore = useClientSearchSlice
     ? startOffset + collected.length < total
     : documents.length > 0 && offset + documents.length < total;
-  const nextOffset = searching
+  const nextOffset = useClientSearchSlice
     ? startOffset + pageSize
     : startOffset + documents.length;
 

@@ -386,6 +386,22 @@ export function createLibraryController({
     return updated;
   }
 
+  function patchDocumentItem(
+    documentId: string,
+    patch: Partial<LibraryCardItem>,
+  ) {
+    const normalizedId = `${documentId || ""}`.trim();
+    if (!normalizedId || !patch || typeof patch !== "object") {
+      return;
+    }
+    patchLibraryDocumentItem?.(normalizedId, patch);
+    const dialogState = bookDetailStore.getState();
+    const base = dialogState.payload;
+    if (dialogState.open && base && `${base.document_id || ""}`.trim() === normalizedId) {
+      bookDetailStore.open({ ...base, ...patch });
+    }
+  }
+
   return {
     bookDetailStore,
     // 键名对齐 services.library.actions 的既有契约(消费方 RecentJobsLibrary /
@@ -399,6 +415,7 @@ export function createLibraryController({
     openBookDetail,
     selectJobForDetail,
     updateDocument: updateLibraryDocument,
+    patchDocumentItem,
     /** 详情内嵌进度：静默轮询，不弹 #translation-workflow-dialog */
     attachJobProgress,
   };

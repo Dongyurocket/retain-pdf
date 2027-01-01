@@ -1,3 +1,4 @@
+import { SettingsPaneFooter } from "../settings/SettingsPaneFooter.jsx";
 // CredentialsWorkbench：凭据表单主体（API/任务选项双 tab + 面板 + 保存行），
 // 从 CredentialsDialog 抽出的双宿主组件：
 //   1. SettingsHubDialog 的 API 区内嵌（常规入口，无二层弹窗）
@@ -39,7 +40,7 @@ export function CredentialsWorkbench({
   onOpenTranslationTab?: () => void;
   onDirtyChange?: (dirty: boolean) => void;
 } = {}) {
-  const { view, feature, handlers } = useCredentialsController();
+  const { view, feature, handlers, dialogStore } = useCredentialsController();
   const [restartingBackend, setRestartingBackend] = useState(false);
 
   useEffect(() => {
@@ -122,7 +123,7 @@ export function CredentialsWorkbench({
             <div className="credential-card-grid credential-card-grid-compact credential-api-grid">
               <section className="credential-card">
                 <div className="credential-card-head">
-                  <h3>文档识别（OCR）</h3>
+                  <h3>{setupMode ? "Step 1 · 文档识别（OCR）" : "文档识别（OCR）"}</h3>
                   <p className="credential-dialog-note">识别 PDF 中的文字、公式与表格，默认使用 PaddleOCR。</p>
                 </div>
                 <OcrProviderPanels active={active} />
@@ -134,7 +135,12 @@ export function CredentialsWorkbench({
               TaskOptionsPanel 自带 role=tabpanel，再包一层语义重复 */}
           <TaskOptionsPanel hidden={activeTab !== "task"} onOpenTranslationTab={onOpenTranslationTab} />
         </div>
-        <div className="actions credential-dialog-actions">
+        <SettingsPaneFooter active={active}>
+        <div className="desktop-footer actions credential-dialog-actions">
+          {setupMode ? <>
+            <span className="credential-readiness">{view.credentialGate?.uploadReady ? "配置已就绪，可以开始翻译" : "保存 OCR 与翻译密钥后即可开始"}</span>
+            <Button className="app-button secondary" onClick={() => dialogStore.close()}>稍后再说</Button>
+          </> : null}
           <span
             id={BROWSER_IDS.status}
             className={statusClasses}
@@ -160,9 +166,10 @@ export function CredentialsWorkbench({
             disabled={restartingBackend}
             onClick={handleSave}
           >
-            {setupMode ? "保存并启动" : "保存"}
+            {setupMode ? "保存并开始使用" : "保存"}
           </Button>
         </div>
+        </SettingsPaneFooter>
       </div>
     </TabsPrimitive.Root>
   );

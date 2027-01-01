@@ -51,6 +51,12 @@ export type AppUpdateReleaseInfo = {
   htmlUrl?: string;
 };
 
+function runningVersion(): string {
+  const desktopVersion = globalThis.window?.retainPdfDesktop?.appVersion;
+  return typeof desktopVersion === "string" && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(desktopVersion.trim())
+    ? desktopVersion.trim() : APP_VERSION;
+}
+
 function panelOf({
   title = "检查更新",
   body = "",
@@ -58,7 +64,7 @@ function panelOf({
   currentVersion = APP_VERSION,
   htmlUrl = "",
 }: Partial<AppUpdatePanel> = {}): AppUpdatePanel {
-  return { title, body, latestVersion, currentVersion, htmlUrl };
+  return { title, body, latestVersion, currentVersion: runningVersion(), htmlUrl };
 }
 
 export function createAppUpdateViewFeature() {

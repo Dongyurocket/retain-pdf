@@ -1,8 +1,11 @@
-// 状态徽标前置小图标(库存/翻译/处理中/失败/排队)。徽标本身很小,图标走
+// 状态徽标前置小图标(馆藏/翻译/处理中/失败/排队)。徽标本身很小,图标走
 // 11px 细线 lucide 路径,和徽标文字同色(currentColor)。name 来自
-// library-card-badge.js 返回的 icon key。
+// library-card-badge.ts 返回的 icon key。
 
-const PATHS = {
+import type { ReactNode } from "react";
+import { cn } from "@/lib/utils";
+
+const PATHS: Record<string, ReactNode> = {
   // 馆藏:archive(带盖的收纳盒)——"入库存放但未翻译"
   archive: (
     <>
@@ -41,7 +44,13 @@ const PATHS = {
   ),
 };
 
-export function BadgeIcon({ name }) {
+export type BadgeIconProps = {
+  name?: string | null;
+  className?: string;
+};
+
+export function BadgeIcon({ name, className }: BadgeIconProps) {
+  if (!name) return null;
   const path = PATHS[name];
   if (!path) return null;
   return (
@@ -54,7 +63,11 @@ export function BadgeIcon({ name }) {
       strokeLinejoin="round"
       width="11"
       height="11"
-      className={name === "loader" ? "animate-spin [animation-duration:1.1s]" : undefined}
+      className={cn(
+        "shrink-0",
+        name === "loader" && "animate-spin [animation-duration:1.1s]",
+        className,
+      )}
       aria-hidden="true"
     >
       {path}

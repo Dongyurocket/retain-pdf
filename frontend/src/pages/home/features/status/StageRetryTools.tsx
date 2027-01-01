@@ -103,7 +103,7 @@ export function FullRetry({ jobId, embedded = false, disabled = false, title = "
       open={Boolean(pendingConfirm)}
       title={pendingConfirm?.current ? "确认按当前设置重跑？" : "确认按原快照重跑？"}
       description={pendingConfirm?.summary || ""}
-      warning="彻底重跑将绕过 OCR 与翻译缓存，并重新消耗 API 额度。"
+      warning="忽略已有 OCR 与翻译缓存，从头重新解析与翻译，并重新消耗 API 额度。"
       confirmLabel="确认重跑"
       danger
       busy={loading}
@@ -231,7 +231,7 @@ export function StageRetryTools({ stage, jobId = "", enabled = true }: {
       open={confirmRetranslateOpen}
       title="确认使用最新设置重新翻译？"
       description="将按当前保存的翻译模型、提示词与术语表重新翻译全篇内容。"
-      warning="此操作会绕过翻译缓存（bypass_cache=true）并消耗新的模型 API 额度。"
+      warning="此操作会忽略已有翻译缓存，重新翻译并消耗新的模型 API 额度。"
       confirmLabel="确认重翻"
       danger
       busy={submitting}
@@ -254,17 +254,20 @@ export function StageRetryTools({ stage, jobId = "", enabled = true }: {
             <div className="desktop-body">
               <p id="render-retry-description" className="credential-dialog-note">复用已有译文，保留上一版 PDF 备份。只覆盖本次修改的排版参数。</p>
               {loading ? <p role="status">正在读取原任务参数…</p> : null}
-              <form onSubmit={submit} className="capability-options-form">
+              <form id="render-retry-form" onSubmit={submit} className="capability-options-form">
                 {!loading && loaded ? <RenderOptionFields value={value} compact active={open} capability={capability} onChange={(next) => {
                   setError("");
                   setValue((previous) => ({ ...previous, ...next }));
                   setPatch((previous) => ({ ...previous, ...next }));
                 }} /> : null}
                 {error ? <SettingAlert tone="error">{error}</SettingAlert> : null}
-                <button type="submit" className="app-button render-retry-submit" disabled={loading || !loaded || submitting}>
+
+              </form>
+            </div>
+            <div className="desktop-footer">
+                <button type="submit" form="render-retry-form" className="app-button render-retry-submit" disabled={loading || !loaded || submitting}>
                   {submitting ? "提交中…" : "原地重渲染"}
                 </button>
-              </form>
             </div>
           </div>
         </DialogPrimitive.Content>

@@ -5,6 +5,13 @@ export const DEFAULT_MODEL_VERSION = "vlm";
 
 export const DEFAULT_TEMPERATURE = 0.2;
 export const DEFAULT_TOP_P = 1.0;
+// Keep the full precision of supported values such as 0.95.
+export function formatTopPValue(value: unknown = DEFAULT_TOP_P): string {
+  const number = Number(value);
+  return Number.isFinite(number) && number > 0 && number <= 1
+    ? (Number.isInteger(number) ? number.toFixed(1) : String(number))
+    : DEFAULT_TOP_P.toFixed(1);
+}
 export const DEFAULT_TIMEOUT_SECONDS = 120;
 export const DEFAULT_MAX_RETRIES = 2;
 export const DEFAULT_REASONING_EFFORT = "auto";

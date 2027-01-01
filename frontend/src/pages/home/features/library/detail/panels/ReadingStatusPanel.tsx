@@ -16,7 +16,7 @@ export const READING_STATUSES = [
  */
 export function ReadingStatusPanel({ value, busy, onChange }) {
   return (
-    <div className="space-y-1.5 border-t border-border/30 pt-3">
+    <div className="space-y-2 rounded-xl border border-border/60 p-4 text-left">
       <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">阅读状态</p>
       <div className="inline-flex overflow-hidden rounded-md border border-border" role="group" aria-label="阅读状态">
         {READING_STATUSES.map((s) => (

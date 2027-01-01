@@ -95,6 +95,7 @@ export function buildHomeServices({
         deleteCard: library.libraryController.deleteCard,
         openBookDetail: library.libraryController.openBookDetail,
         updateDocument: library.libraryController.updateDocument,
+        patchDocumentItem: library.libraryController.patchDocumentItem,
         storeOnly: library.libraryController.storeOnly,
         attachJobProgress: library.libraryController.attachJobProgress,
       },

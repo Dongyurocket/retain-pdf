@@ -54,11 +54,18 @@ function pickCardTitle(bookTitle, document, jobId) {
 export function shapeDocumentCardItem(document: any = {}, book = null) {
   const documentId = `${document.document_id || ""}`.trim();
   const activeJobId = `${document.active_job_id || ""}`.trim();
+  const documentCoverUrl = firstUrl(document.cover_url);
+  const documentThumbnailUrl = firstUrl(document.thumbnail_url);
   const sharedDocFields = {
     document_id: documentId,
     reading_status: document.reading_status || "",
     tags: Array.isArray(document.tags) ? document.tags : [],
+    is_favorite: Boolean(document.is_favorite),
+    favorited_at: document.favorited_at ?? null,
+    category_ids: Array.isArray(document.category_ids) ? document.category_ids : [],
     source_pdf_url: document.source_pdf_url || "",
+    document_cover_url: documentCoverUrl,
+    document_thumbnail_url: documentThumbnailUrl,
     bytes: document.bytes,
     added_at: document.added_at || "",
     last_opened_at: document.last_opened_at || null,
@@ -66,7 +73,8 @@ export function shapeDocumentCardItem(document: any = {}, book = null) {
 
   if (activeJobId && book && typeof book === "object") {
     // 已翻译:以 library/books 活态为主(与现网格视觉一致),补齐文档身份与
-    // 封面兜底(合成 book 可能不带 cover_url,回退到文档级 cover)。
+    // 封面兜底(合成 book 可能不带 cover_url,回退到文档级 cover;同时保留
+    // document_cover_url / document_thumbnail_url 供 job-images 双层回退)。
     const flattened = flattenStageSnapshot(book);
     const jobId = `${flattened.job_id || book.job_id || activeJobId}`.trim();
     return {
@@ -77,8 +85,8 @@ export function shapeDocumentCardItem(document: any = {}, book = null) {
       library_only: false,
       // 封面/页数：book 活态优先、文档级兜底（与现网格视觉一致）；
       // 标题：禁止 book 用 job_id.pdf 盖掉真书名
-      cover_url: firstUrl(flattened.cover_url, book.cover_url, document.cover_url),
-      thumbnail_url: firstUrl(flattened.thumbnail_url, book.thumbnail_url, document.thumbnail_url),
+      cover_url: firstUrl(flattened.cover_url, book.cover_url, documentCoverUrl),
+      thumbnail_url: firstUrl(flattened.thumbnail_url, book.thumbnail_url, documentThumbnailUrl),
       page_count: document.page_count || flattened.page_count || 0,
       updated_at: flattened.updated_at || document.updated_at || "",
       title: pickCardTitle(flattened.title || book.title, document, jobId),

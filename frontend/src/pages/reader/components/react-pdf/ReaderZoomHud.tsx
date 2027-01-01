@@ -1,5 +1,6 @@
 // 底栏：页码（可点跳转）+ 缩放 +/- / 模式默认重置。
 
+import { Moon } from "lucide-react";
 import { useEffect, useState } from "react";
 import {
   READER_ZOOM_MAX,
@@ -13,6 +14,8 @@ import { clampPageNumber } from "../../pdf/scroll-to-page.js";
 import { ReaderShortcutsHelp } from "./ReaderShortcutsHelp.js";
 
 export type ReaderZoomHudProps = {
+  eyeCare: boolean;
+  onToggleEyeCare: () => void;
   userZoom: number;
   onZoomChange: (zoom: number) => void;
   currentPage: number;
@@ -23,6 +26,8 @@ export type ReaderZoomHudProps = {
 };
 
 export function ReaderZoomHud({
+  eyeCare,
+  onToggleEyeCare,
   userZoom,
   onZoomChange,
   currentPage,
@@ -135,6 +140,11 @@ export function ReaderZoomHud({
         </button>
       </div>
       <div className="reader-react-hud-group reader-react-hud-help" aria-label="帮助">
+        <button type="button" className="reader-react-hud-btn" aria-pressed={eyeCare}
+          aria-label={eyeCare ? "关闭护眼滤镜" : "夜间柔和护眼"}
+          title={eyeCare ? "关闭护眼滤镜" : "夜间柔和护眼"} onClick={onToggleEyeCare}>
+          <Moon size={16} aria-hidden />
+        </button>
         <ReaderShortcutsHelp />
       </div>
     </div>

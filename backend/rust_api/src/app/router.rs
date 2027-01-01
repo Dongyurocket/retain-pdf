@@ -89,6 +89,32 @@ pub fn build_app(state: AppState) -> Router {
             "/api/v1/glossaries/:glossary_id/export.csv",
             get(glossaries::export_glossary_csv_route),
         )
+        .route(
+            "/api/v1/categories",
+            get(library_data::categories_route).post(library_data::create_category_route),
+        )
+        .route(
+            "/api/v1/categories/:category_id",
+            axum::routing::patch(library_data::patch_category_route)
+                .delete(library_data::delete_category_route),
+        )
+        .route(
+            "/api/v1/documents/batch",
+            post(library_data::batch_documents_route),
+        )
+        .route(
+            "/api/v1/documents/:document_id/favorite",
+            axum::routing::patch(library_data::document_favorite_route),
+        )
+        .route(
+            "/api/v1/documents/:document_id/categories",
+            axum::routing::put(library_data::document_categories_route),
+        )
+        .route(
+            "/api/v1/documents/:document_id/categories/:category_id",
+            post(library_data::add_document_category_route)
+                .delete(library_data::remove_document_category_route),
+        )
         .route("/api/v1/documents", get(library_data::list_documents_route))
         .route(
             "/api/v1/documents/:document_id",
@@ -348,10 +374,8 @@ mod tests {
 
     #[tokio::test]
     async fn simple_app_health_is_auth_exempt_while_bundle_requires_api_key() {
-        let root = std::env::temp_dir().join(format!(
-            "rust-api-simple-router-{}",
-            fastrand::u64(..)
-        ));
+        let root =
+            std::env::temp_dir().join(format!("rust-api-simple-router-{}", fastrand::u64(..)));
         let data_root = root.join("data");
         std::fs::create_dir_all(data_root.join("db")).unwrap();
         let config = Arc::new(AppConfig {

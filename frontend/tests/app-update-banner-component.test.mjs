@@ -28,6 +28,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = false;
 
 const { createRoot } = await import("react-dom/client");
 const React = await import("react");
+const { APP_VERSION } = await import("../src/js/features/app-update/current-version.js");
 const { createHomeComposition } = await import("../src/pages/home/composition.js");
 const { HomeApp } = await import("../src/pages/home/HomeApp.jsx");
 
@@ -182,12 +183,12 @@ test("AppUpdateBanner：启动缓存命中(fresh)直接展示,不发起网络请
   await waitFor(() => byId("app-update-btn").dataset.updateState === "available", "缓存命中直接展示 available 态");
   assert.equal(byId("app-update-btn").classList.contains("has-update"), true);
   assert.equal(dom.window.document.querySelector(".app-update-status-badge").textContent, "发现新版本");
-  assert.match(dom.window.document.querySelector(".app-update-card").textContent, /当前版本.*1\.0\.0.*最新版本.*9\.9\.9/s);
+  assert.equal(dom.window.document.querySelector(".app-update-version-item strong").textContent, APP_VERSION);
 
   click(byId("app-update-btn"));
   await waitFor(() => byId("app-update-dialog") !== null, "打开详情对话框");
   assert.match(byId("app-update-dialog").querySelector("h2").textContent, /RetainPDF 9\.9\.9/);
-  assert.equal(byId("app-update-dialog").querySelector("p").textContent, "当前 1.0.0 · 最新 9.9.9");
+  assert.equal(byId("app-update-dialog").querySelector("p").textContent, `当前 ${APP_VERSION} · 最新 9.9.9`);
   assert.equal(byId("app-update-dialog").querySelector(".app-update-link").classList.contains("hidden"), false);
 
   await wait(1400);

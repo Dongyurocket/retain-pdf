@@ -1,6 +1,6 @@
 // React-pdf 阅读器视图（RetainPDF Lite：双栏校对、Markdown 预览/导出、下载与本地批注；已移除 AI 问答与云端收藏）。
 
-import { useCallback } from "react";
+import { useCallback, useState } from "react";
 import { useReaderReactController } from "./hooks/use-reader-react-controller.js";
 import {
   ReaderCloseHome,
@@ -16,6 +16,16 @@ import {
 import { DownloadToastHost } from "../../shared/react/DownloadToastHost.jsx";
 
 export function ReaderAppReactPdf() {
+  const [eyeCare, setEyeCare] = useState(() => {
+    try { return localStorage.getItem("retainpdf.reader.eyeCare.v1") === "true"; }
+    catch { return false; }
+  });
+  const toggleEyeCare = () => {
+    setEyeCare((enabled) => {
+      try { localStorage.setItem("retainpdf.reader.eyeCare.v1", String(!enabled)); } catch { /* storage unavailable */ }
+      return !enabled;
+    });
+  };
   const c = useReaderReactController();
   const { boot, panes, shell, sessionFiles, notes, tools, session } = c;
 
@@ -24,7 +34,7 @@ export function ReaderAppReactPdf() {
   }, [tools]);
 
   return (
-    <div className="reader-react-root" data-reader-engine="react-pdf">
+    <div className="reader-react-root" data-reader-engine="react-pdf" data-eye-care={eyeCare}>
       <ReaderReactBoot
         loading={boot.loading}
         failed={boot.failed}
@@ -79,6 +89,8 @@ export function ReaderAppReactPdf() {
 
       {c.showHud ? (
         <ReaderZoomHud
+          eyeCare={eyeCare}
+          onToggleEyeCare={toggleEyeCare}
           userZoom={c.userZoom}
           onZoomChange={c.onZoomChange}
           currentPage={c.currentPage}
