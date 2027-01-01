@@ -8,6 +8,10 @@
   display: grid;
   gap: 8px;
   width: min(228px, calc(100vw - 24px));
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  box-sizing: border-box;
   padding: 10px;
   border-radius: 18px;
   border: 1px solid color-mix(in srgb, var(--paper) 55%, transparent);

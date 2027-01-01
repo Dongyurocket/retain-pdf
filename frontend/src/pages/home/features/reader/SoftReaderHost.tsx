@@ -13,6 +13,34 @@ import {
   isSoftReaderHistoryState,
   isTrustedWindowMessage,
 } from "../../../../shared/navigation/soft-reader.js";
+import {
+  apiBase,
+  DESKTOP_API_BASE_CHANGED_EVENT,
+  DESKTOP_API_BASE_MESSAGE,
+  isDesktopRuntime,
+  normalizeLoopbackApiBase,
+} from "../../composition/external.js";
+
+function attachDesktopApiBase(rawUrl: string): string {
+  const next = `${rawUrl || ""}`.trim();
+  if (!next) return "";
+  const isDesktopContext = isDesktopRuntime()
+    || (typeof window !== "undefined" && window.location?.protocol === "file:");
+  if (!isDesktopContext) {
+    return next;
+  }
+  const loopbackBase = normalizeLoopbackApiBase(apiBase());
+  if (!loopbackBase) return next;
+  try {
+    const parsed = new URL(next, window.location?.href || "http://127.0.0.1/");
+    if (!parsed.searchParams.has("api_base")) {
+      parsed.searchParams.set("api_base", loopbackBase);
+    }
+    return parsed.toString();
+  } catch {
+    return next;
+  }
+}
 
 type ReaderFrame = { url: string; nonce: number };
 
@@ -24,7 +52,7 @@ export function SoftReaderHost() {
 
   useEffect(() => {
     function openUrl(nextUrl: string, nonce = Date.now()) {
-      const next = `${nextUrl || ""}`.trim();
+      const next = attachDesktopApiBase(nextUrl);
       if (!next) return;
       // 显式打开先解除上一条关闭流程的防重开守卫
       clearSoftReaderClosing();
@@ -76,6 +104,21 @@ export function SoftReaderHost() {
     window.addEventListener("popstate", onPopState);
     window.addEventListener("message", onMessage);
 
+    const onApiBaseChanged = (event: Event) => {
+      const nextApiBase = normalizeLoopbackApiBase((event as CustomEvent)?.detail?.apiBase || apiBase());
+      const contentWindow = iframeRef.current?.contentWindow;
+      if (!nextApiBase || !contentWindow) return;
+      try {
+        contentWindow.postMessage(
+          { type: DESKTOP_API_BASE_MESSAGE, apiBase: nextApiBase },
+          window.location.protocol === "file:" ? "*" : window.location.origin,
+        );
+      } catch {
+        // Ignore cross-origin postMessage failures.
+      }
+    };
+    window.addEventListener(DESKTOP_API_BASE_CHANGED_EVENT, onApiBaseChanged as EventListener);
+
     // 前进/后退恢复
     onPopState();
 
@@ -84,6 +127,7 @@ export function SoftReaderHost() {
       window.removeEventListener(SOFT_READER_FORCE_CLOSE_EVENT, onForceClose);
       window.removeEventListener("popstate", onPopState);
       window.removeEventListener("message", onMessage);
+      window.removeEventListener(DESKTOP_API_BASE_CHANGED_EVENT, onApiBaseChanged as EventListener);
     };
   }, []);
 

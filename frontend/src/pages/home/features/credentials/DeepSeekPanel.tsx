@@ -84,6 +84,16 @@ export function DeepSeekPanel() {
               onInput={() => handlers?.resetDeepSeekValidation?.()}
             />
           </span>
+          <button
+            id="browser-api-key-clear-btn"
+            type="button"
+            className="app-button secondary"
+            data-clear-credential="modelApiKey"
+            title="显式清空已保存密钥（含无法解密的旧密文）"
+            onClick={() => void handlers?.clearCredential?.("modelApiKey")}
+          >
+            清空
+          </button>
           <a
             className="credential-card-link"
             href={TRANSLATION_PROVIDER_DEFINITION.docsUrl}

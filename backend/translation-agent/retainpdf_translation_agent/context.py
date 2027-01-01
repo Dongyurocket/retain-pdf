@@ -13,6 +13,7 @@ import json
 from retainpdf_translation_agent.contract import PageInput
 from retainpdf_translation_agent.memory import ABBR
 from retainpdf_translation_agent.memory import KEEP
+from retainpdf_translation_agent.memory import LOCKED
 from retainpdf_translation_agent.memory import NAME
 from retainpdf_translation_agent.memory import TERM
 from retainpdf_translation_agent.memory import Glossary
@@ -68,11 +69,20 @@ def build_context(
     text = "\n".join(b.text for b in page.blocks if b.translate)
     found = glossary.lookup(text, page.chapter)
     used_abbreviations = used_abbreviations or set()
-    # 审定、锁定的排前面：预算不够时先砍候选
-    terms = sorted((t for t in found if t.category == TERM), key=lambda t: (not t.binds(page.chapter), t.source.lower()))
-    keep = [t for t in found if t.category == KEEP]
+    # 严格按 LOCKED > APPROVED(binding) > CANDIDATE 排序：预算不够时优先保留 LOCKED，最后才砍 LOCKED
+    def _priority_key(term) -> tuple[int, str]:
+        if term.status == LOCKED:
+            rank = 0
+        elif term.binds(page.chapter):
+            rank = 1
+        else:
+            rank = 2
+        return (rank, term.source.lower())
+
+    terms = sorted((t for t in found if t.category == TERM), key=_priority_key)
+    keep = sorted((t for t in found if t.category == KEEP), key=_priority_key)
     abbreviations = [t for t in found if t.category == ABBR]
-    people = [t for t in found if t.category == NAME]
+    people = sorted((t for t in found if t.category == NAME), key=_priority_key)
 
     truncated: dict[str, int] = {}
     term_items, cut = _fit([t.for_context(page.chapter) for t in terms], limits["terms"])

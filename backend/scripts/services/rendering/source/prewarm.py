@@ -116,6 +116,7 @@ def _run_render_source_prewarm(spec: RenderPrewarmSpec, manifest_path: Path) -> 
                 end_page=resolved_stop,
                 pdf_compress_dpi=spec.pdf_compress_dpi,
                 source_cleanup_strategy=spec.source_cleanup_strategy if spec.include_source_cleanup else layout.SOURCE_CLEANUP_TYPST_FILL,
+                typst_font_family=spec.typst_font_family,
             ),
             elapsed=time.perf_counter() - started,
             payload_prewarm=payload_prewarm,

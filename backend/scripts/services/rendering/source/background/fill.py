@@ -26,9 +26,20 @@ from services.rendering.source.rects import rect_area
 
 PAGE_ANCHOR_SAMPLE_SCALE = 0.3
 PANEL_DISTINCT_CHANNEL_DELTA = 0.06
+NEAR_WHITE_MIN_CHANNEL = 0.95
+NEAR_WHITE_MAX_CHANNEL_SPREAD = 0.06
 CLEAN_RING_MIN_KEEP_RATIO = 0.35
 CLEAN_RING_MAX_SPREAD = 36
 MEDOID_MAX_CANDIDATES = 64
+
+
+def _is_near_white_fill(fill: tuple[float, float, float]) -> bool:
+    """Return True only for low-saturation near-white backgrounds.
+
+    Preserves pale colored callout/highlight boxes (light yellow, light blue,
+    light pink) whose maximum channel can reach 1.0 while having visible tint.
+    """
+    return min(fill) >= NEAR_WHITE_MIN_CHANNEL and (max(fill) - min(fill)) < NEAR_WHITE_MAX_CHANNEL_SPREAD
 
 
 @dataclass
@@ -472,7 +483,7 @@ def _dominant_nonwhite_fill_from_pixels(
     fill = medoid_rgb_from_pixels(dominant)
     if fill is None:
         return None
-    if max(fill) >= BACKGROUND_FILL_NONWHITE_MAX_CHANNEL:
+    if _is_near_white_fill(fill):
         return None
     # Prevent regular yellowed/light-gray scanned paper from hijacking sampling
     # inside the box; only fast-path genuinely distinct colored panels/callouts.

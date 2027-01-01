@@ -79,32 +79,8 @@ export function useBookDetailDocument({
         setTagsText(fullTags.join("、"));
       })
       .catch(() => {});
-    if (collectionsCtl) {
-      collectionsCtl
-        .listCollections()
-        .then(async (list) => {
-          const rows = Array.isArray(list?.collections)
-            ? list.collections
-            : Array.isArray(list)
-              ? list
-              : [];
-          const withMembership = await Promise.all(
-            rows.map(async (col) => {
-              let member = false;
-              try {
-                member = (
-                  await collectionsCtl.listCollectionDocumentIds(col.collection_id)
-                ).includes(documentId);
-              } catch {
-                member = false;
-              }
-              return { collection_id: col.collection_id, name: col.name, member };
-            }),
-          );
-          if (!cancelled) setCollections(withMembership);
-        })
-        .catch(() => {});
-    }
+    // RetainPDF Lite 已退役合集端点（410 Gone），不再在打开书籍详情时请求 listCollections()
+    setCollections([]);
     return () => {
       cancelled = true;
     };
@@ -115,13 +91,16 @@ export function useBookDetailDocument({
   const pageCount = doc?.page_count || item.page_count || 0;
   const memberCollections = collections.filter((c) => c.member).map((c) => c.name);
 
-  async function withBusy(key, fn, failMessage) {
+  async function withBusy(key, fn, failMessage, options: { rethrow?: boolean } = {}) {
     setBusy(key);
     setError("");
     try {
       await fn();
     } catch (err) {
       setError(err?.message || failMessage);
+      if (options.rethrow) {
+        throw err;
+      }
     } finally {
       setBusy("");
     }
@@ -131,11 +110,16 @@ export function useBookDetailDocument({
     if (value === readingStatus || busy) return;
     const previous = readingStatus;
     setReadingStatus(value);
-    await withBusy(
-      "reading",
-      () => actions.updateDocument(documentId, { reading_status: value }),
-      "更新阅读状态失败",
-    ).catch(() => setReadingStatus(previous));
+    try {
+      await withBusy(
+        "reading",
+        () => actions.updateDocument(documentId, { reading_status: value }),
+        "更新阅读状态失败",
+        { rethrow: true },
+      );
+    } catch {
+      setReadingStatus(previous);
+    }
   }
 
   function startEdit() {

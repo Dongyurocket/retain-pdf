@@ -15,6 +15,29 @@ ENVIRONMENT_RE = re.compile(r"\\(?:begin|end)\s*\{[^{}]*\}")
 SCRIPT_RE = re.compile(r"[_^]\s*\{[^{}]*\}")
 ENGLISH_PHRASE_RE = re.compile(r"(?<![A-Za-z])(?P<phrase>[A-Za-z]{3,}(?:[ \t]+|,\s+)[A-Za-z]{3,})(?![A-Za-z])")
 MATH_OPERATORS = frozenset("max min inf sup exp log ln sin cos tan csc sec cot sinh cosh tanh arcsin arccos arctan det lim limsup liminf arg argmin argmax dim ker deg gcd mod sgn diag rank span std var cov rms avg eff const".split())
+CORE_MATH_STRUCTURE_RE = re.compile(
+    r"\\(?:frac|dfrac|tfrac|cfrac|sqrt|sum|prod|int|iint|iiint|oint|lim|partial|nabla|infty|"
+    r"forall|exists|in|notin|subset|subseteq|supset|supseteq|cup|cap|leq|le|geq|ge|neq|ne|"
+    r"approx|equiv|sim|simeq|cong|propto|to|rightarrow|leftarrow|leftrightarrow|Rightarrow|"
+    r"Leftarrow|Leftrightarrow|mapsto|times|cdot|otimes|oplus|pm|mp|hat|bar|tilde|vec|dot|ddot|"
+    r"overline|underline|mathbb|mathcal|mathfrak|mathscr|binom|choose|"
+    r"alpha|beta|gamma|delta|epsilon|varepsilon|zeta|eta|theta|vartheta|iota|kappa|lambda|mu|"
+    r"nu|xi|pi|rho|sigma|tau|upsilon|phi|varphi|chi|psi|omega|"
+    r"Gamma|Delta|Theta|Lambda|Xi|Pi|Sigma|Phi|Psi|Omega)\b"
+    r"|\\begin\s*\{[^}]*(?:matrix|cases|array|align|gather|split|multline|eqnarray)[^}]*\}"
+    r"|[∑∫∏√≤≥≠≈≡∞∂∇∈∉∀∃→←↔⇒⇐⇔α-ωΑ-Ω]"
+)
+TEXT_MACRO_RE = re.compile(r"\\(?:text|textrm|textbf|textit|mathrm|mbox|operatorname)\s*\{[^{}]*\}")
+MATH_RELATION_OUTSIDE_TEXT_RE = re.compile(r"(?:[=<>]|[_^]\s*(?:\{[^{}]+\}|[A-Za-z0-9\\]))")
+
+
+def _has_core_math_structure(text: str) -> bool:
+    if CORE_MATH_STRUCTURE_RE.search(text):
+        return True
+    stripped_text_macros = TEXT_MACRO_RE.sub(" ", text)
+    if MATH_RELATION_OUTSIDE_TEXT_RE.search(stripped_text_macros):
+        return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -48,6 +71,8 @@ def first_formula_cleanup_class(item: dict) -> FormulaCleanupClass | None:
 def formula_text_has_latin_words(item: dict) -> bool:
     text = formula_source_text(item)
     if not text:
+        return False
+    if _has_core_math_structure(text):
         return False
     normalized = SCRIPT_RE.sub(" ", ENVIRONMENT_RE.sub(" ", text))
     normalized = TEX_COMMAND_RE.sub(" ", normalized)

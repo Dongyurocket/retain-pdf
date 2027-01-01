@@ -139,14 +139,18 @@ function BookListRowImpl({
         {coverUrl ? (
           <img src={coverUrl} alt="" className="h-full w-full bg-paper object-contain" />
         ) : (
-          <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-muted/60 to-background text-muted-foreground/45"><IconFile /></div>
+          <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-muted/60 to-background text-muted-foreground/80"><IconFile /></div>
         )}
         {processing ? <BookCardProcessingOverlay compact /> : null}
-        {badge && !processing ? (
-          <div className="pointer-events-none absolute right-0.5 top-0.5 z-[2] max-w-[none]">
+      </div>
+
+      <div className="relative min-w-0 flex-1 pr-2 pt-0.5">
+        <div className="flex items-start gap-2">
+          <h3 className="recent-job-id line-clamp-2 min-w-0 flex-1 text-sm font-semibold leading-snug text-foreground" title={fullTitle}>{title}</h3>
+          {badge && !processing ? (
             <span
               className={cn(
-                "book-card-status-badge inline-flex h-4 shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full pl-1 pr-1.5 text-[9px] font-medium leading-none shadow-sm",
+                "book-card-status-badge mt-0.5 inline-flex h-5 shrink-0 items-center gap-1 whitespace-nowrap rounded-full pl-1.5 pr-2 text-[10px] font-medium leading-none shadow-xs",
                 badge.cls,
               )}
               data-badge-label={badge.label}
@@ -155,13 +159,9 @@ function BookListRowImpl({
               <BadgeIcon name={badge.icon} />
               <span className="shrink-0 whitespace-nowrap">{badge.label}</span>
             </span>
-          </div>
-        ) : null}
-      </div>
-
-      <div className="relative min-w-0 flex-1 pr-2 pt-0.5">
-        <h3 className="recent-job-id line-clamp-2 min-w-0 text-sm font-semibold leading-snug text-foreground" title={fullTitle}>{title}</h3>
-        <p className="mt-2 text-[11px] tabular-nums text-muted-foreground/55">{pageCount} 页 · 更新 {formatDate(item.updated_at)}</p>
+          ) : null}
+        </div>
+        <p className="mt-2 text-[11px] tabular-nums text-muted-foreground">{pageCount} 页 · 更新 {formatDate(item.updated_at)}</p>
       </div>
 
       {batchMode ? null : (

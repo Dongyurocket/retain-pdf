@@ -120,6 +120,16 @@ for (const page of PAGE_BUNDLES) {
   }
 }
 
+// 清理第三方依赖模板字符串（如 react-remove-scroll-bar）在构建产物中残留的空白行尾随空格，
+// 确保 git diff --check HEAD 对构建产物零尾随空白。
+function stripBundleTrailingWhitespace(filePath) {
+  const original = fs.readFileSync(filePath, "utf8");
+  const cleaned = original.replace(/[ \t]+(?=\r?\n|$)/g, "");
+  if (cleaned !== original) {
+    fs.writeFileSync(filePath, cleaned, "utf8");
+  }
+}
+
 if (watchMode) {
   const contexts = await Promise.all(
     PAGE_BUNDLES.map((page) => context(bundleOptions(page))),
@@ -129,5 +139,6 @@ if (watchMode) {
 } else {
   for (const page of PAGE_BUNDLES) {
     await build(bundleOptions(page));
+    stripBundleTrailingWhitespace(page.outfile);
   }
 }

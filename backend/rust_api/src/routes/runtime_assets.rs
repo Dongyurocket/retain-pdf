@@ -41,7 +41,9 @@ pub async fn download_runtime_assets(
     )
     .map_err(|error| match error {
         DownloadRequestError::UnknownAsset(_) => AppError::bad_request(error.to_string()),
-        DownloadRequestError::Disabled(_) => AppError::conflict(error.to_string()),
+        DownloadRequestError::Disabled(_) | DownloadRequestError::AlreadyDownloading(_) => {
+            AppError::conflict(error.to_string())
+        }
         DownloadRequestError::Storage(_) => AppError::internal(error.to_string()),
     })?;
     Ok(Json(ApiResponse::ok(

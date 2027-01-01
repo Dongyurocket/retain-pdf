@@ -40,12 +40,12 @@ export function LibraryToolbar({
   batchMode = false, onToggleBatchMode = null, onRefresh = null, refreshing = false,
 }) {
   return (
-    <div className="mb-4 border-b border-border/10 pb-3">
+    <div className="mb-4 border-b border-border/60 pb-3">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex min-w-0 items-baseline gap-2">
-          <span className="truncate text-[15px] font-semibold tracking-tight text-foreground/90 sm:text-[16px]">全部书库</span>
+          <span className="truncate text-[15px] font-semibold tracking-tight text-foreground sm:text-[16px]">任务历史</span>
           {Number.isFinite(count) ? (
-            <span className="inline-flex h-5 shrink-0 items-center rounded-full bg-muted/45 px-2 text-[11px] tabular-nums text-muted-foreground/70">{count}</span>
+            <span className="inline-flex h-5 shrink-0 items-center rounded-full bg-muted/75 px-2 text-[11px] font-medium tabular-nums text-muted-foreground">{count}</span>
           ) : null}
         </div>
 
@@ -56,20 +56,22 @@ export function LibraryToolbar({
               title="批量操作" aria-label="批量操作" aria-pressed={batchMode}
               onClick={() => onToggleBatchMode(!batchMode)}
               className={cn(
-                "inline-flex h-8 items-center gap-1.5 rounded-[var(--btn-radius)] px-3 text-xs transition active:scale-95",
-                batchMode ? "bg-secondary text-secondary-foreground" : "border border-border text-foreground hover:bg-muted/30",
+                "inline-flex h-8 items-center gap-1.5 rounded-[var(--btn-radius)] border px-3 text-xs font-medium transition active:scale-95",
+                batchMode
+                  ? "border-transparent bg-primary text-primary-foreground"
+                  : "border-border text-foreground hover:bg-muted/40",
               )}
-            ><IconCheckSquare className="opacity-70" />批量</button>
+            ><IconCheckSquare className={batchMode ? "opacity-100" : "opacity-80"} />批量</button>
           ) : null}
 
           {onRefresh ? (
             <button
               type="button"
-              title="刷新图书馆"
-              aria-label="刷新图书馆"
+              title="刷新列表"
+              aria-label="刷新列表"
               onClick={onRefresh}
               disabled={refreshing}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-[var(--btn-radius)] border border-border text-foreground hover:bg-muted/30 disabled:cursor-wait disabled:opacity-50"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-[var(--btn-radius)] border border-border text-foreground hover:bg-muted/40 disabled:cursor-wait disabled:opacity-50"
             >
               <RefreshCw size={14} className={refreshing ? "animate-spin" : ""} aria-hidden />
             </button>
@@ -77,32 +79,32 @@ export function LibraryToolbar({
 
           {filterSlot}
 
-          <label className="inline-flex h-8 shrink-0 items-center rounded-[var(--btn-radius)] px-2.5 text-xs transition-colors hover:bg-muted/30">
+          <label className="inline-flex h-8 shrink-0 items-center rounded-[var(--btn-radius)] px-2.5 text-xs transition-colors hover:bg-muted/40">
             <span className="sr-only">排序</span>
             <select
               value={sortMode}
               onChange={(e) => setSortMode(e.target.value)}
               aria-label="排序方式"
-              className="h-full max-w-[7.5rem] cursor-pointer rounded-none border-0 bg-transparent py-0 pl-0 pr-5 text-xs text-foreground/90 outline-none"
+              className="h-full max-w-[7.5rem] cursor-pointer rounded-none border-0 bg-transparent py-0 pl-0 pr-5 text-xs text-foreground outline-none"
             >
               {SORT_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
             </select>
           </label>
 
-          <div className="hidden h-5 w-px bg-border/15 sm:block" aria-hidden />
+          <div className="hidden h-5 w-px bg-border/70 sm:block" aria-hidden />
 
-          <div className="inline-flex h-8 shrink-0 items-center rounded-[var(--btn-radius)] bg-muted/20 p-0.5" role="group" aria-label="视图">
+          <div className="inline-flex h-8 shrink-0 items-center rounded-[var(--btn-radius)] bg-muted/40 p-0.5" role="group" aria-label="视图">
             <button
               type="button" title="网格" aria-label="网格视图" aria-pressed={viewMode === "grid"}
               onClick={() => setViewMode("grid")}
               className={cn("inline-flex h-7 w-7 items-center justify-center rounded-[var(--btn-radius)] transition active:scale-90",
-                viewMode === "grid" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground/45 hover:bg-background/60 hover:text-foreground")}
+                viewMode === "grid" ? "bg-paper text-foreground shadow-sm" : "text-muted-foreground hover:bg-paper/70 hover:text-foreground")}
             ><IconGrid /></button>
             <button
               type="button" title="列表" aria-label="列表视图" aria-pressed={viewMode === "list"}
               onClick={() => setViewMode("list")}
               className={cn("inline-flex h-7 w-7 items-center justify-center rounded-[var(--btn-radius)] transition active:scale-90",
-                viewMode === "list" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground/45 hover:bg-background/60 hover:text-foreground")}
+                viewMode === "list" ? "bg-paper text-foreground shadow-sm" : "text-muted-foreground hover:bg-paper/70 hover:text-foreground")}
             ><IconList /></button>
           </div>
         </div>

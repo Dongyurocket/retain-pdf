@@ -6,7 +6,8 @@
  * 假定 dist/css/reader.css 已加载（tokens / base / layout / chrome / content）。
  * 本包只追加：三栏布局、legacy 顶栏动作、抽屉 / 选区 / 旧 AI / 旧批注。
  */
-@import "tailwindcss";
+/* 仅引入 utilities，避免重复编译 reader.css 已加载的 Tailwind Preflight */
+@import "tailwindcss/utilities";
 @import "../core/tailwind-theme.css";
 
 /* 内容扫描：legacy 壳 + 命令式 reader 岛 + 旧批注 island */

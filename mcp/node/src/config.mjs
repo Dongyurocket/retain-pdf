@@ -223,38 +223,131 @@ export function readRuntimePortsEntries(env = process.env, platform = process.pl
   return entries;
 }
 
-export function candidateApiBases(env = process.env, platform = process.platform) {
-  const candidates = [];
-  for (const data of readRuntimePortsEntries(env, platform)) {
-    const base = String(data.api_base || "").trim().replace(/\/+$/, "");
-    if (base) {
-      candidates.push(base);
-    } else if (Number.isInteger(data.api_port) && data.api_port > 0 && data.api_port < 65536) {
-      candidates.push(`http://127.0.0.1:${data.api_port}`);
+export function isLoopbackApiBase(rawBase) {
+  try {
+    const parsed = new URL(String(rawBase || "").trim());
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return false;
     }
+    const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    return host === "127.0.0.1" || host === "localhost" || host === "::1";
+  } catch {
+    return false;
   }
-  candidates.push(DEFAULT_API_BASE);
-  const seen = new Set();
-  const deduped = [];
-  for (const base of candidates) {
-    if (!seen.has(base)) {
-      seen.add(base);
-      deduped.push(base);
-    }
-  }
-  return deduped;
 }
 
-export async function discoverApiBase(apiKey, { fetchFn = globalThis.fetch, env = process.env } = {}) {
-  for (const base of candidateApiBases(env)) {
+export function isPidAlive(pid) {
+  const num = Number(pid);
+  if (!Number.isInteger(num) || num <= 0) {
+    return false;
+  }
+  try {
+    process.kill(num, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+
+function entryCandidateBase(data) {
+  const base = String(data?.api_base || "").trim().replace(/\/+$/, "");
+  if (base) {
+    return base;
+  }
+  if (Number.isInteger(data?.api_port) && data.api_port > 0 && data.api_port < 65536) {
+    return `http://127.0.0.1:${data.api_port}`;
+  }
+  return "";
+}
+
+function candidateDiscoveryTargets(env = process.env, platform = process.platform) {
+  const targets = [];
+  const seen = new Set();
+  for (const data of readRuntimePortsEntries(env, platform)) {
+    const base = entryCandidateBase(data);
+    if (!base || seen.has(base)) {
+      continue;
+    }
+    if (!isLoopbackApiBase(base)) {
+      logStderr("WARNING", `Skipping non-loopback runtime-ports candidate: ${base}`);
+      continue;
+    }
+    const entryPid = data.backend_pid ?? data.api_pid ?? data.pid;
+    if (Number.isInteger(entryPid) && entryPid > 0 && !isPidAlive(entryPid)) {
+      logStderr("WARNING", `Skipping stale runtime-ports candidate ${base} (dead pid=${entryPid})`);
+      continue;
+    }
+    seen.add(base);
+    targets.push({
+      base,
+      expectedEdition: typeof data.edition === "string" ? data.edition.trim().toLowerCase() : "",
+    });
+  }
+  if (!seen.has(DEFAULT_API_BASE)) {
+    targets.push({ base: DEFAULT_API_BASE, expectedEdition: "" });
+  }
+  return targets;
+}
+
+export function candidateApiBases(env = process.env, platform = process.platform) {
+  return candidateDiscoveryTargets(env, platform).map((item) => item.base);
+}
+
+export async function isValidHealthResponse(resp, { expectedEdition = "" } = {}) {
+  if (!resp || resp.status !== 200) {
+    return false;
+  }
+  let body;
+  try {
+    body = await resp.json();
+  } catch {
+    return false;
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return false;
+  }
+  const data =
+    body.data && typeof body.data === "object" && !Array.isArray(body.data) ? body.data : body;
+  const status = typeof data.status === "string" ? data.status.trim().toLowerCase() : "";
+  if (status !== "up" && status !== "degraded") {
+    return false;
+  }
+  let hasValidEdition = false;
+  if (data.edition !== undefined && data.edition !== null && String(data.edition).trim() !== "") {
+    const edition = String(data.edition).trim().toLowerCase();
+    if (!["lite", "classic"].includes(edition)) {
+      return false;
+    }
+    if (expectedEdition && edition !== expectedEdition) {
+      return false;
+    }
+    hasValidEdition = true;
+  }
+  const hasValidDb =
+    typeof data.db === "string" && ["ok", "error"].includes(data.db.trim().toLowerCase());
+  const hasValidQueueDepth = Number.isInteger(data.queue_depth) && data.queue_depth >= 0;
+  const hasValidRunningJobs = Number.isInteger(data.running_jobs) && data.running_jobs >= 0;
+  const hasFullRuntimeStats = hasValidDb && hasValidQueueDepth && hasValidRunningJobs;
+  if (!hasValidEdition && !hasFullRuntimeStats) {
+    return false;
+  }
+  return true;
+}
+
+export async function discoverApiBase(
+  _apiKey,
+  { fetchFn = globalThis.fetch, env = process.env, platform = process.platform } = {},
+) {
+  for (const target of candidateDiscoveryTargets(env, platform)) {
     try {
-      const resp = await fetchFn(`${base}/health`, {
+      // Probe auth-exempt /health WITHOUT X-API-Key first so credentials are
+      // never sent to an unverified local listener.
+      const resp = await fetchFn(`${target.base}/health`, {
         method: "GET",
-        headers: { "X-API-Key": apiKey },
         signal: AbortSignal.timeout(2000),
       });
-      if (resp && resp.status === 200) {
-        return base;
+      if (await isValidHealthResponse(resp, { expectedEdition: target.expectedEdition })) {
+        return target.base;
       }
     } catch {
       continue;
@@ -289,8 +382,8 @@ function candidateDesktopExecutables(env = process.env, platform = process.platf
 }
 
 export async function tryLaunchDesktopApp(
-  apiKey,
-  { waitSeconds = 10, fetchFn = globalThis.fetch, env = process.env, platform = process.platform } = {},
+  _apiKey,
+  { waitSeconds = 45, fetchFn = globalThis.fetch, env = process.env, platform = process.platform } = {},
 ) {
   if (platform !== "win32") {
     return null;
@@ -323,15 +416,14 @@ export async function tryLaunchDesktopApp(
 
   const deadline = Date.now() + Math.max(1, Number(waitSeconds)) * 1000;
   while (Date.now() < deadline) {
-    for (const base of candidateApiBases(env, platform)) {
+    for (const target of candidateDiscoveryTargets(env, platform)) {
       try {
-        const resp = await fetchFn(`${base}/health`, {
+        const resp = await fetchFn(`${target.base}/health`, {
           method: "GET",
-          headers: { "X-API-Key": apiKey },
           signal: AbortSignal.timeout(1500),
         });
-        if (resp && resp.status === 200) {
-          return base;
+        if (await isValidHealthResponse(resp, { expectedEdition: target.expectedEdition })) {
+          return target.base;
         }
       } catch {
         continue;
@@ -372,7 +464,14 @@ export function parseCliArgs(argv = process.argv.slice(2)) {
 }
 
 export function createSettings(overrides = {}) {
-  const apiBase = String(overrides.apiBase ?? overrides.api_base ?? DEFAULT_API_BASE).replace(/\/+$/, "");
+  const apiBaseAuto = Boolean(overrides.apiBaseAuto ?? overrides.api_base_auto ?? true);
+  const rawApiBase = overrides.apiBase ?? overrides.api_base;
+  const apiBase =
+    rawApiBase !== undefined && rawApiBase !== null
+      ? String(rawApiBase).replace(/\/+$/, "")
+      : apiBaseAuto
+        ? ""
+        : DEFAULT_API_BASE;
   const apiKey = String(overrides.apiKey ?? overrides.api_key ?? DEFAULT_DESKTOP_API_KEY);
   const paddleToken = String(overrides.paddleToken ?? overrides.paddle_token ?? "");
   const mineruToken = String(overrides.mineruToken ?? overrides.mineru_token ?? "");
@@ -382,7 +481,6 @@ export function createSettings(overrides = {}) {
   const downloadDir = String(overrides.downloadDir ?? overrides.download_dir ?? "./output/mcp-downloads");
   const timeoutSeconds = Number(overrides.timeoutSeconds ?? overrides.timeout_seconds ?? 120);
   const pollIntervalSeconds = Number(overrides.pollIntervalSeconds ?? overrides.poll_interval_seconds ?? 5);
-  const apiBaseAuto = overrides.apiBaseAuto ?? overrides.api_base_auto ?? true;
   const permissionProfile = String(overrides.permissionProfile ?? overrides.permission_profile ?? "full")
     .trim()
     .toLowerCase();
@@ -401,7 +499,7 @@ export function createSettings(overrides = {}) {
     downloadDir,
     timeoutSeconds: Number.isFinite(timeoutSeconds) && timeoutSeconds > 0 ? timeoutSeconds : 120,
     pollIntervalSeconds: Number.isFinite(pollIntervalSeconds) && pollIntervalSeconds > 0 ? pollIntervalSeconds : 5,
-    apiBaseAuto: Boolean(apiBaseAuto),
+    apiBaseAuto,
     permissionProfile,
     allowRawApi,
     autoLaunchDesktop,
@@ -484,9 +582,9 @@ export async function loadSettings(
 
   let apiBase;
   if (apiBaseAuto) {
-    apiBase = discoverNow
-      ? (await discoverApiBase(apiKey, { fetchFn, env })) || DEFAULT_API_BASE
-      : DEFAULT_API_BASE;
+    // Stay in unverified ("") state when discovery fails so authenticated
+    // business requests are NEVER sent to an unverified default port (41000).
+    apiBase = discoverNow ? (await discoverApiBase(apiKey, { fetchFn, env })) || "" : "";
   } else {
     apiBase = configuredBase;
   }

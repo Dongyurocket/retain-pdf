@@ -20,8 +20,14 @@ import type { DialogState } from "../../state/dialog-store.js";
 
 /** controller 表面（JSX 直接调用的方法） */
 export type StatusDetailControllerApi = {
-  openStatusDetailDialog: (tabName?: string) => void;
-  activateDetailTab: (tabName?: string) => void;
+  openStatusDetailDialog: (
+    tabName?: string,
+    options?: { jobId?: string; fallbackJob?: Record<string, unknown> | null } | string,
+  ) => void;
+  activateDetailTab: (
+    tabName?: string,
+    options?: { jobId?: string; fallbackJob?: Record<string, unknown> | null } | string,
+  ) => void;
   applyTranslationFilter?: (...args: unknown[]) => unknown;
   changeTranslationPage?: (...args: unknown[]) => unknown;
   loadTranslationItem?: (...args: unknown[]) => unknown;

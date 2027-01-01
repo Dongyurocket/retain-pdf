@@ -4,7 +4,9 @@ use tracing::warn;
 use crate::config::AppConfig;
 use crate::db::Db;
 use crate::job_events::{persist_job_with_resources, repair_trailing_jsonl};
-use crate::job_runner::{terminate_job_process_tree_blocking, worker_process_exists};
+use crate::job_runner::{
+    restore_worker_creation_time, terminate_job_process_tree_blocking, worker_process_exists,
+};
 use crate::models::domain::{now_iso, JobFailureInfo, JobStatusKind};
 
 /// Why a `Running`-status job found at startup is being reconciled.
@@ -52,6 +54,9 @@ pub(super) fn reconcile_stale_running_jobs(config: &AppConfig, db: &Db) -> Resul
         .chain(queued_jobs.into_iter().map(|record| (record, true)))
         .collect();
     let (reconciled, failed) = reconcile_each(stale_jobs, |(job_record, was_queued)| {
+        if let (Some(pid), Some(created_at)) = (job_record.pid, job_record.pid_created_at) {
+            restore_worker_creation_time(pid, created_at);
+        }
         let reason = if *was_queued {
             StaleReason::Queued
         } else {
@@ -62,20 +67,28 @@ pub(super) fn reconcile_stale_running_jobs(config: &AppConfig, db: &Db) -> Resul
             }
         };
 
+        let mut terminated_orphaned = false;
+        let mut termination_error: Option<String> = None;
         if let StaleReason::Orphaned(pid) = reason {
             warn!(
-                "startup found live orphaned worker process pid={pid} for job {} still running; terminating its process tree before recovering job state",
+                "startup found live orphaned worker process pid={pid} for job {} still running; attempting verified termination before recovering job state",
                 job_record.job_id
             );
-            if let Err(error) = terminate_job_process_tree_blocking(
+            match terminate_job_process_tree_blocking(
                 pid,
                 config.job_runner.worker_terminate_grace_secs,
                 config.job_runner.worker_terminate_poll_ms,
             ) {
-                warn!(
-                    "failed to terminate orphaned worker process pid={pid} for job {}: {error:#}",
-                    job_record.job_id
-                );
+                Ok(()) => {
+                    terminated_orphaned = true;
+                }
+                Err(error) => {
+                    warn!(
+                        "failed to terminate orphaned worker process pid={pid} for job {}: {error:#}",
+                        job_record.job_id
+                    );
+                    termination_error = Some(format!("{error:#}"));
+                }
             }
         }
 
@@ -87,7 +100,7 @@ pub(super) fn reconcile_stale_running_jobs(config: &AppConfig, db: &Db) -> Resul
                 "startup stale queued job recovered",
                 "后端启动时回收了遗留 queued 任务",
             ),
-            StaleReason::Orphaned(pid) => (
+            StaleReason::Orphaned(pid) if terminated_orphaned => (
                 format!(
                     "后端启动时发现遗留 running 任务，worker 进程 {pid} 仍在运行（孤儿进程），已终止该进程"
                 ),
@@ -95,6 +108,16 @@ pub(super) fn reconcile_stale_running_jobs(config: &AppConfig, db: &Db) -> Resul
                 "worker_orphaned_after_restart",
                 "startup stale running job recovered",
                 "后端启动时回收了遗留 running 任务",
+            ),
+            StaleReason::Orphaned(pid) => (
+                format!(
+                    "后端启动时发现遗留 running 任务，进程 {pid} 仍在运行，但无法确认归属或终止失败（未自动终止）：{}",
+                    termination_error.as_deref().unwrap_or("unknown error")
+                ),
+                "worker_orphaned_unterminated",
+                "worker_orphaned_unterminated",
+                "startup stale running job recovered (worker not terminated)",
+                "后端启动时回收了遗留 running 任务（未自动终止进程）",
             ),
             StaleReason::Dead(pid) => (
                 format!("后端启动时发现遗留 running 任务，但 worker 进程 {pid} 已不存在"),
@@ -111,6 +134,8 @@ pub(super) fn reconcile_stale_running_jobs(config: &AppConfig, db: &Db) -> Resul
                 "后端启动时回收了遗留 running 任务",
             ),
         };
+        let keep_verified_pid =
+            matches!(reason, StaleReason::Orphaned(_)) && !terminated_orphaned && job_record.pid_created_at.is_some();
         let timestamp = now_iso();
         match db.get_job(&job_record.job_id) {
             Ok(mut job) => {
@@ -121,7 +146,10 @@ pub(super) fn reconcile_stale_running_jobs(config: &AppConfig, db: &Db) -> Resul
                 job.error = Some(detail.clone());
                 job.updated_at = timestamp.clone();
                 job.finished_at = Some(timestamp.clone());
-                job.pid = None;
+                if !keep_verified_pid {
+                    job.pid = None;
+                    job.pid_created_at = None;
+                }
                 job.sync_runtime_state();
                 job.replace_failure_info(Some(JobFailureInfo {
                     stage: "startup_recovery".to_string(),

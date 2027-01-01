@@ -82,7 +82,7 @@
   padding: 8px 10px;
   border-radius: 10px;
   border: 1px solid color-mix(in oklab, var(--ok) 22%, transparent);
-  background: color-mix(in oklab, var(--ok) 8%, white);
+  background: var(--ok-weak);
   color: var(--ok);
   font-size: 12px;
   line-height: 1.45;
@@ -173,6 +173,13 @@
     border-color: var(--ink);
     transform: translateY(-1px);
     box-shadow: 0 16px 32px color-mix(in srgb, var(--shadow-color) 5%, transparent);
+  }
+
+  &.is-drag-over {
+    border-style: dashed;
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 8%, var(--paper));
+    box-shadow: 0 0 0 3px var(--accent-weak);
   }
 
   &.is-uploading .upload-fill::after {

@@ -10,10 +10,18 @@
 @import "./themes/index.css";
 
 :root {
-  /* 字体与动效与皮肤无关，固定在此 */
-  --font-sans: "SF Pro Display", "SF Pro SC", "PingFang SC", "Helvetica Neue", "Noto Sans CJK SC", sans-serif;
-  --font-display: "SF Pro Display", "SF Pro SC", "PingFang SC", sans-serif;
-  --font-mono: "Iosevka", "JetBrains Mono", monospace;
+  /* 字体与动效与皮肤无关，固定在此（Windows 原生字体栈优先） */
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", "Cascadia Code", Consolas, "JetBrains Mono", ui-monospace, monospace;
+
+  /* 统一 z-index 阶梯：decor-fg < chrome < popover < dialog < dialog-nested < tooltip */
+  --z-decor-fg: 15;
+  --z-chrome: 30;
+  --z-popover: 50;
+  --z-dialog: 100;
+  --z-dialog-nested: 110;
+  --z-tooltip: 130;
 
   /* 动效基准曲线 */
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);

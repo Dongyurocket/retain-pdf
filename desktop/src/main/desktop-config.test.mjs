@@ -352,11 +352,12 @@ test("clearing credentials removes their environment variables", () => {
 test("credential changes restart only an idle owned backend", async () => {
   let restarts = 0;
   const options = { before: ["old"], after: ["new"], external: false, running: true,
-    health: async () => ({ data: { running_jobs: 0, queue_depth: 0 } }), restart: async () => { restarts++; } };
+    health: async () => ({ data: { status: "up", db: "ok", counts_valid: true, running_jobs: 0, queue_depth: 0 } }), restart: async () => { restarts++; } };
   assert.deepEqual(await syncCredentialBackend(options), { backendRestarted: true, backendRestartRequired: false });
   for (const changes of [
-    { health: async () => ({ data: { running_jobs: 1, queue_depth: 0 } }) },
-    { health: async () => ({ data: { running_jobs: 0, queue_depth: 1 } }) },
+    { health: async () => ({ data: { status: "up", db: "ok", counts_valid: true, running_jobs: 1, queue_depth: 0 } }) },
+    { health: async () => ({ data: { status: "up", db: "ok", counts_valid: true, running_jobs: 0, queue_depth: 1 } }) },
+    { health: async () => ({ data: { status: "degraded", db: "error", counts_valid: false, running_jobs: 0, queue_depth: 0 } }) },
     { health: async () => { throw Error("unavailable"); } },
     { health: async () => ({ data: {} }) },
     { external: true }, { running: false },
@@ -364,6 +365,312 @@ test("credential changes restart only an idle owned backend", async () => {
   ]) assert.deepEqual(await syncCredentialBackend({ ...options, ...changes }), { backendRestarted: false, backendRestartRequired: true });
   assert.deepEqual(await syncCredentialBackend({ ...options, after: ["old"] }), { backendRestarted: false, backendRestartRequired: false });
   assert.equal(restarts, 1);
+});
+
+test("P0-D3: runningConfigSnapshot keeps backendRestartRequired true across repeated identical saves until actual restart", async () => {
+  const root = mkdtempSync(join(tmpdir(), "retainpdf-d3-running-"));
+  const envSnapshot = snapshotCredentialEnv();
+  try {
+    const store = createDesktopConfigStore(
+      { getPath: () => root },
+      { safeStorage: createFakeSafeStorage() },
+    );
+    const v1 = store.saveDesktopConfig({
+      paddleToken: "p1",
+      modelApiKey: "k1",
+      desktopRuntimeConfig: { maxRunningJobs: 4 },
+    });
+    // Backend launches with v1
+    store.markBackendRunningConfig(v1, process.env);
+    assert.equal(store.buildDesktopConfigResponse(v1).backendRestartRequired, false);
+
+    // Save v2 while backend is busy (1 running job) -> deferred restart required
+    const prev1 = store.loadDesktopConfig();
+    const before1 = snapshotDesktopCredentialEnv(process.env, prev1);
+    const v2 = store.saveDesktopConfig({
+      modelApiKey: "k2",
+      desktopRuntimeConfig: { maxRunningJobs: 6 },
+    });
+    const after1 = snapshotDesktopCredentialEnv(process.env, v2);
+    const busyHealth = async () => ({
+      data: { status: "up", db: "ok", counts_valid: true, running_jobs: 1, queue_depth: 0 },
+    });
+    const res1 = await syncCredentialBackend({
+      before: before1,
+      after: after1,
+      runningSnapshot: store.getRunningConfigSnapshot(),
+      external: false,
+      running: true,
+      health: busyHealth,
+      restart: async () => {},
+    });
+    assert.deepEqual(res1, { backendRestarted: false, backendRestartRequired: true });
+    assert.equal(store.buildDesktopConfigResponse(v2).backendRestartRequired, true);
+
+    // Codex P0-D3 反例：再次原样保存 v2，后端并未重启 -> backendRestartRequired 必须保持 true!
+    const before2 = snapshotDesktopCredentialEnv(process.env, store.loadDesktopConfig());
+    const v2Again = store.saveDesktopConfig({
+      modelApiKey: "k2",
+      desktopRuntimeConfig: { maxRunningJobs: 6 },
+    });
+    const after2 = snapshotDesktopCredentialEnv(process.env, v2Again);
+    const res2 = await syncCredentialBackend({
+      before: before2,
+      after: after2,
+      runningSnapshot: store.getRunningConfigSnapshot(),
+      external: false,
+      running: true,
+      health: busyHealth,
+      restart: async () => {},
+    });
+    assert.deepEqual(res2, { backendRestarted: false, backendRestartRequired: true });
+    assert.equal(store.buildDesktopConfigResponse(v2Again).backendRestartRequired, true);
+
+    // Real restart happens -> runningConfigSnapshot updates to v2 -> backendRestartRequired clears
+    let restartCalls = 0;
+    const res3 = await syncCredentialBackend({
+      before: after2,
+      after: after2,
+      runningSnapshot: store.getRunningConfigSnapshot(),
+      external: false,
+      running: true,
+      health: async () => ({
+        data: { status: "up", db: "ok", counts_valid: true, running_jobs: 0, queue_depth: 0 },
+      }),
+      restart: async () => {
+        restartCalls += 1;
+        store.markBackendRunningConfig(v2Again, process.env);
+      },
+    });
+    assert.equal(restartCalls, 1);
+    assert.deepEqual(res3, { backendRestarted: true, backendRestartRequired: false });
+    assert.equal(store.buildDesktopConfigResponse(v2Again).backendRestartRequired, false);
+  } finally {
+    restoreCredentialEnv(envSnapshot);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("P0-05 Codex counterexample 5.1: nested sensitive options across all 4 config objects never write plaintext to desktop-config.json", () => {
+  const root = mkdtempSync(join(tmpdir(), "retainpdf-p005-nested-"));
+  const envSnapshot = snapshotCredentialEnv();
+  try {
+    const store = createDesktopConfigStore(
+      { getPath: () => root },
+      { safeStorage: createFakeSafeStorage() },
+    );
+    store.saveDesktopConfig({
+      paddleToken: "top-level-paddle-secret",
+      mineruToken: "top-level-mineru-secret",
+      modelApiKey: "top-level-model-secret",
+      ocrOptions: {
+        paddle: {
+          paddleModel: "PaddleOCR-VL-1.8",
+          credential: "LEAK_OCR_PADDLE_CREDENTIAL",
+          api_key: "LEAK_OCR_API_KEY",
+          token: "LEAK_OCR_TOKEN",
+        },
+      },
+      translationOptions: {
+        max_tokens: 4096,
+        extra_headers: {
+          Authorization: "Bearer LEAK_TRANSLATION_AUTH_HEADER",
+          "X-API-Key": "LEAK_TRANSLATION_X_API_KEY",
+          "X-Custom-Header": "keep-custom-header",
+        },
+      },
+      developerConfig: {
+        model: "deepseek-chat",
+        translationOptions: {
+          engine: "agent",
+          api_key: "LEAK_DEV_TRANSLATION_API_KEY",
+          extra_headers: {
+            Authorization: "Bearer LEAK_DEV_AUTH_HEADER",
+          },
+        },
+        renderConfig: {
+          engine: "typst",
+          extra_headers: {
+            Authorization: "Bearer LEAK_DEV_RENDER_AUTH_HEADER",
+          },
+        },
+      },
+      renderConfig: {
+        engine: "typst",
+        secret: "LEAK_RENDER_SECRET",
+        password: "LEAK_RENDER_PASSWORD",
+        extra_headers: {
+          Authorization: "Bearer LEAK_RENDER_AUTH_HEADER",
+          "X-Render-Trace": "keep-render-trace",
+        },
+      },
+    });
+
+    const diskText = readFileSync(join(root, "desktop-config.json"), "utf8");
+    const diskJson = JSON.parse(diskText);
+
+    // Top-level credentials must be safeStorage-encrypted, never plaintext on disk
+    assert.ok(diskJson.paddleToken.startsWith("safe:v1:"));
+    assert.ok(diskJson.mineruToken.startsWith("safe:v1:"));
+    assert.ok(diskJson.modelApiKey.startsWith("safe:v1:"));
+
+    // ZERO nested secret markers may appear anywhere in actual desktop-config.json on disk
+    for (const marker of [
+      "top-level-paddle-secret",
+      "top-level-mineru-secret",
+      "top-level-model-secret",
+      "LEAK_OCR_PADDLE_CREDENTIAL",
+      "LEAK_OCR_API_KEY",
+      "LEAK_OCR_TOKEN",
+      "LEAK_TRANSLATION_AUTH_HEADER",
+      "LEAK_TRANSLATION_X_API_KEY",
+      "LEAK_DEV_TRANSLATION_API_KEY",
+      "LEAK_DEV_AUTH_HEADER",
+      "LEAK_DEV_RENDER_AUTH_HEADER",
+      "LEAK_RENDER_SECRET",
+      "LEAK_RENDER_PASSWORD",
+      "LEAK_RENDER_AUTH_HEADER",
+    ]) {
+      assert.equal(diskText.includes(marker), false, `desktop-config.json must never contain ${marker}`);
+    }
+
+    // Legitimate non-secret nested fields remain intact
+    assert.equal(diskJson.ocrOptions.paddle.paddleModel, "PaddleOCR-VL-1.8");
+    assert.equal(diskJson.translationOptions.max_tokens, 4096);
+    assert.equal(diskJson.translationOptions.extra_headers["X-Custom-Header"], "keep-custom-header");
+    assert.equal(diskJson.developerConfig.model, "deepseek-chat");
+    assert.equal(diskJson.developerConfig.translationOptions.engine, "agent");
+    assert.equal(diskJson.renderConfig.engine, "typst");
+    assert.equal(diskJson.renderConfig.extra_headers["X-Render-Trace"], "keep-render-trace");
+
+    // Legacy on-disk file containing nested plaintext secrets is also scrubbed on loadDesktopConfig
+    writeFileSync(
+      join(root, "desktop-config.json"),
+      JSON.stringify({
+        ocrOptions: { paddle: { paddleModel: "PaddleOCR-VL-1.6", credential: "LEGACY_NESTED_CRED" } },
+        translationOptions: { extra_headers: { Authorization: "Bearer LEGACY_NESTED_AUTH" } },
+        developerConfig: { translationOptions: { api_key: "LEGACY_NESTED_DEV_KEY" } },
+        renderConfig: { extra_headers: { Authorization: "Bearer LEGACY_NESTED_RENDER_AUTH" } },
+      }),
+      "utf8",
+    );
+    const scrubbedStore = createDesktopConfigStore(
+      { getPath: () => root },
+      { safeStorage: createFakeSafeStorage() },
+    );
+    const scrubbedLoaded = scrubbedStore.loadDesktopConfig();
+    const rewrittenText = readFileSync(join(root, "desktop-config.json"), "utf8");
+    assert.equal(rewrittenText.includes("LEGACY_NESTED_"), false);
+    assert.equal(scrubbedLoaded.ocrOptions.paddle.paddleModel, "PaddleOCR-VL-1.6");
+  } finally {
+    restoreCredentialEnv(envSnapshot);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("P0-05 Codex counterexample 5.2: external reused backend preserves backendRestartRequired across repeated identical saves with 0 restarts", async () => {
+  const root = mkdtempSync(join(tmpdir(), "retainpdf-p005-external-restart-"));
+  const envSnapshot = snapshotCredentialEnv();
+  try {
+    const store = createDesktopConfigStore(
+      { getPath: () => root },
+      { safeStorage: createFakeSafeStorage() },
+    );
+    // Persist initial config with trustEnvProxy = true
+    const initial = store.saveDesktopConfig({
+      desktopRuntimeConfig: { trustEnvProxy: true },
+    });
+    // Simulate attaching to an external backend (no runningConfigSnapshot available)
+    store.clearBackendRunningConfig({ resetPendingRestart: true });
+    assert.equal(store.getRunningConfigSnapshot(), null);
+    assert.equal(store.buildDesktopConfigResponse(initial).backendRestartRequired, false);
+
+    let restartCalls = 0;
+    const runSaveWithExternalBackend = async (payload) => {
+      const prev = store.loadDesktopConfig();
+      const before = snapshotDesktopCredentialEnv(process.env, prev);
+      const wasPending = store.isPendingRestartRequired();
+      const saved = store.saveDesktopConfig(payload);
+      const after = snapshotDesktopCredentialEnv(process.env, saved);
+      const syncResult = await syncCredentialBackend({
+        before,
+        after,
+        runningSnapshot: store.getRunningConfigSnapshot(),
+        pendingRestartRequired: wasPending || store.isPendingRestartRequired(),
+        onPendingRestartChange: (pending) => store.setPendingRestartRequired(pending),
+        external: true,
+        running: false,
+        health: async () => ({ data: { status: "up", db: "ok", counts_valid: true, running_jobs: 0, queue_depth: 0 } }),
+        restart: async () => {
+          restartCalls += 1;
+        },
+      });
+      return {
+        response: { ...store.buildDesktopConfigResponse(saved), ...syncResult },
+        syncResult,
+      };
+    };
+
+    // First save: change trustEnvProxy -> backendRestartRequired MUST be true, 0 restarts
+    const first = await runSaveWithExternalBackend({
+      desktopRuntimeConfig: { trustEnvProxy: false },
+    });
+    assert.equal(first.syncResult.backendRestarted, false);
+    assert.equal(first.syncResult.backendRestartRequired, true);
+    assert.equal(first.response.backendRestartRequired, true);
+    assert.equal(restartCalls, 0);
+
+    // Second save: identical payload saved again -> backendRestartRequired MUST STAY true, 0 restarts
+    const second = await runSaveWithExternalBackend({
+      desktopRuntimeConfig: { trustEnvProxy: false },
+    });
+    assert.equal(second.syncResult.backendRestarted, false);
+    assert.equal(second.syncResult.backendRestartRequired, true);
+    assert.equal(second.response.backendRestartRequired, true);
+    assert.equal(restartCalls, 0);
+
+    // Reloading config via loadDesktopConfig also still reports backendRestartRequired === true
+    assert.equal(
+      store.buildDesktopConfigResponse(store.loadDesktopConfig()).backendRestartRequired,
+      true,
+    );
+
+    // Only after real backend restart / re-verification does the flag clear
+    store.clearPendingRestartRequired();
+    assert.equal(
+      store.buildDesktopConfigResponse(store.loadDesktopConfig()).backendRestartRequired,
+      false,
+    );
+  } finally {
+    restoreCredentialEnv(envSnapshot);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("P0-D2: explicit clearUndecryptableCredentials deletes undecryptable ciphertext and env var", () => {
+  const root = mkdtempSync(join(tmpdir(), "retainpdf-d2-clear-"));
+  const envSnapshot = snapshotCredentialEnv();
+  try {
+    writeFileSync(
+      join(root, "desktop-config.json"),
+      JSON.stringify({ paddleToken: "safe:v1:dW5kZWNyeXB0YWJsZQ==", modelApiKey: "safe:v1:a2V5" }),
+      "utf8",
+    );
+    process.env.RETAIN_PADDLE_API_TOKEN = "stale-env";
+    const store = createDesktopConfigStore(
+      { getPath: () => root },
+      { safeStorage: createFakeSafeStorage({ failDecrypt: true }) },
+    );
+    store.loadDesktopConfig();
+    store.saveDesktopConfig({ clearUndecryptableCredentials: ["paddleToken"] });
+    const raw = readRawConfig(root);
+    assert.equal(raw.paddleToken, "");
+    assert.equal(raw.modelApiKey, "safe:v1:a2V5");
+    assert.equal(process.env.RETAIN_PADDLE_API_TOKEN, undefined);
+  } finally {
+    restoreCredentialEnv(envSnapshot);
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("desktop config publishes translation/OCR credentials and non-secret defaults without AI sidecar env", () => {

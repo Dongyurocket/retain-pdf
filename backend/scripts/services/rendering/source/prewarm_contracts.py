@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
+from foundation.config import fonts
 from services.rendering.layout.model.models import RenderPageSpec
 from services.rendering.contracts import RenderDocumentAnalysis
 from services.rendering.source_cleanup.types import BBoxTextStripCandidates
@@ -34,6 +35,7 @@ class RenderPrewarmSpec:
     source_cleanup_strategy: str = "pikepdf_text_strip"
     document_analysis: RenderDocumentAnalysis | None = None
     include_source_cleanup: bool = True
+    typst_font_family: str = fonts.TYPST_DEFAULT_FONT_FAMILY
 
 
 @dataclass(frozen=True)
@@ -62,6 +64,7 @@ class RenderPayloadPrewarm:
     pdf_structure_profile_path: Path | None = None
     overlay_source_path: Path | None = None
     document_analysis: RenderDocumentAnalysis | None = None
+    cache_tier: str = "full"
 
 
 def prewarm_manifest_path_from_artifacts_dir(artifacts_dir: Path) -> Path:

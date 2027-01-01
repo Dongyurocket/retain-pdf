@@ -2,7 +2,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tower::util::ServiceExt;
 
-use crate::api_tests::jobs_common::{read_json, test_state};
+use crate::api_tests::jobs_common::{read_json, test_state, ScopedEnvVars};
 use crate::app::build_app;
 use crate::models::{JobArtifacts, JobStatusKind};
 
@@ -58,6 +58,7 @@ async fn rerun_route_prefers_render_when_translations_are_available() {
 
 #[tokio::test]
 async fn rerun_route_uses_book_when_only_ocr_checkpoint_is_available() {
+    let _env = ScopedEnvVars::set_many(&[("RETAIN_TRANSLATION_API_KEY", "sk-rerun-test")]);
     let state = test_state("rerun-book");
     let mut source_job = source_job_with_artifacts(
         "job-rerun-book-source",

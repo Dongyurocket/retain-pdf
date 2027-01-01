@@ -815,7 +815,7 @@ body.is-soft-reader-open {
   position: fixed;
   left: 50%;
   bottom: 16px;
-  z-index: 20;
+  z-index: var(--z-chrome, 30);
   transform: translateX(-50%);
   display: inline-flex;
   align-items: center;
@@ -941,107 +941,7 @@ body.is-soft-reader-open {
   min-width: 0;
 }
 
-@utility library-bottom-actions {
-  /* 从顶栏挪到底部:固定在右下角悬浮(和底部居中的搜索条错开,搜索条在
-     left:50% 居中、这里贴右;两个 tab 下都常驻)。 */
-  position: fixed;
-  right: 16px;
-  bottom: 16px;
-  z-index: 21;
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 6px;
-  padding: 6px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--paper) 82%, transparent);
-  border: 1px solid var(--line);
-  box-shadow: 0 8px 24px color-mix(in srgb, var(--shadow-color) 10%, transparent);
-  backdrop-filter: blur(8px);
-
-  @media (max-width: 767px) {
-    gap: 5px;
-  }
-}
-
-@utility library-bottom-action {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-width: 48px;
-  min-height: 36px;
-  padding: 0 13px;
-  border: 1px solid color-mix(in srgb, color-mix(in srgb, var(--line) 85%, var(--muted)) 84%, transparent);
-  border-radius: var(--btn-radius);
-  background: color-mix(in srgb, var(--paper) 74%, transparent);
-  color: var(--ink);
-  font-size: 13px;
-  font-weight: 700;
-  line-height: 1;
-  white-space: nowrap;
-  /* 按下要有反馈(emil-design-eng skill):scale(0.97) 让"添加/设置"这两个
-     常驻悬浮按钮感觉真的在响应点击,而不是死板的纯色块切换。只做
-     transform/背景/边框,不用 transition: all。 */
-  transition: transform 120ms var(--ease-out), background-color 160ms ease, border-color 160ms ease, color 160ms ease;
-
-  &:active {
-    transform: scale(0.97);
-  }
-
-  & svg {
-    width: 16px;
-    height: 16px;
-    flex: 0 0 auto;
-  }
-
-  &.primary {
-    border-color: var(--ink);
-    background: var(--ink);
-    color: var(--paper);
-  }
-
-  &:hover {
-    border-color: var(--ink);
-    background: var(--bg);
-    color: var(--ink);
-  }
-
-  &.primary:hover {
-    background: var(--ink);
-    color: var(--paper);
-  }
-
-  &:focus-visible {
-    outline: 2px solid color-mix(in srgb, var(--accent) 40%, transparent);
-    outline-offset: 3px;
-  }
-
-  @media (max-width: 767px) {
-    min-width: 40px;
-    min-height: 38px;
-    padding-inline: 10px;
-    font-size: 12px;
-
-    & svg {
-      width: 15px;
-      height: 15px;
-    }
-  }
-}
-
 @utility primary {
-  &.library-bottom-action {
-    border-color: var(--ink);
-    background: var(--ink);
-    color: var(--paper);
-  }
-
-  &.library-bottom-action:hover {
-    background: var(--ink);
-    color: var(--paper);
-  }
-
   &.home-action-btn {
     border-color: var(--ink);
     background: var(--ink);
@@ -1055,7 +955,7 @@ body.is-soft-reader-open {
 }
 
 @utility home-action-btn {
-  @apply rounded-full border border-[var(--line)] bg-white text-[13px] font-semibold leading-none text-[var(--ink)] shadow-none;
+  @apply rounded-full border border-[var(--line)] bg-paper text-[13px] font-semibold leading-none text-[var(--ink)] shadow-none;
   appearance: auto;
   min-height: 38px;
   padding: 0 16px;
@@ -1085,34 +985,12 @@ body.is-soft-reader-open {
   }
 }
 
-@utility recent-jobs-more-row {
-  & #load-more-jobs-btn {
-    @apply rounded-full border border-[var(--line)] bg-white text-[13px] font-semibold leading-none text-[var(--ink)] shadow-none;
-    appearance: auto;
-    min-height: 38px;
-    padding: 0 16px;
-    filter: none;
-  }
-
-  & #load-more-jobs-btn:hover {
-    border-color: var(--ink);
-    background: var(--bg);
-    color: var(--ink);
-    filter: none;
-  }
-
-  & #load-more-jobs-btn:focus-visible {
-    outline: 2px solid color-mix(in srgb, var(--accent) 40%, transparent);
-    outline-offset: 3px;
-  }
-}
-
 /* 图书馆真分页控件(24 条/页):上一页 / 页码窗口 / 下一页 */
 @utility library-pagination {
   @apply flex items-center justify-center gap-2 py-4;
 
   & .library-pagination-btn {
-    @apply rounded-full border border-[var(--line)] bg-white text-[13px] font-semibold leading-none text-[var(--ink)];
+    @apply rounded-full border border-[var(--line)] bg-paper text-[13px] font-semibold leading-none text-[var(--ink)];
     appearance: none;
     min-width: 36px;
     min-height: 36px;

@@ -66,16 +66,27 @@ export function ReaderMarkdownPanel({
   const [downloading, setDownloading] = useState(false);
   const objectUrlsRef = useRef<string[]>([]);
 
+  const revokeObjectUrls = () => {
+    for (const url of objectUrlsRef.current) {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // ignore
+      }
+    }
+    objectUrlsRef.current = [];
+  };
+
   useEffect(() => {
     return () => {
-      for (const url of objectUrlsRef.current) URL.revokeObjectURL(url);
-      objectUrlsRef.current = [];
+      revokeObjectUrls();
     };
   }, []);
 
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
+    revokeObjectUrls();
 
     async function load() {
       if (sourceOnly || !jobId) {
@@ -125,11 +136,19 @@ export function ReaderMarkdownPanel({
           const src = img.getAttribute("data-reader-md-src") || "";
           try {
             const response = await fetchProtected(src);
+            if (cancelled) return;
             if (!response?.ok) throw new Error(`HTTP ${response?.status || 0}`);
-            const objectUrl = URL.createObjectURL(await response.blob());
+            const blob = await response.blob();
+            if (cancelled) return;
+            const objectUrl = URL.createObjectURL(blob);
+            if (cancelled) {
+              URL.revokeObjectURL(objectUrl);
+              return;
+            }
             objectUrlsRef.current.push(objectUrl);
             (img as HTMLImageElement).src = objectUrl;
           } catch {
+            if (cancelled) return;
             failed += 1;
             const fallback = img.ownerDocument.createElement("span");
             fallback.className = "reader-markdown-image-missing";
@@ -150,6 +169,7 @@ export function ReaderMarkdownPanel({
     void load();
     return () => {
       cancelled = true;
+      revokeObjectUrls();
     };
   }, [open, jobId, sourceOnly]);
 

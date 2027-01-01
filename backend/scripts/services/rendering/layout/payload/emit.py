@@ -64,6 +64,12 @@ def payload_to_render_block(payload: dict) -> RenderBlock:
     preserve_line_breaks = bool(payload.get("preserve_line_breaks"))
     preserved_line_boxes = preserved_line_boxes_for_item(payload["item"], payload["translated_text"])
     toc_entries = render_toc_entries_for_item(payload["item"], payload["translated_text"])
+    policy_reason = str((payload["item"].get("_render_policy") or {}).get("reason") or "")
+    fallback_reason = (
+        policy_reason
+        if policy_reason in {"typst_cover_fallback", "typst_item_cover_fallback"}
+        else ""
+    )
     return RenderBlock(
         block_id=f"item-{payload['index']}",
         bbox=payload["bbox"],
@@ -89,7 +95,7 @@ def payload_to_render_block(payload: dict) -> RenderBlock:
         cover_fill=tuple(payload.get("cover_fill", (1, 1, 1))),
         use_cover_fill=item_uses_white_overlay_fill(payload["item"]),
         math_map=list(payload["formula_map"]),
-        skip_reason="adjacent_collision_risk" if payload.get("adjacent_collision_risk") else "",
+        skip_reason=fallback_reason or ("adjacent_collision_risk" if payload.get("adjacent_collision_risk") else ""),
         source_item_id=str(payload["item"].get("item_id") or ""),
         preserve_line_breaks=preserve_line_breaks,
         preserved_line_boxes=preserved_line_boxes or None,

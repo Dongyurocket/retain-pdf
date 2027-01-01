@@ -1,5 +1,6 @@
 //! Bounded, offline capability discovery using the worker's own runtime resolver.
 use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::time::Duration;
 
@@ -119,13 +120,42 @@ pub async fn capabilities(
     )
 }
 
+fn build_pythonpath_value(scripts_dir: &Path, existing: Option<&OsStr>) -> OsString {
+    let mut paths = vec![scripts_dir.to_path_buf()];
+    if let Some(raw) = existing {
+        for entry in std::env::split_paths(raw) {
+            if !entry.as_os_str().is_empty() && entry != scripts_dir {
+                paths.push(entry);
+            }
+        }
+    }
+    std::env::join_paths(&paths).unwrap_or_else(|_| scripts_dir.as_os_str().to_os_string())
+}
+
 fn probe_command(python_bin: &str, scripts_dir: &Path, data_root: &Path) -> Command {
+    probe_command_with_pythonpath(
+        python_bin,
+        scripts_dir,
+        data_root,
+        std::env::var_os("PYTHONPATH").as_deref(),
+    )
+}
+
+fn probe_command_with_pythonpath(
+    python_bin: &str,
+    scripts_dir: &Path,
+    data_root: &Path,
+    existing_pythonpath: Option<&OsStr>,
+) -> Command {
     // Run the exact resolver used by rendering, with no shell. kill_on_drop also
     // terminates it on timeout or when the requesting task is cancelled.
     let mut command = Command::new(python_bin);
     command
         .args(["-m", "services.rendering.output.runtime_capabilities"])
-        .env("PYTHONPATH", scripts_dir)
+        .env(
+            "PYTHONPATH",
+            build_pythonpath_value(scripts_dir, existing_pythonpath),
+        )
         .env("PYTHONUTF8", "1")
         .env("RUST_API_DATA_ROOT", data_root)
         .env(
@@ -321,11 +351,11 @@ mod tests {
     }
 
     #[test]
-    fn probe_command_receives_effective_data_root_and_cache_directory() {
-        use std::ffi::OsStr;
+    fn probe_command_receives_effective_data_root_and_prepends_pythonpath() {
         let root = std::env::temp_dir().join("retainpdf-custom-data-root");
         let scripts = root.join("scripts");
-        let command = probe_command("python-custom", &scripts, &root);
+        let existing_extra = root.join("extra-site-packages");
+        let command = probe_command_with_pythonpath("python-custom", &scripts, &root, None);
         let env: BTreeMap<_, _> = command.as_std().get_envs().collect();
         assert_eq!(
             env[OsStr::new("RUST_API_DATA_ROOT")],
@@ -336,6 +366,14 @@ mod tests {
             Some(root.join("runtime-assets").as_os_str())
         );
         assert_eq!(env[OsStr::new("PYTHONPATH")], Some(scripts.as_os_str()));
+
+        let existing = std::env::join_paths([&existing_extra]).unwrap();
+        let prepended_cmd =
+            probe_command_with_pythonpath("python-custom", &scripts, &root, Some(existing.as_os_str()));
+        let prepended_env: BTreeMap<_, _> = prepended_cmd.as_std().get_envs().collect();
+        let paths: Vec<_> =
+            std::env::split_paths(prepended_env[OsStr::new("PYTHONPATH")].unwrap()).collect();
+        assert_eq!(paths, vec![scripts, existing_extra]);
     }
 
     #[test]

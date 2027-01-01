@@ -12,6 +12,7 @@ from services.translation.core.payload.parts.common import effective_translation
 from services.translation.core.payload.parts.common import is_group_unit_id
 from services.translation.core.payload.parts.diagnostics import record_translation_diagnostics
 from services.translation.core.payload.parts.policy_state import mark_keep_origin
+from services.translation.core.payload.parts.policy_state import mark_translation_failed_policy_state
 from services.translation.core.reading_order import continuation_reading_order
 from services.translation.llm.placeholder_transform import has_formula_placeholders
 from services.translation.llm.placeholder_transform import item_with_runtime_hard_glossary
@@ -276,6 +277,11 @@ def _recover_one(
             "fallback_to": "final_untranslated_recovery",
             "degradation_reason": "blocking_untranslated_recovered",
             "final_status": "translated",
+            "dead_letter": False,
+            "unresolved_dead_letter": False,
+            "retained_failed_origin_chunks": False,
+            "degraded_chunk_count": 0,
+            "partial_export_kept_origin": False,
         }
         issues = [
             issue
@@ -339,8 +345,8 @@ def _source_text(item: dict) -> str:
 
 def _mark_final_dead_letter(item: dict, exc: Exception | None) -> None:
     # 先 mark 再 record:record 写入时重读 item 上的最新诊断,
-    # 避免旧快照回写盖掉 mark_keep_origin 链路刚写入的内容。
-    mark_keep_origin(item)
+    # 避免旧快照回写盖掉 mark_translation_failed_policy_state 链路刚写入的内容。
+    mark_translation_failed_policy_state(item)
     record_translation_diagnostics(
         item,
         "final_recovery",
@@ -350,8 +356,9 @@ def _mark_final_dead_letter(item: dict, exc: Exception | None) -> None:
             "route_path": ["block_level", "final_untranslated_recovery", "dead_letter"],
             "fallback_to": "dead_letter_queue",
             "degradation_reason": "final_untranslated_recovery_failed",
-            "final_status": "kept_origin",
+            "final_status": "failed",
             "dead_letter": True,
+            "unresolved_dead_letter": True,
             "final_recovery_error_type": type(exc).__name__ if exc is not None else "UnknownError",
             "final_recovery_error": _resilience.describe_upstream_error(exc) if exc is not None else "",
         },

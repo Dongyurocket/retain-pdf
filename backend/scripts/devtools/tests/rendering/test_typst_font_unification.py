@@ -113,7 +113,7 @@ def test_body_font_unify_locks_page_candidates_to_single_target() -> None:
 def test_collision_keeps_unified_body_font_and_only_compresses_leading() -> None:
     current = {
         "inner_bbox": [45.0, 490.0, 384.0, 525.0],
-        "translated_text": "这里乘积函数是一个新的高斯函数，中心位于某处，并包含多个较长说明。" * 3,
+        "translated_text": "这里乘积函数是一个新的高斯函数，中心位于某处，并包含多个较长说明。" * 2,
         "formula_map": [],
         "font_size_pt": 11.17,
         "page_body_font_size_pt": 11.17,

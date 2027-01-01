@@ -25,7 +25,7 @@ from services.translation.llm.shared.stage_options import get_active_repair_prof
 _PROMPT_HASHES: dict[str, str] = {}
 FORMULA_SEGMENT_STRATEGY_VERSION = "formula_segments_v2"
 PLAIN_TEXT_STRATEGY_VERSION = "plain_text_v2"
-TRANSLATION_PROTOCOL_VERSION = "translation_control_v5_no_reasoning_content"
+TRANSLATION_PROTOCOL_VERSION = "translation_control_v6_protected_cache"
 TRANSLATION_POLICY_VERSION = "policy_hints_v2_memory_context_v1"
 UNESCAPED_INLINE_DOLLAR_RE = re.compile(r"(?<!\\)\$")
 TRANSLATION_PROMPT_FILES = (
@@ -38,6 +38,8 @@ TRANSLATION_PROMPT_FILES = (
     "translation_output_plain_text.txt",
     "translation_output_single_json.txt",
     "translation_output_tagged.txt",
+    "translation_sci_decision.txt",
+    "translation_typst_repair.txt",
 )
 
 
@@ -111,6 +113,7 @@ def cache_key_for_item(
     top_p: float | None = None,
     reasoning_effort: str | None = None,
     repair_profile: str | None = None,
+    extra_body: dict | None = None,
 ) -> str:
     active_config = get_active_llm_config()
     resolved_math_mode = str(
@@ -134,6 +137,11 @@ def cache_key_for_item(
     resolved_repair_profile = str(
         repair_profile if repair_profile is not None else get_active_repair_profile()
     ).strip().lower()
+    resolved_extra_body = (
+        extra_body
+        if extra_body is not None
+        else (active_config.extra_body if active_config is not None else None)
+    )
     payload = {
         "model": model.strip(),
         "base_url": normalize_base_url(base_url),
@@ -145,6 +153,7 @@ def cache_key_for_item(
         "temperature": resolved_temperature,
         "top_p": resolved_top_p,
         "reasoning_effort": resolved_reasoning_effort,
+        "extra_body": resolved_extra_body if isinstance(resolved_extra_body, dict) else {},
         "neighbor_context_digest": _neighbor_context_digest(item),
         "text_flow": _item_text_flow(item),
         "repair_profile": resolved_repair_profile,
@@ -294,7 +303,11 @@ def store_cached_translation(
     if bypass_cache:
         return
     decision = str(translation_result.get("decision", "translate") or "translate").strip() or "translate"
-    translated_text = str(translation_result.get("translated_text", "") or "").strip()
+    translated_text = str(
+        translation_result.get("_cache_protected_translated_text")
+        or translation_result.get("translated_text", "")
+        or ""
+    ).strip()
     translated_text = extract_single_item_translation_text(translated_text, str(item.get("item_id", "") or ""))
     translated_text, _sanitized = _sanitize_cached_translation_text(translated_text, source_text=_unit_source_text(item))
     if not translated_text and decision != "keep_origin":

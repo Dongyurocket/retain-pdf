@@ -51,6 +51,7 @@ import { useArtifactDownloadBusy } from "../../state/use-artifact-download-busy.
 import { Button } from "../../../../components/Button.jsx";
 import { RenderDiagnosticsPanel } from "../../../../shared/react/RenderDiagnosticsPanel.jsx";
 import { ArtifactExportPanel } from "../../../../shared/react/ArtifactExportPanel.jsx";
+import { resolveJobMarkdownBundleAction } from "../../composition/external.js";
 
 const TABS = [
   { key: "overview", label: "概览" },
@@ -70,19 +71,24 @@ function DetailItem({ id, label, value, optional = false }) {
   );
 }
 
-function OverviewMarkdownBundleLink() {
-  // artifact-downloads 域(蓝图 §7)——下载状态源于 statusCardStore(与
-  // ResultActions.jsx 同一份 renderJob 回调注入点的产物,status-detail 打开时
-  // 展示的永远是同一个当前轮询 job,详见 composition.js「StatusDetailDialog
-  // 域」装配块注释;overview 自身的 fetch 段(events/diagnostics/resumePlan)
-  // 不含 markdownBundleUrl/Ready,不重复造一份派生逻辑)。点击行为走 document
-  // 级委托点击(controller.js 已在 composition.js 挂载 bindEvents()),本组件
-  // 不需要接 onClick,只订阅 busy store 驱动"下载中..."文案(方案二)。
+function OverviewMarkdownBundleLink({ overview }) {
+  // 下载目标严格绑定当前详情弹窗的 overview.job：
+  // 仅当全局 statusCard 与详情弹窗属于同一 jobId 时才复用 statusCard（可能含 manifest 缓存），
+  // 历史书/非全局运行书绝不读取全局 statusCard，杜绝跨书下载串台。
   const services = useHomeServices();
   const cardSnapshot = useStoreSnapshot(services.statusCard.store);
   const busyState = useArtifactDownloadBusy(services.artifactDownloads.busyStore, STATUS_DETAIL_MARKDOWN_BUNDLE_ID);
-  const ready = Boolean(cardSnapshot.snapshot?.markdownBundleReady);
-  const url = cardSnapshot.snapshot?.markdownBundleUrl || "";
+  const targetJob = overview?.job || null;
+  const targetJobId = `${targetJob?.job_id || overview?.headline?.jobId || ""}`.trim();
+  const cardJobId = `${cardSnapshot.snapshot?.jobId || ""}`.trim();
+  const sameAsGlobalCard = Boolean(targetJobId) && targetJobId === cardJobId;
+  const fromOverview = targetJob ? resolveJobMarkdownBundleAction(targetJob) : { ready: false, url: "" };
+  const ready = sameAsGlobalCard
+    ? Boolean(cardSnapshot.snapshot?.markdownBundleReady || fromOverview.ready)
+    : Boolean(fromOverview.ready);
+  const url = sameAsGlobalCard
+    ? (cardSnapshot.snapshot?.markdownBundleUrl || fromOverview.url || "")
+    : (fromOverview.url || "");
   const enabled = ready && Boolean(url) && !busyState.busy;
   const label = busyState.busy ? (busyState.label || "下载中...") : "下载 Markdown ZIP";
   return (
@@ -113,7 +119,7 @@ function OverviewPanel({ overview, active }) {
       hidden={!active}
     >
       <div className="detail-download-row">
-        <OverviewMarkdownBundleLink />
+        <OverviewMarkdownBundleLink overview={overview} />
       </div>
       <div className="detail-grid">
         <DetailItem id={ids.runtime.currentStage} label="当前阶段" value={runtime.currentStage} />

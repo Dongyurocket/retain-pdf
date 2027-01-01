@@ -81,8 +81,17 @@ export function createLibraryDomain({ features, documentRef, statusArea }: Creat
     openReader: (jobId: string, anchor: ReaderAnchor = null) => {
       const normalizedJobId = `${jobId || ""}`.trim();
       if (!normalizedJobId) return;
-      // 阅读器不需要抬主工作流区 / 刷库 create；silent 盯 job 即可
-      features.jobRuntimeFeature.startPolling(normalizedJobId, { silent: true });
+      // 打开阅读器（尤其是查看已完成/历史书）时绝不中断后台运行中任务的轮询，
+      // 也不覆写 activeJobId；仅当后台无其他活跃任务在轮询时才静默同步当前 job。
+      const activePolling = Boolean(features.jobRuntimeFeature.isActivePolling?.());
+      const currentTrackedId = `${features.jobRuntimeFeature.currentJobId() || ""}`.trim();
+      if (!activePolling && currentTrackedId !== normalizedJobId) {
+        features.jobRuntimeFeature.startPolling(normalizedJobId, {
+          silent: true,
+          preserveBackgroundPolling: true,
+          preserveActiveJobId: true,
+        });
+      }
       documentRef.dispatchEvent(new globalThis.CustomEvent(APP_EVENTS.openReaderRequested, {
         detail: {
           jobId: normalizedJobId,
@@ -169,7 +178,16 @@ export function createLibraryDomain({ features, documentRef, statusArea }: Creat
       if (!await ensureOcrCredentialsForSubmit({ workflow: "book", workflowNeedsCredentials: () => true, ensureOcrCredentialsReady: credentials.ensureOcrCredentialsReady, setText })) throw new Error(message || "OCR 凭据预检未通过");
     },
     buildTranslateConfig: (pageRanges?: string) => features.workflowFeature.buildTranslateJobConfig(pageRanges),
-    startPolling: (jobId: string, options?: { silent?: boolean }) => {
+    startPolling: (
+      jobId: string,
+      options?: {
+        silent?: boolean;
+        showWorkflow?: boolean;
+        publishLibrary?: boolean;
+        preserveBackgroundPolling?: boolean;
+        preserveActiveJobId?: boolean;
+      },
+    ) => {
       features.jobRuntimeFeature.startPolling(jobId, options);
     },
     hideStatusArea: () => statusArea.setVisible(false),

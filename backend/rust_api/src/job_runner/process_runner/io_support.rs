@@ -1,4 +1,5 @@
 use std::collections::{HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -120,13 +121,35 @@ fn valid_utf8_suffix(bytes: &[u8]) -> &str {
     ""
 }
 
+async fn read_lossy_line<R>(
+    reader: &mut BufReader<R>,
+    buf: &mut Vec<u8>,
+) -> std::io::Result<Option<String>>
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    buf.clear();
+    let read = reader.read_until(b'\n', buf).await?;
+    if read == 0 {
+        return Ok(None);
+    }
+    if buf.ends_with(b"\n") {
+        buf.pop();
+        if buf.ends_with(b"\r") {
+            buf.pop();
+        }
+    }
+    Ok(Some(String::from_utf8_lossy(buf).into_owned()))
+}
+
 pub(super) async fn read_stream<R>(reader: R) -> Result<String>
 where
     R: tokio::io::AsyncRead + Unpin,
 {
-    let mut lines = BufReader::new(reader).lines();
+    let mut reader = BufReader::new(reader);
+    let mut buf = Vec::new();
     let mut out = BoundedOutputBuffer::new(MAX_PERSISTED_PROCESS_OUTPUT_BYTES);
-    while let Some(line) = lines.next_line().await? {
+    while let Some(line) = read_lossy_line(&mut reader, &mut buf).await? {
         out.push_line(&line);
     }
     Ok(out.finish())
@@ -138,14 +161,18 @@ pub(super) async fn read_stdout(
     mut job: JobRuntimeState,
     stdout: tokio::process::ChildStdout,
     extra_cancel_job_ids: Vec<String>,
+    in_normalizing_stage: Arc<AtomicBool>,
 ) -> Result<(String, JobRuntimeState)> {
     let mut out = BoundedOutputBuffer::new(MAX_PERSISTED_PROCESS_OUTPUT_BYTES);
-    let mut lines = BufReader::new(stdout).lines();
+    let mut reader = BufReader::new(stdout);
+    let mut buf = Vec::new();
     let mut last_persisted_at: Option<Instant> = None;
     let mut dirty = false;
     let mut canceled = false;
 
-    while let Some(line) = lines.next_line().await? {
+    in_normalizing_stage.store(should_continue_after_cancel(&job), Ordering::Release);
+
+    while let Some(line) = read_lossy_line(&mut reader, &mut buf).await? {
         if is_cancel_requested_any(&canceled_jobs, &job.job_id, &extra_cancel_job_ids).await
             && !should_continue_after_cancel(&job)
         {
@@ -158,6 +185,7 @@ pub(super) async fn read_stdout(
         let prev_stage_detail = job.stage_detail.clone();
         let prev_progress = (job.progress_current, job.progress_total);
         apply_job_stdout_line(&mut job, &line);
+        in_normalizing_stage.store(should_continue_after_cancel(&job), Ordering::Release);
         if is_cancel_requested_any(&canceled_jobs, &job.job_id, &extra_cancel_job_ids).await
             && !should_continue_after_cancel(&job)
         {
@@ -206,7 +234,7 @@ pub(super) fn should_continue_after_cancel(job: &JobRuntimeState) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{BoundedOutputBuffer, MAX_PERSISTED_PROCESS_OUTPUT_BYTES};
+    use super::{read_stream, BoundedOutputBuffer, MAX_PERSISTED_PROCESS_OUTPUT_BYTES};
 
     #[test]
     fn bounded_output_buffer_caps_output_and_preserves_head_and_tail() {
@@ -222,5 +250,17 @@ mod tests {
         assert!(rendered.starts_with("START_BANNER_开始\n"));
         assert!(rendered.ends_with("FINAL_STRUCTURED_FAILURE_结束\n"));
         assert!(rendered.contains("[truncated "));
+    }
+
+    #[tokio::test]
+    async fn read_stream_handles_non_utf8_bytes_lossily_without_error() {
+        // Simulated GBK/non-UTF-8 bytes interleaved with valid ASCII lines and CRLF.
+        let raw: &[u8] = b"line1-ok\r\ngbk-\xb4\xed\xce\xf3-line2\nlast-line-\xff\xfe";
+        let output = read_stream(raw).await.expect("non-UTF-8 stream must not fail");
+        assert!(output.contains("line1-ok\n"));
+        assert!(output.contains("gbk-"));
+        assert!(output.contains("-line2\n"));
+        assert!(output.contains("last-line-"));
+        assert!(output.contains('\u{FFFD}'));
     }
 }

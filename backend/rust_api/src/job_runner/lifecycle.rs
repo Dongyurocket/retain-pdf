@@ -142,7 +142,7 @@ async fn run_job(
         return Ok(());
     }
 
-    let _permit = match wait_for_execution_slot(
+    let permit = match wait_for_execution_slot(
         deps.db.as_ref(),
         deps.canceled_jobs.as_ref(),
         &deps.job_slots,
@@ -174,6 +174,10 @@ async fn run_job(
     }
     update_document_after_job(&deps, &finished_job);
     clear_job_cancel_request(&deps, &job_id).await;
+    // Release the execution slot BEFORE running best-effort AI failure diagnosis
+    // so queued jobs are never stalled by diagnostic LLM latency.
+    drop(permit);
+    let _ = super::process_runner::spawn_async_ai_failure_diagnosis(deps, finished_job);
     Ok(())
 }
 

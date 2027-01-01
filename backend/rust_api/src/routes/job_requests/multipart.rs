@@ -10,6 +10,33 @@ use crate::models::request::CreateJobInput;
 
 use super::fields::apply_multipart_request_field;
 
+/// Maximum size for any non-file multipart text field (1 MiB) to prevent OOM
+/// from unbounded `field.text()` buffering.
+pub const MAX_MULTIPART_TEXT_FIELD_BYTES: usize = 1024 * 1024;
+
+pub async fn read_bounded_multipart_text_field(
+    field: &mut Field<'_>,
+    field_name: &str,
+    max_bytes: usize,
+) -> Result<String, AppError> {
+    let mut buf = Vec::new();
+    while let Some(chunk) = field
+        .chunk()
+        .await
+        .map_err(|e| AppError::bad_request(e.to_string()))?
+    {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(AppError::bad_request(format!(
+                "multipart text field '{field_name}' exceeds maximum size of {} bytes",
+                max_bytes
+            )));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    String::from_utf8(buf)
+        .map_err(|_| AppError::bad_request(format!("multipart text field '{field_name}' must be valid UTF-8")))
+}
+
 /// Bounded streaming upload spooled to a temporary file on disk so large PDFs
 /// are never buffered wholesale in memory. Automatically deletes the temp file
 /// on drop if it was not persisted into final upload storage.
@@ -137,10 +164,12 @@ pub async fn parse_translate_bundle_request(
             continue;
         }
 
-        let value = field
-            .text()
-            .await
-            .map_err(|e| AppError::bad_request(e.to_string()))?;
+        let value = read_bounded_multipart_text_field(
+            &mut field,
+            &name,
+            MAX_MULTIPART_TEXT_FIELD_BYTES,
+        )
+        .await?;
         apply_multipart_request_field(&mut request, &mut developer_mode, &name, value.trim())?;
     }
 
@@ -173,10 +202,12 @@ pub async fn parse_ocr_job_request(
             file = Some(spool_multipart_pdf_field(&mut field, spool_dir, max_bytes).await?);
             continue;
         }
-        let value = field
-            .text()
-            .await
-            .map_err(|e| AppError::bad_request(e.to_string()))?;
+        let value = read_bounded_multipart_text_field(
+            &mut field,
+            &name,
+            MAX_MULTIPART_TEXT_FIELD_BYTES,
+        )
+        .await?;
         apply_multipart_request_field(&mut request, &mut developer_mode, &name, value.trim())?;
     }
 
@@ -185,4 +216,51 @@ pub async fn parse_ocr_job_request(
         developer_mode,
         request,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::extract::FromRequest;
+    use axum::http::{header, Request};
+
+    async fn multipart_from_field(name: &str, body_bytes: &[u8]) -> Multipart {
+        let boundary = "----RetainPdfTestBoundary";
+        let mut payload = Vec::new();
+        payload.extend_from_slice(
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n")
+                .as_bytes(),
+        );
+        payload.extend_from_slice(body_bytes);
+        payload.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let req = Request::builder()
+            .header(
+                header::CONTENT_TYPE,
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(Body::from(payload))
+            .expect("build request");
+        Multipart::from_request(req, &())
+            .await
+            .expect("extract multipart")
+    }
+
+    #[tokio::test]
+    async fn bounded_text_field_accepts_within_limit_and_rejects_oversized() {
+        let mut ok_mp = multipart_from_field("developer_mode", b"true").await;
+        let mut field = ok_mp.next_field().await.unwrap().unwrap();
+        let value = read_bounded_multipart_text_field(&mut field, "developer_mode", 16)
+            .await
+            .expect("within limit");
+        assert_eq!(value, "true");
+
+        let oversized = vec![b'a'; 32];
+        let mut bad_mp = multipart_from_field("custom_rules_text", &oversized).await;
+        let mut field = bad_mp.next_field().await.unwrap().unwrap();
+        let err = read_bounded_multipart_text_field(&mut field, "custom_rules_text", 16)
+            .await
+            .expect_err("oversized field must be rejected");
+        assert!(err.to_string().contains("exceeds maximum size"));
+    }
 }

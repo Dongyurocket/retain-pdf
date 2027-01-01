@@ -50,6 +50,44 @@ jobs:
           if ([string]::IsNullOrWhiteSpace($version)) {
             throw "release version is empty"
           }
+          $pkg = Get-Content "desktop/package.json" -Raw | ConvertFrom-Json
+          $pkgAppId = "$($pkg.build.appId)"
+          $pkgProductName = "$($pkg.build.productName)"
+          $pkgNsisArtifact = "$($pkg.build.nsis.artifactName)"
+          $pkgWinArtifact = "$($pkg.build.win.artifactName)"
+          if ($edition -eq "lite") {
+            if ($pkgAppId -ne "com.dongyurocket.retainpdf.lite") {
+              throw "Tag track '$refName' (lite) conflicts with desktop/package.json build.appId '$pkgAppId' (expected 'com.dongyurocket.retainpdf.lite')"
+            }
+            if ($pkgProductName -ne "RetainPDF Lite") {
+              throw "Tag track '$refName' (lite) conflicts with desktop/package.json build.productName '$pkgProductName' (expected 'RetainPDF Lite')"
+            }
+            if ($pkgNsisArtifact -ne 'RetainPDF-Lite-Windows-${version}-Setup.${ext}') {
+              throw "Tag track '$refName' (lite) conflicts with desktop/package.json build.nsis.artifactName '$pkgNsisArtifact'"
+            }
+            if ($pkgWinArtifact -ne 'RetainPDF-Lite-Windows-${version}.${ext}') {
+              throw "Tag track '$refName' (lite) conflicts with desktop/package.json build.win.artifactName '$pkgWinArtifact'"
+            }
+            if ($makeLatest -ne "false") {
+              throw "Lite release track must never set make_latest=true (got '$makeLatest')"
+            }
+          } elseif ($edition -eq "classic") {
+            if ($pkgAppId -ne "com.dongyurocket.retainpdf" -or $pkgAppId -like "*.lite*") {
+              throw "Refusing to publish Classic tag '$refName' from non-Classic desktop/package.json build.appId '$pkgAppId'"
+            }
+            if ($pkgProductName -ne "RetainPDF" -or $pkgProductName -like "*Lite*") {
+              throw "Refusing to publish Classic tag '$refName' from non-Classic desktop/package.json build.productName '$pkgProductName'"
+            }
+            if ($pkgNsisArtifact -ne 'RetainPDF-Windows-${version}-Setup.${ext}') {
+              throw "Refusing to publish Classic tag '$refName' with mismatched build.nsis.artifactName '$pkgNsisArtifact'"
+            }
+            if ($pkgWinArtifact -ne 'RetainPDF-Windows-${version}.${ext}') {
+              throw "Refusing to publish Classic tag '$refName' with mismatched build.win.artifactName '$pkgWinArtifact'"
+            }
+            if ($makeLatest -ne "true") {
+              throw "Classic release track expected make_latest=true (got '$makeLatest')"
+            }
+          }
           "edition=$edition" >> $env:GITHUB_OUTPUT
           "tag=$tag" >> $env:GITHUB_OUTPUT
           "version=$version" >> $env:GITHUB_OUTPUT
@@ -206,6 +244,16 @@ jobs:
           RETAIN_PDF_VERSION: ${{ steps.version.outputs.version }}
           RETAIN_PDF_EDITION: ${{ steps.version.outputs.edition }}
         run: npm run dist:win32-installer
+
+      - name: Verify built installer artifact identity
+        shell: pwsh
+        run: |
+          $expectedPath = Join-Path "desktop/win" "${{ steps.version.outputs.artifact_name }}"
+          if (-not (Test-Path $expectedPath)) {
+            $found = Get-ChildItem "desktop/win" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name
+            throw "Expected release artifact '$expectedPath' was not produced. Found: $($found -join ', ')"
+          }
+          Get-Item $expectedPath | Select-Object FullName, Length, LastWriteTime
 
       - name: Show desktop bundle manifest
         shell: pwsh

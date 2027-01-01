@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 
 from foundation.config import fonts
+from foundation.config import layout
 from services.rendering.output.typst.source_builder import build_typst_book_overlay_source
 
 
@@ -22,10 +23,12 @@ def prebuilt_source_matches_page_specs(
     book_specs: list[tuple[float, float, list[dict]]],
     *,
     include_cover_rect: bool = False,
+    font_family: str = fonts.TYPST_DEFAULT_FONT_FAMILY,
 ) -> bool:
     expected_fingerprint = overlay_source_fingerprint(
         book_specs,
         include_cover_rect=include_cover_rect,
+        font_family=font_family,
     )
     header_fingerprint = prebuilt_source_fingerprint(prebuilt_source_path)
     if header_fingerprint:
@@ -73,6 +76,7 @@ def resolve_prebuilt_overlay_source(
             active_path,
             book_specs,
             include_cover_rect=include_cover_rect,
+            font_family=font_family,
         )
     ):
         print(f"typst book overlay source prewarm: hit {active_path}", flush=True)
@@ -85,6 +89,7 @@ def resolve_prebuilt_overlay_source(
     fingerprint = overlay_source_fingerprint(
         book_specs,
         include_cover_rect=include_cover_rect,
+        font_family=font_family,
     )
     active_path.write_text(
         f"// {_source_version_marker(include_cover_rect=include_cover_rect)}\n"
@@ -118,13 +123,37 @@ def prebuilt_source_fingerprint(path: Path) -> str:
     return ""
 
 
+def _overlay_layout_tuning_payload(*, font_family: str) -> dict[str, object]:
+    resolved_font = str(font_family or "").strip() or fonts.TYPST_DEFAULT_FONT_FAMILY
+    return {
+        "body_font_size_factor": round(float(layout.BODY_FONT_SIZE_FACTOR), 6),
+        "body_leading_factor": round(float(layout.BODY_LEADING_FACTOR), 6),
+        "inner_bbox_shrink_x": round(float(layout.INNER_BBOX_SHRINK_X), 6),
+        "inner_bbox_shrink_y": round(float(layout.INNER_BBOX_SHRINK_Y), 6),
+        "inner_bbox_dense_shrink_x": round(float(layout.INNER_BBOX_DENSE_SHRINK_X), 6),
+        "inner_bbox_dense_shrink_y": round(float(layout.INNER_BBOX_DENSE_SHRINK_Y), 6),
+        "font_unify_mode": str(layout.FONT_UNIFY_MODE or "role_min").strip().lower(),
+        "typst_font_family": resolved_font,
+    }
+
+
 def overlay_source_fingerprint(
     book_specs: list[tuple[float, float, list[dict]]],
     *,
     include_cover_rect: bool = False,
+    font_family: str = fonts.TYPST_DEFAULT_FONT_FAMILY,
 ) -> str:
     digest = hashlib.sha256()
     digest.update(_source_version_marker(include_cover_rect=include_cover_rect).encode("utf-8"))
+    digest.update(b"\n")
+    digest.update(
+        json.dumps(
+            _overlay_layout_tuning_payload(font_family=font_family),
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ).encode("utf-8")
+    )
     digest.update(b"\n")
     for page_width, page_height, items in book_specs:
         digest.update(f"{float(page_width):.3f},{float(page_height):.3f}\n".encode("utf-8"))

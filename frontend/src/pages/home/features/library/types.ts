@@ -217,7 +217,13 @@ export type LibraryControllerDeps = {
   ) => TranslateDocumentPayload | Record<string, unknown>;
   startPolling?: (
     jobId: string,
-    options?: { silent?: boolean; publishLibrary?: boolean; showWorkflow?: boolean },
+    options?: {
+      silent?: boolean;
+      publishLibrary?: boolean;
+      showWorkflow?: boolean;
+      preserveBackgroundPolling?: boolean;
+      preserveActiveJobId?: boolean;
+    },
   ) => void;
   hideStatusArea?: () => void;
 };
@@ -252,7 +258,7 @@ export type LibraryController = {
     payload?: UpdateDocumentPayload,
   ) => Promise<unknown>;
   /** 详情内嵌进度：静默 startPolling，不弹工作流、不亮主状态区 */
-  attachJobProgress: (jobId?: string | null) => void;
+  attachJobProgress: (jobId?: string | null, options?: { isTerminal?: boolean }) => void;
 };
 
 // ─── View store / viewPort ───────────────────────────────────────

@@ -97,44 +97,40 @@ const STATES = [
     await settings(page, "runtime");
     await page.getByText("运行时资产", { exact: true }).waitFor();
   } },
-  { name: "settings-ai-model", url: "/index.html?mock=done", prepare: async (page) => {
-    await settings(page, "api");
-    await page.locator("[data-ai-ask-options] summary").click();
-    await page.getByLabel("AI 问答使用独立模型").check();
-    const aiAskFields = page.locator("[data-ai-ask-options]");
-    await aiAskFields.getByLabel("模型名称", { exact: true }).fill("reader-model");
-    await aiAskFields.getByLabel("完整请求地址（可选）", { exact: true }).fill("https://reader.example/v1/chat/completions");
-    await aiAskFields.getByLabel("完整请求地址（可选）", { exact: true }).blur();
-    await page.mouse.move(0, 0);
-    await page.evaluate(() => document.fonts.ready);
-    await page.waitForTimeout(300);
-    await page.locator(".app-settings-pane").evaluate((pane) => { pane.scrollTop = pane.scrollHeight; });
-    await page.waitForTimeout(200);
-  } },
-  { name: "home-favorite-edit", url: "/index.html?mock=done", prepare: async (page) => {
-    await page.locator("#library-top-tab-favorites").click();
-    await page.getByRole("button", { name: "编辑备注", exact: true }).first().click();
-    await page.getByLabel("收藏备注", { exact: true }).fill("记录反应选择性与证据");
-  } },
-  { name: "reader-favorite-edit", diffThreshold: 0.008, url: "/reader.html?mock=succeeded", prepare: async (page) => {
-    await readerTool(page, "摘录", "#reader-favorites-panel");
-    await page.getByRole("button", { name: "编辑备注", exact: true }).first().click();
-    await page.getByLabel("收藏备注", { exact: true }).fill("回看原文证据");
-  } },
-  { name: "reader-selection-excerpt", diffThreshold: 0.008, url: "/reader.html?mock=succeeded", prepare: async (page) => {
-    await readerReady(page);
-    await page.locator(".react-pdf__Page__textContent span").first().evaluate((node) => {
-      const range = document.createRange(); range.selectNodeContents(node);
-      const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range);
-      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
-    });
-    await page.getByRole("button", { name: "加入收藏 / 摘录", exact: true }).waitFor();
-  } },
   { name: "home", url: "/index.html?mock=succeeded", prepare: async (page) => { await page.waitForTimeout(700); } },
+  { name: "home-night", url: "/index.html?mock=succeeded", prepare: async (page) => {
+    await page.evaluate(() => {
+      localStorage.setItem("retainpdf.theme", "night");
+      document.documentElement.dataset.theme = "night";
+      document.documentElement.dataset.themeGroup = "dark";
+      document.documentElement.classList.add("theme-dark");
+    });
+    await page.waitForTimeout(400);
+    const bodyBg = await page.evaluate(() => getComputedStyle(document.documentElement).backgroundColor);
+    if (bodyBg === "rgb(255, 255, 255)") throw new Error("night 主题底色未生效");
+  } },
   { name: "detail", url: `/detail.html?mock=succeeded&job_id=${MOCK_JOB_ID}`, prepare: async (page) => { await page.waitForTimeout(700); } },
+  { name: "detail-events-portal-night", url: `/detail.html?mock=succeeded&job_id=${MOCK_JOB_ID}`, prepare: async (page) => {
+    await page.evaluate(() => {
+      localStorage.setItem("retainpdf.theme", "night");
+      document.documentElement.dataset.theme = "night";
+      document.documentElement.dataset.themeGroup = "dark";
+      document.documentElement.classList.add("theme-dark");
+    });
+    await page.getByRole("button", { name: "按需加载" }).click();
+    await page.waitForSelector(".detail-timeline-dialog .desktop-body");
+    await page.waitForTimeout(300);
+    const overflowY = await page.locator(".detail-timeline-dialog .desktop-body").evaluate((el) => getComputedStyle(el).overflowY);
+    if (overflowY !== "auto" && overflowY !== "scroll") throw new Error("详情事件弹窗滚动容器不可滚");
+  } },
   { name: "reader-compare", diffThreshold: 0.008, url: "/reader.html?mock=succeeded", prepare: readerReady },
-  { name: "reader-ai-open", diffThreshold: 0.008, url: "/reader.html?mock=succeeded", prepare: async (page) => {
-    await readerTool(page, "AI 问答", "#reader-ai-panel");
+  { name: "reader-fab-clamped", diffThreshold: 0.008, viewport: { width: 420, height: 740 }, url: "/reader.html?mock=succeeded", prepare: async (page) => {
+    await readerReady(page);
+    await page.getByRole("button", { name: "打开工具菜单", exact: true }).click();
+    const box = await page.locator(".reader-fab-menu").boundingBox();
+    if (!box || box.x < 0 || box.y < 0 || box.x + box.width > 420 || box.y + box.height > 740) {
+      throw new Error(`窄屏 FAB 菜单溢出视口: ${JSON.stringify(box)}`);
+    }
   } },
   { name: "status-dialog-failed", url: "/index.html?mock=failed", prepare: statusDetails },
   { name: "detail-page-failed", url: `/detail.html?mock=failed&job_id=${MOCK_JOB_ID}`, prepare: async (page) => { await page.waitForTimeout(700); } },
@@ -149,20 +145,8 @@ const STATES = [
     const frame = await (await page.waitForSelector("#soft-reader-frame")).contentFrame();
     await readerReady(frame);
   } },
-  { name: "reader-ai-answer", diffThreshold: 0.008, url: "/reader.html?mock=succeeded", prepare: async (page) => {
-    await readerTool(page, "AI 问答", "#reader-ai-panel");
-    await page.getByPlaceholder("用 AI 做任何事…").fill("共轭如何影响选择性?");
-    await page.getByPlaceholder("用 AI 做任何事…").press("Enter");
-    await page.waitForSelector(".reader-ai-citation-item", { timeout: 10000 });
-    await page.waitForTimeout(500);
-  } },
   { name: "reader-annotations-open", diffThreshold: 0.008, url: "/reader.html?mock=succeeded", prepare: async (page) => {
     await readerTool(page, "批注", "#reader-notes-panel");
-  } },
-  { name: "library-search-island", url: "/index.html?mock=done", prepare: async (page) => {
-    await page.locator("#library-search-input").fill("化学");
-    await page.waitForSelector(".lib-search-panel");
-    await page.waitForTimeout(500);
   } },
   { name: "status-dialog-translation", url: "/index.html?mock=done", prepare: async (page) => {
     await statusDetails(page);

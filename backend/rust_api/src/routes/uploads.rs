@@ -5,7 +5,10 @@ use crate::error::AppError;
 use crate::models::api::ApiResponse;
 use crate::models::domain::UploadRecord;
 use crate::routes::common::{build_upload_route_deps, ok_json, UploadRouteDeps};
-use crate::routes::job_requests::{spool_multipart_pdf_field, SpooledMultipartFile};
+use crate::routes::job_requests::{
+    read_bounded_multipart_text_field, spool_multipart_pdf_field, MAX_MULTIPART_TEXT_FIELD_BYTES,
+    SpooledMultipartFile,
+};
 use crate::services::upload_api::{
     store_spooled_upload_view, store_upload as store_upload_service,
 };
@@ -30,8 +33,22 @@ pub async fn upload_pdf(
             spooled =
                 Some(spool_multipart_pdf_field(&mut field, &spool_dir, deps.upload_max_bytes).await?);
         } else if name == "developer_mode" {
-            let value = field.text().await.unwrap_or_default();
+            let value = read_bounded_multipart_text_field(
+                &mut field,
+                &name,
+                MAX_MULTIPART_TEXT_FIELD_BYTES,
+            )
+            .await?;
             developer_mode = matches!(value.trim(), "1" | "true" | "True" | "TRUE");
+        } else {
+            // Drain unknown text fields under the same 1 MiB bound so oversized
+            // unexpected fields cannot cause unbounded buffering.
+            let _ = read_bounded_multipart_text_field(
+                &mut field,
+                &name,
+                MAX_MULTIPART_TEXT_FIELD_BYTES,
+            )
+            .await?;
         }
     }
 

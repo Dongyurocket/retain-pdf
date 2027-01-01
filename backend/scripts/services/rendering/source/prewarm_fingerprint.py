@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from foundation.config import fonts
 from foundation.config import layout
 from services.document_schema.semantics import block_kind as schema_block_kind
 from services.rendering.policy.cleanup_policy import item_will_render_translated_overlay
@@ -53,6 +54,23 @@ def build_visual_payload_hash(translated_pages: dict[int, list[dict]]) -> str:
     return digest.hexdigest()
 
 
+def current_layout_tuning_fingerprint(*, typst_font_family: str | None = None) -> dict[str, Any]:
+    resolved_font = (
+        str(typst_font_family if typst_font_family is not None else fonts.TYPST_DEFAULT_FONT_FAMILY).strip()
+        or fonts.TYPST_DEFAULT_FONT_FAMILY
+    )
+    return {
+        "body_font_size_factor": round(float(layout.BODY_FONT_SIZE_FACTOR), 6),
+        "body_leading_factor": round(float(layout.BODY_LEADING_FACTOR), 6),
+        "inner_bbox_shrink_x": round(float(layout.INNER_BBOX_SHRINK_X), 6),
+        "inner_bbox_shrink_y": round(float(layout.INNER_BBOX_SHRINK_Y), 6),
+        "inner_bbox_dense_shrink_x": round(float(layout.INNER_BBOX_DENSE_SHRINK_X), 6),
+        "inner_bbox_dense_shrink_y": round(float(layout.INNER_BBOX_DENSE_SHRINK_Y), 6),
+        "font_unify_mode": str(layout.FONT_UNIFY_MODE or "role_min").strip().lower(),
+        "typst_font_family": resolved_font,
+    }
+
+
 def build_render_prewarm_fingerprint(
     *,
     source_pdf_path: Path,
@@ -62,6 +80,7 @@ def build_render_prewarm_fingerprint(
     end_page: int,
     pdf_compress_dpi: int,
     source_cleanup_strategy: str = "pikepdf_text_strip",
+    typst_font_family: str | None = None,
 ) -> dict[str, Any]:
     source_pdf_path = Path(source_pdf_path).resolve()
     stat = source_pdf_path.stat()
@@ -77,6 +96,7 @@ def build_render_prewarm_fingerprint(
         "strip_hidden_text": bool(effective_render_mode != "overlay"),
         "pdf_compress_dpi": int(pdf_compress_dpi),
         "source_cleanup_strategy": cleanup_strategy,
+        "layout_tuning": current_layout_tuning_fingerprint(typst_font_family=typst_font_family),
         "payload_structure_hash": build_payload_structure_hash(translated_pages),
         "visual_payload_hash": build_visual_payload_hash(translated_pages),
         "render_payload_hash": build_payload_structure_hash(translated_pages),
@@ -237,4 +257,5 @@ __all__ = [
     "build_payload_structure_hash",
     "build_render_prewarm_fingerprint",
     "build_visual_payload_hash",
+    "current_layout_tuning_fingerprint",
 ]

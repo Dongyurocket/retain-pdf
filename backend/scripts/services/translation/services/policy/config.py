@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from dataclasses import field
 from pathlib import Path
 
+from services.document_schema.semantics import resolve_translate_academic_footnotes
 from services.translation.core.ocr.json_extractor import extract_text_items
 from services.translation.core.ocr.json_extractor import get_pages
 from services.translation.services.policy.rule_profiles import DEFAULT_RULE_PROFILE_NAME
@@ -15,6 +16,7 @@ class TranslationPolicyConfig:
     mode: str
     math_mode: str = "direct_typst"
     enable_title_skip: bool = False
+    translate_academic_footnotes: bool = False
     # Deprecated compatibility fields. The default translation mainline no longer
     # uses these flags to reconstruct legacy skip heuristics.
     enable_reference_tail_skip: bool = False
@@ -136,6 +138,7 @@ def build_translation_policy_config(
     enable_candidate_continuation_review: bool | None = None,
     enable_page_no_trans_classification: bool | None = None,
     enable_domain_inference: bool | None = None,
+    translate_academic_footnotes: bool | None = None,
 ) -> TranslationPolicyConfig:
     rule_profile = build_rule_profile_context(rule_profile_name, custom_rules_text)
     resolved_reference_tail_skip = (
@@ -155,6 +158,7 @@ def build_translation_policy_config(
         enable_title_skip=should_skip_title_translation(mode, skip_title_translation)
         if enable_title_skip is None
         else enable_title_skip,
+        translate_academic_footnotes=resolve_translate_academic_footnotes(translate_academic_footnotes),
         enable_reference_tail_skip=bool(resolved_reference_tail_skip),
         enable_reference_zone_skip=should_apply_reference_zone_skip(mode)
         and sci_cutoff_page_idx is not None
@@ -255,7 +259,6 @@ __all__ = [
     "build_book_translation_policy_config",
     "build_translation_policy_config",
     "extract_ocr_preview_text",
-    "resolve_reference_cutoff",
     "should_apply_after_last_title_cutoff",
     "should_apply_reference_tail_skip",
     "should_apply_candidate_continuation_review",

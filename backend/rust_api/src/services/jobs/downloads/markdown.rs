@@ -76,14 +76,18 @@ pub(crate) fn markdown_image_download(
     let images_dir = resolve_markdown_images_dir(&job, deps.data_root)
         .ok_or_else(|| AppError::not_found(format!("markdown images not found: {job_id}")))?;
     let relative_path = safe_markdown_image_path(path)?;
+    let canonical_images_dir = images_dir.canonicalize().map_err(|_| {
+        AppError::not_found(format!("markdown images not found: {job_id}"))
+    })?;
     let file_path = images_dir.join(relative_path);
-    if !file_path.exists() || !file_path.is_file() {
-        return Err(AppError::not_found(format!(
-            "markdown image not found: {path}"
-        )));
+    let canonical_file_path = file_path.canonicalize().map_err(|_| {
+        AppError::not_found(format!("markdown image not found: {path}"))
+    })?;
+    if !canonical_file_path.starts_with(&canonical_images_dir) || !canonical_file_path.is_file() {
+        return Err(AppError::bad_request("invalid markdown image path"));
     }
-    let mime = mime_guess::from_path(&file_path).first_or_octet_stream();
-    Ok(FileDownload::new(file_path, mime.as_ref(), None))
+    let mime = mime_guess::from_path(&canonical_file_path).first_or_octet_stream();
+    Ok(FileDownload::new(canonical_file_path, mime.as_ref(), None))
 }
 
 fn markdown_images_view(
@@ -94,6 +98,9 @@ fn markdown_images_view(
     let Some(images_dir) = resolve_markdown_images_dir(job, deps.data_root) else {
         return Ok(Vec::new());
     };
+    let Ok(canonical_images_dir) = images_dir.canonicalize() else {
+        return Ok(Vec::new());
+    };
     let mut images = Vec::new();
     for entry in walkdir::WalkDir::new(&images_dir)
         .into_iter()
@@ -101,6 +108,12 @@ fn markdown_images_view(
         .filter(|entry| entry.file_type().is_file())
     {
         let path = entry.path();
+        let Ok(canonical_path) = path.canonicalize() else {
+            continue;
+        };
+        if !canonical_path.starts_with(&canonical_images_dir) {
+            continue;
+        }
         let Ok(relative) = path.strip_prefix(&images_dir) else {
             continue;
         };
@@ -245,5 +258,63 @@ mod tests {
             rewritten,
             r#"![Fig \[1\] & \[2\]](http://127.0.0.1:41000/api/v1/jobs/job-2/markdown/images/page-2/chart%20a.png)"#
         );
+    }
+
+    #[test]
+    fn markdown_image_download_rejects_symlink_escaping_images_dir() {
+        let root = std::env::temp_dir().join(format!(
+            "rust-api-md-img-symlink-{}",
+            fastrand::u64(..)
+        ));
+        let data_root = root.join("data");
+        let job_root = data_root.join("jobs/job-sym");
+        let images_dir = job_root.join("md/images");
+        std::fs::create_dir_all(&images_dir).unwrap();
+        let outside_secret = root.join("outside.png");
+        std::fs::write(&outside_secret, b"secret-bytes").unwrap();
+        let good_img = images_dir.join("ok.png");
+        std::fs::write(&good_img, b"ok-bytes").unwrap();
+
+        let escape_link = images_dir.join("escape.png");
+        #[cfg(unix)]
+        let symlink_created = std::os::unix::fs::symlink(&outside_secret, &escape_link).is_ok();
+        #[cfg(windows)]
+        let symlink_created = std::os::windows::fs::symlink_file(&outside_secret, &escape_link).is_ok();
+
+        let db = crate::db::Db::new(data_root.join("db/jobs.db"), data_root.clone());
+        db.init().unwrap();
+        let mut job = crate::models::domain::JobSnapshot::new(
+            "job-sym".to_string(),
+            crate::models::request::CreateJobInput::default(),
+            vec![],
+        );
+        job.artifacts = Some(crate::models::domain::JobArtifacts {
+            job_root: Some(job_root.to_string_lossy().to_string()),
+            ..crate::models::domain::JobArtifacts::default()
+        });
+        db.save_job(&job).unwrap();
+        let downloads_dir = data_root.join("downloads");
+        let downloads_lock = std::sync::Arc::new(tokio::sync::Mutex::new(()));
+        let replay = crate::services::jobs::creation::context::ReplayDeps::new(
+            &root,
+            &root,
+            "python",
+            &data_root,
+        );
+        let deps = super::QueryJobsDeps::new(
+            &db,
+            &data_root,
+            &downloads_dir,
+            &downloads_lock,
+            replay,
+        );
+
+        assert!(super::markdown_image_download(&deps, "job-sym", "ok.png").is_ok());
+        if symlink_created {
+            let err = super::markdown_image_download(&deps, "job-sym", "escape.png")
+                .expect_err("symlink outside images_dir must be rejected");
+            assert!(err.to_string().contains("invalid markdown image path"));
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

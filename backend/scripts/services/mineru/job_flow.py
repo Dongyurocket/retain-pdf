@@ -7,8 +7,10 @@ from foundation.shared.job_dirs import JobDirs
 from foundation.shared.job_dirs import job_dirs_from_explicit_args
 from foundation.shared.local_env import get_secret
 from services.document_schema.adapters import adapt_path_to_document_v1_with_report
+from services.document_schema.postprocess import postprocess_normalized_document
 from services.document_schema.providers import PROVIDER_MINERU
 from services.document_schema.reporting import build_normalization_summary
+from services.document_schema.validator import build_validation_report
 from services.mineru.artifacts import build_mineru_artifact_paths
 from services.mineru.artifacts import download_and_unpack_bundle
 from services.mineru.artifacts import ensure_source_pdf_from_bundle
@@ -39,6 +41,7 @@ def _materialize_normalized_document(
     normalized_report_json_path: Path,
     document_id: str,
     provider_version: str,
+    source_pdf_path: Path | None = None,
 ) -> dict:
     # Job flow only orchestrates persistence.
     # Provider-specific raw -> normalized logic lives behind the adapter interface.
@@ -48,11 +51,14 @@ def _materialize_normalized_document(
         provider=PROVIDER_MINERU,
         provider_version=provider_version,
     )
+    normalized_document = postprocess_normalized_document(
+        normalized_document,
+        source_pdf_path=source_pdf_path,
+    )
+    report = build_validation_report(normalized_document)
+    normalization_report["validation"] = report
     save_json(normalized_json_path, normalized_document, compact=True)
     save_json(normalized_report_json_path, normalization_report)
-    # The adapter already validated the document; reuse its report instead of
-    # re-reading and re-validating the saved file.
-    report = normalization_report["validation"]
     normalization_summary = build_normalization_summary(normalization_report)
     print(
         "normalized document validated: "
@@ -153,6 +159,7 @@ def run_mineru_to_job_dir(args: Namespace) -> tuple[JobDirs, Path, Path, Path]:
         normalized_report_json_path=artifact_paths.normalized_report_json_path,
         document_id=job_dirs.root.name,
         provider_version=str(args.model_version or ""),
+        source_pdf_path=source_pdf_path,
     )
 
     print(f"source: {job_dirs.source_dir}")

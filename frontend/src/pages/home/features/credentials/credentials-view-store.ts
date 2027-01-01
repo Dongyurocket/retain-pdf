@@ -37,6 +37,7 @@ export type CredentialsViewState = {
   deepSeek: CredentialsMessage;
   deepSeekTopUpVisible: boolean;
   dialogStatus: CredentialsMessage;
+  backendRestartRequired: boolean;
   /** 只读态,供 HeroUpload 订阅决定上传瓦片锁定/credential-gate 可见性 */
   credentialGate: CredentialGateState;
 };
@@ -57,6 +58,7 @@ export type CredentialsViewActions = {
     state: CredentialsViewState,
     payload?: { message?: string; tone?: string },
   ): CredentialsViewState;
+  setBackendRestartRequired(state: CredentialsViewState, required?: boolean): CredentialsViewState;
   setCredentialGate(
     state: CredentialsViewState,
     payload?: Partial<CredentialGateState>,
@@ -79,6 +81,7 @@ export function createCredentialsViewFeature({
       deepSeek: { message: "", tone: "" },
       deepSeekTopUpVisible: false,
       dialogStatus: { message: "", tone: "" },
+      backendRestartRequired: false,
       // 只读态,供 3a HeroUpload 订阅决定上传瓦片锁定/credential-gate 可见性
       // (蓝图 §2.2「upload 按钮锁定态移交 3a」——本域只写这份快照,不直接
       // 触碰 upload-view-store.js/HeroUpload.jsx)。
@@ -114,6 +117,9 @@ export function createCredentialsViewFeature({
       },
       setDialogStatus(currentState, { message = "", tone = "" } = {}) {
         return { ...currentState, dialogStatus: { message, tone } };
+      },
+      setBackendRestartRequired(currentState, required = false) {
+        return { ...currentState, backendRestartRequired: Boolean(required) };
       },
       setCredentialGate(currentState, payload = {}) {
         return {
@@ -224,6 +230,7 @@ export function createCredentialsViewFeature({
       }
     },
     setDialogStatus: (message = "", tone = "") => store.actions.setDialogStatus({ message, tone }),
+    setBackendRestartRequired: (required = false) => store.actions.setBackendRestartRequired(required),
     setHiddenOcrProvider: () => {
       // no-op:credentialsStatePort.patchCredentials(default-state-port.js 单例)
       // 的 mirrorToDom 副作用已经同步写过隐藏 input(见 browser.js 的

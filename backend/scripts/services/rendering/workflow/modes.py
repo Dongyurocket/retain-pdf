@@ -60,7 +60,9 @@ def run_dual_render(
         indent_detection_pdf_path=_indent_detection_pdf_path(context, source_pdf_path),
         first_line_indent_lookup=context.first_line_indent_lookup,
         effective_inner_bbox_lookup=context.effective_inner_bbox_lookup,
-        request_chat_content_fn=None,
+        source_text_precleaned_page_indices=context.source_text_precleaned_page_indices,
+        visual_profile_path=context.visual_profile_path,
+        visual_cover_page_indices=context.visual_cover_page_indices,
     )
     final_compressed = _compress_final_pdf_if_needed(context, mode="dual")
     return len(translated_pages), {"mode": "dual", "final_image_compressed": final_compressed}
@@ -117,7 +119,6 @@ def run_selected_pages_overlay_render(
         precomputed_colors_by_item_id=context.render_colors_by_item_id,
         visual_profile_path=context.visual_profile_path,
         visual_cover_page_indices=remapped_visual_cover_pages,
-        request_chat_content_fn=None,
     )
     final_compressed = _compress_final_pdf_if_needed(context, mode="selected_pages_overlay")
     diagnostics = dict(overlay_diagnostics)
@@ -153,7 +154,6 @@ def run_overlay_render(
         prebuilt_source_path=None if context.no_cache else context.overlay_source_path,
         visual_cover_page_indices=context.visual_cover_page_indices,
         no_cache=context.no_cache,
-        request_chat_content_fn=None,
     )
     final_compressed = _compress_final_pdf_if_needed(context, mode="overlay")
     diagnostics = dict(overlay_diagnostics)
@@ -168,7 +168,11 @@ def run_background_typst_render(
     context: RenderExecutionContext,
     visual_only_background: bool = False,
 ) -> tuple[int, dict[str, object]]:
-    if visual_only_background:
+    use_visual_cover = (
+        visual_only_background
+        or str(context.source_cleanup_strategy or "").strip().lower() == "typst_fill"
+    )
+    if use_visual_cover:
         print("typst visual-only background render selected", flush=True)
     else:
         print("typst background render selected", flush=True)
@@ -181,7 +185,7 @@ def run_background_typst_render(
         base_url=context.base_url,
         font_family=context.typst_font_family,
         compile_workers=context.compile_workers,
-        redaction_strategy="visual_cover" if visual_only_background else None,
+        redaction_strategy="visual_cover" if use_visual_cover else None,
         indent_detection_pdf_path=_indent_detection_pdf_path(context, source_pdf_path),
         first_line_indent_lookup=context.first_line_indent_lookup,
         effective_inner_bbox_lookup=context.effective_inner_bbox_lookup,
@@ -190,7 +194,6 @@ def run_background_typst_render(
         precomputed_colors_by_item_id=context.render_colors_by_item_id,
         visual_profile_path=context.visual_profile_path,
         fast_save=_should_fast_save(context),
-        request_chat_content_fn=None,
     )
     mode = "typst_visual" if visual_only_background else "typst"
     final_compressed = _compress_final_pdf_if_needed(context, mode=mode)

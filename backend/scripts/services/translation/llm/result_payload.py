@@ -20,13 +20,24 @@ def normalize_decision(value: str) -> str:
     return "translate"
 
 
-def result_entry(decision: str, translated_text: str) -> dict[str, str]:
+def result_entry(
+    decision: str,
+    translated_text: str,
+    *,
+    final_status: str | None = None,
+    degradation_reason: str | None = None,
+) -> dict[str, str]:
     normalized_decision = normalize_decision(decision)
     payload = {
         "decision": normalized_decision,
         "translated_text": "" if normalized_decision == KEEP_ORIGIN_LABEL else (translated_text or "").strip(),
     }
-    payload["final_status"] = "kept_origin" if normalized_decision == KEEP_ORIGIN_LABEL else "translated"
+    default_status = "kept_origin" if normalized_decision == KEEP_ORIGIN_LABEL else "translated"
+    normalized_status = str(final_status or "").strip()
+    payload["final_status"] = normalized_status or default_status
+    normalized_reason = str(degradation_reason or "").strip()
+    if normalized_reason:
+        payload["degradation_reason"] = normalized_reason
     return payload
 
 

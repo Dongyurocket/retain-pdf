@@ -13,6 +13,7 @@ from services.translation.llm.shared.orchestration.direct_typst_recovery_actions
 from services.translation.llm.shared.orchestration.short_text_retry import translate_empty_short_text_retry
 import services.translation.llm.shared.orchestration.intentional_keep_origin as intentional_keep_origin
 import services.translation.llm.shared.orchestration.terminal_payloads as terminal_payloads
+from services.translation.llm.validation.english_residue import is_translatable_text_role
 from services.translation.llm.validation.english_residue import should_force_translate_body_text
 
 
@@ -24,7 +25,7 @@ def _direct_typst_validation_failure_payload(
     degradation_reason: str,
     error_code: str,
 ) -> dict[str, dict[str, str]]:
-    if should_force_translate_body_text(item):
+    if is_translatable_text_role(item) and should_force_translate_body_text(item):
         return terminal_payloads.translation_failed_payload_for_validation(
             item,
             context=context,

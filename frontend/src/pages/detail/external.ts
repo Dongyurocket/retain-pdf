@@ -52,4 +52,5 @@ export { RenderDiagnosticsPanel } from "../../shared/react/RenderDiagnosticsPane
 export { ArtifactExportPanel } from "../../shared/react/ArtifactExportPanel.jsx";
 export { TranslationDebugTab } from "../home/features/status-detail/TranslationDebugTab.jsx";
 
+export { bootstrapDesktopRuntime } from "../../js/config/desktop-persistence.js";
 export { downloadJobArtifact } from "../../js/features/artifact-downloads/job-export.js";

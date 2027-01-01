@@ -773,7 +773,7 @@ def register_job_tools(
         action: str = "resume",
         idempotency_key: str = "",
     ) -> Any:
-        """Resume a failed/interrupted job from reusable artifacts (action='resume') or rerun from scratch (action='rerun')."""
+        """Resume a failed/interrupted job from reusable artifacts (action='resume') or rerun from the latest reusable checkpoint — e.g. in-place rerender when translations exist, or derived resume from normalized OCR (action='rerun'). For a full from-scratch rerun bypassing OCR and translation caches, call retainpdf_retry_stage with stage='ocr', create_new_job=True, force_full_reprocess=True."""
         require_permission(
             client.get_settings().permission_profile,
             PermissionTier.WRITE,

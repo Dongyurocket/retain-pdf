@@ -129,13 +129,18 @@ def last_word(text: str) -> str:
     return tokens[-1].lower() if tokens else ""
 
 
+def first_word(text: str) -> str:
+    match = re.match(r"^[\"'“‘(\[\s]*([A-Za-z]+(?:[-'][A-Za-z]+)?)", text or "")
+    return match.group(1).lower() if match else ""
+
+
 def starts_like_continuation(text: str) -> bool:
     stripped = normalize_text(text)
     if not stripped:
         return False
     if LOWER_START_RE.match(stripped):
         return True
-    first = last_word(stripped[:32])
+    first = first_word(stripped)
     return first in CONTINUATION_START_WORDS
 
 

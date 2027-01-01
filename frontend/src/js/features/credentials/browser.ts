@@ -26,6 +26,7 @@ import {
 import { createCredentialRuntimeEnvPort } from "./runtime-env-port.js";
 import { createCredentialUploadReadinessPort } from "./upload-readiness-port.js";
 import { loadBrowserStoredConfig, savePersistedBrowserStoredConfig } from "../../config/persisted-config.js";
+import { savePersistedDesktopConfig } from "../../config/desktop-persistence.js";
 import { notifyCredentialsChanged } from "../../reader/ai/config.js";
 import type {
   CredentialsFields,
@@ -65,6 +66,7 @@ export interface CredentialsViewPort {
     activateCredentialTab?: (tabName?: string) => void;
   }) => void;
   setDialogStatus?: (message?: string, tone?: string) => void;
+  setBackendRestartRequired?: (required?: boolean) => void;
   setHiddenOcrProvider?: (providerId?: string) => void;
   setOcrValidationMessage?: (message?: string, tone?: string, providerId?: string) => void;
   syncOcrProviderControls?: (providerId?: string) => void;
@@ -458,14 +460,14 @@ export function mountBrowserCredentialsFeature({
     };
 
     // 保存只做落盘；联网校验留给「检测」按钮。
-    // 必须 await 完整持久化（含桌面 snapshot），再通知 AI 门禁刷新。
+    // P0-D2：先发 IPC / 持久化保存，仅在成功后更新当前运行态；保存失败时完整回滚，绝不留脏运行态。
+    // 桌面模式下走单次原子 IPC（含凭证 + developerConfig + firstRunCompleted），
+    // 避免多次串行 IPC 覆盖并保留主进程返回的 backendRestartRequired / warning 状态。
+    let saveResult: Record<string, unknown> | null = null;
+    const previousCredentials = { ...readCurrentCredentials() };
     try {
-      credentialsStatePort.setCredentials?.(nextCredentials);
-      // 统一走 savePersisted*：localStorage + 桌面 snapshot/IPC 一次写齐
-      await savePersistedBrowserStoredConfig(nextCredentials);
-      // 兼容旧注入（桌面 markConfigured / 任务选项）
       if (runtimeEnv.isDesktopMode() && saveDesktopConfig) {
-        await persistDesktopCredentials({
+        saveResult = (await persistDesktopCredentials({
           currentOcrProvider,
           defaultModelApiKey,
           defaultModelBaseUrl,
@@ -480,8 +482,15 @@ export function mountBrowserCredentialsFeature({
           },
           values: { ...values, modelApiKey },
           setupModePort,
-        });
+        })) as Record<string, unknown>;
+      } else if (runtimeEnv.isDesktopMode()) {
+        saveResult = (await savePersistedBrowserStoredConfig(nextCredentials)) as Record<string, unknown>;
+        await saveTaskOptions?.(buildTaskOptionsFromDialogValues({
+          values,
+          defaultModelBaseUrl,
+        }));
       } else {
+        await savePersistedBrowserStoredConfig(nextCredentials);
         await persistBrowserCredentials({
           applyCredentialInputs: applyHiddenCredentialInputs,
           currentOcrProvider,
@@ -492,29 +501,119 @@ export function mountBrowserCredentialsFeature({
           values: { ...values, modelApiKey },
         });
       }
-      // 再次保证内存态与刚写入的 next 一致。
-      // 但 await 持久化期间用户可能已切换 OCR 引擎（changeProvider 直接
-      // patch store）——provider 以最新状态为准，不用保存时的旧快照覆盖，
-      // 否则异步落盘的第二笔会把刚切的引擎悄悄写回去。
+      // 仅在持久化/IPC 成功后更新内存运行态。
+      // 若 await 期间用户已切换 OCR 引擎，provider 以最新状态为准。
       const latestCredentials: Partial<CredentialsFields> = credentialsStatePort.getCredentials?.() || {};
+      const persistedBrowser = (saveResult?.browserConfig && typeof saveResult.browserConfig === "object")
+        ? (saveResult.browserConfig as Partial<CredentialsFields>)
+        : {};
       credentialsStatePort.setCredentials?.({
         ...nextCredentials,
-        ocrProvider: latestCredentials.ocrProvider || nextCredentials.ocrProvider,
+        ...persistedBrowser,
+        ocrProvider: latestCredentials.ocrProvider || persistedBrowser.ocrProvider || nextCredentials.ocrProvider,
       });
     } catch (error) {
+      // IPC 或持久化失败：回滚至保存前的运行态，绝不保留未持久化的新凭证。
+      credentialsStatePort.setCredentials?.(previousCredentials);
       const message = (error as { message?: string })?.message || String(error);
+      viewPort.setBackendRestartRequired?.(false);
       viewPort.setDialogStatus(message, "error");
       viewPort.setDeepSeekValidationMessage(message, "error");
       return false;
     }
+    const backendRestartRequired = Boolean(saveResult?.backendRestartRequired);
+    const backendRestarted = Boolean(saveResult?.backendRestarted);
+    const credentialStorageWarning = typeof saveResult?.credentialStorageWarning === "string"
+      ? saveResult.credentialStorageWarning.trim()
+      : "";
     // 写回可见输入，避免保存后输入框仍显示空
     syncBrowserDialogFromCredentialState();
     onCredentialStateChange?.();
     notifyCredentialsChanged();
-    viewPort.setDialogStatus("已保存", "valid");
-    // 首次配置弹窗保存后关闭；设置中心内嵌时保持打开以便继续改任务选项
-    if (setupModePort.currentSetupMode?.()) {
+    viewPort.setBackendRestartRequired?.(backendRestartRequired);
+    if (backendRestartRequired) {
+      const warningText = credentialStorageWarning
+        ? `配置已保存，需重启本地后端生效。${credentialStorageWarning}`
+        : "配置已保存，但当前有任务正在运行或使用外部后端，需重启本地后端生效。";
+      viewPort.setDialogStatus(warningText, "warning");
+    } else if (credentialStorageWarning) {
+      viewPort.setDialogStatus(`已保存（注意：${credentialStorageWarning}）`, "warning");
+    } else if (backendRestarted) {
+      viewPort.setDialogStatus("已保存，本地后端已自动重启生效", "valid");
+    } else {
+      viewPort.setDialogStatus("已保存", "valid");
+    }
+    // 首次配置弹窗保存后关闭；若需重启本地后端提示则保持展示或由用户一键重启
+    if (setupModePort.currentSetupMode?.() && !backendRestartRequired) {
       viewPort.closeDialog();
+    }
+    return true;
+  }
+
+  /**
+   * P0-D2：显式清空单个敏感凭证（区别于“密码框留空沿用旧值”），
+   * 桌面模式下携带 clearUndecryptableCredentials 通知主进程同时清理不可解密密文与环境变量。
+   * 同样遵循先持久化/IPC、成功后更新运行态、失败时完整回滚的原则。
+   */
+  async function handleClearCredential(fieldKey: "paddleToken" | "mineruToken" | "modelApiKey") {
+    const fieldLabels: Record<string, string> = {
+      paddleToken: "Paddle OCR 令牌",
+      mineruToken: "MinerU OCR 令牌",
+      modelApiKey: "模型 API 密钥",
+    };
+    const label = fieldLabels[fieldKey];
+    if (!label) {
+      return false;
+    }
+    const previousCredentials = { ...readCurrentCredentials() };
+    const nextCredentials: CredentialsFields = {
+      ...loadBrowserStoredConfig(),
+      ...previousCredentials,
+      [fieldKey]: "",
+    };
+    let saveResult: Record<string, unknown> | null = null;
+    try {
+      if (runtimeEnv.isDesktopMode() && saveDesktopConfig) {
+        saveResult = (await saveDesktopConfig({
+          ...nextCredentials,
+          [fieldKey]: "",
+          clearUndecryptableCredentials: [fieldKey],
+        })) as Record<string, unknown>;
+      } else if (runtimeEnv.isDesktopMode()) {
+        saveResult = (await savePersistedDesktopConfig({
+          browserConfig: { ...nextCredentials, [fieldKey]: "" },
+          clearUndecryptableCredentials: [fieldKey],
+        })) as Record<string, unknown>;
+      } else {
+        await savePersistedBrowserStoredConfig(nextCredentials);
+        await saveBrowserStoredConfig?.(nextCredentials);
+      }
+      const persistedBrowser = (saveResult?.browserConfig && typeof saveResult.browserConfig === "object")
+        ? (saveResult.browserConfig as Partial<CredentialsFields>)
+        : {};
+      credentialsStatePort.setCredentials?.({
+        ...nextCredentials,
+        ...persistedBrowser,
+        [fieldKey]: "",
+      });
+    } catch (error) {
+      credentialsStatePort.setCredentials?.(previousCredentials);
+      const message = (error as { message?: string })?.message || String(error);
+      viewPort.setDialogStatus(`清空 ${label} 失败：${message}`, "error");
+      return false;
+    }
+    syncBrowserDialogFromCredentialState();
+    onCredentialStateChange?.();
+    notifyCredentialsChanged();
+    const backendRestartRequired = Boolean(saveResult?.backendRestartRequired);
+    const backendRestarted = Boolean(saveResult?.backendRestarted);
+    viewPort.setBackendRestartRequired?.(backendRestartRequired);
+    if (backendRestartRequired) {
+      viewPort.setDialogStatus(`已清空 ${label}，需重启本地后端生效。`, "warning");
+    } else if (backendRestarted) {
+      viewPort.setDialogStatus(`已清空 ${label}，本地后端已自动重启生效。`, "valid");
+    } else {
+      viewPort.setDialogStatus(`已清空 ${label}`, "valid");
     }
     return true;
   }
@@ -537,6 +636,7 @@ export function mountBrowserCredentialsFeature({
     validateOcr: handleBrowserOcrValidate,
     validateDeepSeek: handleBrowserDeepSeekValidate,
     save: handleBrowserCredentialSave,
+    clearCredential: handleClearCredential,
     open: openBrowserCredentialsDialog,
     activateCredentialTab,
     changeProvider: (event) => {
@@ -550,6 +650,7 @@ export function mountBrowserCredentialsFeature({
 
   return {
     activateCredentialTab,
+    clearCredential: handleClearCredential,
     ensureOcrCredentialsReady,
     hasBrowserCredentials,
     openBrowserCredentialsDialog,

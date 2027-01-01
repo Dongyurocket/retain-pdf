@@ -26,12 +26,12 @@
   position: fixed;
   inset: 0;
   margin: auto;
-  z-index: 101;
+  z-index: calc(var(--z-dialog, 100) + 1);
   /* 上传入口：更紧凑，避免半屏空白大弹窗 */
   width: min(420px, calc(100vw - 28px));
   max-height: min(480px, calc(100vh - 32px));
   overflow: hidden;
-  border-radius: 18px;
+  border-radius: var(--panel-radius);
 
   &.is-status-mode {
     --status-card-scale: 1;
@@ -63,7 +63,7 @@
      这个对话框的原始视觉是浅色模糊,复用会造成背板变色的可见视觉回归。 */
   position: fixed;
   inset: 0;
-  z-index: 100;
+  z-index: var(--z-dialog, 100);
   /* 与全站统一背板同源（--dialog-scrim），不再各写各的 62% */
   background: var(--dialog-scrim);
   backdrop-filter: blur(10px);
@@ -80,7 +80,7 @@
   grid-template-rows: auto minmax(0, 1fr);
   width: 100%;
   height: 100%;
-  border-radius: 22px;
+  border-radius: var(--panel-radius);
   overflow: hidden;
   background: var(--paper);
   border: 1px solid color-mix(in srgb, var(--ink) 8%, transparent);
@@ -203,14 +203,9 @@
 }
 
 
-@utility translation-workflow-open {
-  &html {
-    overflow: hidden;
-  }
-
-  & html body {
-    overflow: hidden;
-  }
+html.translation-workflow-open,
+html.translation-workflow-open body {
+  overflow: hidden;
 }
 
 

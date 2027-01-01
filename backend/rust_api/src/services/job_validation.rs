@@ -226,6 +226,7 @@ pub fn validate_render_options(input: &CreateJobInput) -> Result<(), AppError> {
         "render.translated_pdf_name",
         &input.render.translated_pdf_name,
     )?;
+    validate_typst_font_family("render.typst_font_family", &input.render.typst_font_family)?;
     validate_allowed_value(
         "render.render_mode",
         &input.render.render_mode,
@@ -276,6 +277,28 @@ pub fn validate_render_options(input: &CreateJobInput) -> Result<(), AppError> {
         "render.inner_bbox_dense_shrink_y",
         input.render.inner_bbox_dense_shrink_y,
     )?;
+    Ok(())
+}
+
+fn validate_typst_font_family(field: &str, value: &str) -> Result<(), AppError> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    if trimmed.chars().count() > 128 {
+        return Err(AppError::bad_request(format!(
+            "{field} must be at most 128 characters"
+        )));
+    }
+    let valid = trimmed.chars().all(|ch| {
+        !ch.is_control()
+            && (ch.is_alphanumeric() || matches!(ch, ' ' | '-' | '_' | '.' | ',' | '+'))
+    });
+    if !valid {
+        return Err(AppError::bad_request(format!(
+            "{field} contains disallowed characters; only letters, digits, spaces, and - _ . , + are allowed"
+        )));
+    }
     Ok(())
 }
 
@@ -952,6 +975,43 @@ mod tests {
             assert!(
                 err.to_string().contains("translation.reasoning_effort"),
                 "unexpected error for {invalid}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn typst_font_family_allowlist_accepts_safe_names_and_rejects_control_or_quotes() {
+        for allowed in [
+            "",
+            "   ",
+            "Noto Serif CJK SC",
+            "Source Han Sans CN, Arial, Times New Roman",
+            "LXGW WenKai Mono_v1.2+Regular-Bold",
+        ] {
+            let mut input = CreateJobInput::default();
+            input.render.typst_font_family = allowed.to_string();
+            assert!(
+                validate_render_options(&input).is_ok(),
+                "typst_font_family={allowed:?} should be allowed"
+            );
+        }
+
+        for disallowed in [
+            "\"Noto Serif\"",
+            "'Noto Serif'",
+            "Font\n#panic()",
+            "Font\x00Name",
+            "Font; #import",
+            "Font\\Escape",
+            "Font(1)",
+        ] {
+            let mut input = CreateJobInput::default();
+            input.render.typst_font_family = disallowed.to_string();
+            let err = validate_render_options(&input)
+                .expect_err("disallowed typst_font_family must fail");
+            assert!(
+                err.to_string().contains("render.typst_font_family"),
+                "unexpected error for {disallowed:?}: {err}"
             );
         }
     }

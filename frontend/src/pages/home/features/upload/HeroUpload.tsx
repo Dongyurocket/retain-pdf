@@ -8,7 +8,8 @@
 // - 页码区间 input → uploadFeature.constrainPageRanges({source})
 // - #credential-gate-action → openBrowserCredentials（非 setupMode → 设置 → API）
 
-import { useCallback } from "react";
+import { useCallback, useState } from "react";
+import { toast } from "sonner";
 import { useStoreSnapshot } from "../../../../shared/react/use-store.js";
 import { useHomeServices } from "../../home-services-context.js";
 import { APP_EVENTS } from "../../composition/external.js";
@@ -48,6 +49,11 @@ function InlinePageRange({ upload, onConstrain, onPatch }) {
       onPatch(source === "start"
         ? { pageRangeStart: event.target.value }
         : { pageRangeEnd: event.target.value });
+    };
+  }
+
+  function handleBlur(source) {
+    return () => {
       onConstrain(source);
     };
   }
@@ -71,6 +77,7 @@ function InlinePageRange({ upload, onConstrain, onPatch }) {
           {...maxAttr}
           value={upload.pageRangeStart}
           onInput={handleInput("start")}
+          onBlur={handleBlur("start")}
         />
       </label>
       <label>
@@ -86,6 +93,7 @@ function InlinePageRange({ upload, onConstrain, onPatch }) {
           {...maxAttr}
           value={upload.pageRangeEnd}
           onInput={handleInput("end")}
+          onBlur={handleBlur("end")}
         />
       </label>
     </div>
@@ -117,10 +125,52 @@ export function HeroUpload() {
   const services = useHomeServices();
   const upload = useStoreSnapshot(services.stores.uploadView);
   const workflow = useStoreSnapshot(services.stores.workflowView);
+  const [dragOver, setDragOver] = useState(false);
 
   const fileInputRef = useCallback((node) => {
     services.uploadDomRefs.fileInput = node;
   }, [services]);
+
+  function isPdfFile(file: File | null | undefined): boolean {
+    if (!file) return false;
+    const type = `${file.type || ""}`.toLowerCase();
+    const name = `${file.name || ""}`.toLowerCase();
+    return type === "application/pdf" || name.endsWith(".pdf");
+  }
+
+  function handleDragOver(event) {
+    event.preventDefault();
+    if (!upload.tileEnabled || upload.tileLocked) return;
+    if (!dragOver) setDragOver(true);
+  }
+
+  function handleDragLeave(event) {
+    if (event.currentTarget.contains(event.relatedTarget)) return;
+    setDragOver(false);
+  }
+
+  function handleDrop(event) {
+    event.preventDefault();
+    setDragOver(false);
+    if (!upload.tileEnabled || upload.tileLocked) return;
+    const dropped = event.dataTransfer?.files?.[0];
+    if (!dropped) return;
+    if (!isPdfFile(dropped)) {
+      toast.error("仅支持拖入 PDF 文件（.pdf）。");
+      return;
+    }
+    const fileInput = services.uploadDomRefs.fileInput;
+    if (fileInput && typeof DataTransfer !== "undefined") {
+      try {
+        const dt = new DataTransfer();
+        dt.items.add(dropped);
+        fileInput.files = dt.files;
+      } catch {
+        // jsdom / fallback
+      }
+    }
+    void services.features.uploadFeature?.handleFileSelected(dropped);
+  }
 
   // 镜像 bindUploadTilePicker:空白处点击代理到文件选择
   function handleTileClick(event) {
@@ -144,11 +194,20 @@ export function HeroUpload() {
     upload.tileLocked ? "is-locked" : "",
     upload.ready ? "is-ready" : "",
     upload.uploading ? "is-uploading" : "",
+    dragOver ? "is-drag-over" : "",
   ].filter(Boolean).join(" ");
 
   return (
     <>
-      <div className={tileClasses} onClick={handleTileClick}>
+      <div
+        className={tileClasses}
+        data-drag-over={dragOver ? "true" : "false"}
+        onClick={handleTileClick}
+        onDragEnter={handleDragOver}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+      >
         <input
           id="file"
           name="file"
@@ -201,13 +260,13 @@ export function HeroUpload() {
         <TranslationBudgetNote budget={workflow.budget} />
       </div>
 
-      {/* 上传完成后给出明确二选一：直接翻译（提交 job）/ 仅收藏（关对话框入库） */}
+      {/* 上传完成后给出明确二选一：直接翻译（提交 job）/ 仅加入任务列表（关对话框入库） */}
       <div
         id="upload-ready-hint"
         className={`upload-ready-hint${upload.ready ? "" : " hidden"}`}
         aria-live="polite"
       >
-        文件已就绪：可<strong>直接翻译</strong>，或<strong>仅收藏</strong>到书架稍后再翻。
+        文件已就绪：可<strong>直接翻译</strong>，或<strong>仅加入任务列表</strong>稍后再翻。
       </div>
 
       <div id="upload-action-slot" className={`upload-action-slot${upload.actionSlotVisible ? "" : " hidden"}`}>
@@ -227,10 +286,13 @@ export function HeroUpload() {
             type="button"
             className={`secondary${upload.ready ? "" : " hidden"}`}
             disabled={!upload.ready || workflow.submitBusy}
-            title="只加入书架，不开始翻译"
-            onClick={() => services.library.actions.storeOnly?.()}
+            title="仅加入任务列表，不立即开始翻译"
+            onClick={() => {
+              services.library.actions.storeOnly?.();
+              toast.success("已加入任务列表，可随时点击该文档发起翻译。");
+            }}
           >
-            仅收藏
+            仅加入任务列表
           </button>
           <button
             id="submit-btn"

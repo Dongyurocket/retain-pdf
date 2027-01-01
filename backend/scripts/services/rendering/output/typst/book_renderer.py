@@ -577,12 +577,17 @@ def build_dual_book_pdf(
     temp_root: Path | None = None,
     cover_only: bool = False,
     redaction_strategy: str | None = None,
+    fast_save: bool = False,
     indent_detection_pdf_path: Path | None = None,
     first_line_indent_lookup: dict[str, float] | None = None,
     effective_inner_bbox_lookup: dict[str, list[float]] | None = None,
+    source_text_precleaned_page_indices: frozenset[int] = frozenset(),
+    visual_profile_path: Path | None = None,
+    visual_cover_page_indices: frozenset[int] = frozenset(),
     request_chat_content_fn: TypstRepairRequestFn | None = None,
 ) -> None:
-    source_doc = fitz.open(source_pdf_path)
+    original_pdf_path = indent_detection_pdf_path or source_pdf_path
+    source_doc = fitz.open(original_pdf_path)
     translated_doc = fitz.open(source_pdf_path)
     dual_doc = fitz.open()
     try:
@@ -600,9 +605,14 @@ def build_dual_book_pdf(
             temp_root=typst_temp_root,
             cover_only=cover_only,
             redaction_strategy=redaction_strategy,
-            source_pdf_path=indent_detection_pdf_path or source_pdf_path,
+            source_pdf_path=original_pdf_path,
             first_line_indent_lookup=first_line_indent_lookup,
             effective_inner_bbox_lookup=effective_inner_bbox_lookup,
+            source_text_precleaned_page_indices=source_text_precleaned_page_indices,
+            source_base_pdf_path=source_pdf_path,
+            color_sample_pdf_path=original_pdf_path,
+            visual_profile_path=visual_profile_path,
+            visual_cover_page_indices=visual_cover_page_indices,
             request_chat_content_fn=request_chat_content_fn,
         )
         build_dual_doc_pages(
@@ -613,7 +623,10 @@ def build_dual_book_pdf(
             end_page=end_page,
         )
         copy_toc(source_doc, dual_doc, start_page=start_page, end_page=end_page)
-        save_optimized_pdf(dual_doc, output_pdf_path)
+        if fast_save:
+            save_fast_pdf(dual_doc, output_pdf_path)
+        else:
+            save_optimized_pdf(dual_doc, output_pdf_path)
     finally:
         dual_doc.close()
         translated_doc.close()

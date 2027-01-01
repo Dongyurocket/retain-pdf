@@ -8,7 +8,9 @@ from .aggregator import TranslationRunDiagnostics
 from .item_summary import normalized_item_diagnostics
 from .models import FinalStatus
 from .status import has_repaired_translation_artifact
+from .status import has_retained_failed_origin_chunks
 from .status import has_translation_artifact
+from .status import has_unresolved_dead_letter
 from .status import is_blocking_untranslated
 
 
@@ -59,6 +61,9 @@ def aggregate_payload_diagnostics(translated_pages_map: dict[int, list[dict]]) -
             if (
                 item_final_status == FinalStatus.TRANSLATED.value
                 and item_has_translation_artifact
+                and item.get("partial_export_marker") is not True
+                and not has_unresolved_dead_letter(item, payload)
+                and not has_retained_failed_origin_chunks(item, payload)
             ) or has_repaired_translation_artifact(item, payload):
                 final_status = FinalStatus.TRANSLATED.value
             # Conversely, failed/kept_origin item terminal states remain authoritative when no

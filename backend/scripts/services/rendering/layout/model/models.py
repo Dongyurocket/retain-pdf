@@ -79,6 +79,7 @@ class RenderLayoutBlock:
     cover_fill: tuple[float, float, float] = (1, 1, 1)
     use_cover_fill: bool = False
     skip_reason: str = ""
+    source_item_id: str = ""
     preserve_line_breaks: bool = False
     preserved_line_boxes: list[RenderLineBox] | None = None
     toc_entries: list[RenderTocEntry] | None = None

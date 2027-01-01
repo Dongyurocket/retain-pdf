@@ -44,15 +44,25 @@ pub(super) fn effective_worker_timeout_secs(
 }
 
 pub(super) fn timeout_detail_for_stage(stage: Option<&str>) -> &'static str {
-    match stage {
+    match stage.map(str::trim) {
         Some("normalizing") => "normalization timeout",
-        _ => "provider timeout",
+        Some("translating" | "translation_prepare") => "translation timeout",
+        Some("rendering" | "render_prepare") => "render timeout",
+        Some(other)
+            if other == "ocr"
+                || other.starts_with("ocr_")
+                || other.starts_with("mineru_") =>
+        {
+            "provider timeout"
+        }
+        _ => "worker timeout",
     }
 }
 
 pub(super) fn apply_timeout_failure(job: &mut JobSnapshot, timestamp: String) {
     let timeout_detail = timeout_detail_for_stage(job.stage.as_deref()).to_string();
     job.pid = None;
+    job.pid_created_at = None;
     job.updated_at = timestamp.clone();
     job.finished_at = Some(timestamp);
     job.status = JobStatusKind::Failed;

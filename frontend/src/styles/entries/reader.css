@@ -33,24 +33,18 @@
 @import "../core/download-toast.css";
 @import "../dialog-shell.css";
 
-/* —— 默认 react-pdf 路径（无 legacy 残留） —— */
+/* —— 默认 react-pdf 路径（无 legacy/Lite 已下线 AI/收藏残留） —— */
 @import "../reader.utilities.css";
 @import "../reader/layout.css" layer(pages);
 @import "../reader/chrome.css" layer(pages);
 @import "../reader/content.css" layer(pages);
 @import "../reader/react-pdf.css" layer(pages);
-@import "../core/favorite-actions.css" layer(pages);
 @import "../reader/fab.css" layer(pages);
 @import "../reader/fab-menu.css" layer(pages);
 @import "../reader/fab-downloads.css" layer(pages);
 @import "../reader/selection-pop.css" layer(pages);
 @import "../reader/notes-float.css" layer(pages);
 @import "../reader/float-markdown.css" layer(pages);
-@import "../reader/float-ai.css" layer(pages);
-@import "../reader/float-ai-aui.css" layer(pages);
-@import "../reader/float-ai-md.css" layer(pages);
-@import "../reader/float-ai-citations.css" layer(pages);
-@import "../reader/float-ai-composer.css" layer(pages);
 @import "../reader/hud.css" layer(pages);
 /* Markdown 悬浮预览（含 MathJax）；默认引擎与 legacy 共用类名 */
 @import "../reader/markdown.css" layer(pages);

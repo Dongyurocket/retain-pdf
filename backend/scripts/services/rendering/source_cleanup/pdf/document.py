@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import TimeoutError as FuturesTimeoutError
 from concurrent.futures import as_completed
 from dataclasses import dataclass
 import os
@@ -13,6 +14,8 @@ from pikepdf import Name
 
 from services.rendering.source_cleanup.pdf.stream_engine import strip_bbox_text_from_page
 from services.rendering.source_cleanup.types import BBoxTextStripResult
+
+_DEFAULT_STRIP_BBOX_TEXT_FROM_PAGE = strip_bbox_text_from_page
 
 
 BBOX_TEXT_STRIP_PARALLEL_PAGE_THRESHOLD = 12
@@ -84,6 +87,7 @@ def strip_bbox_text_rects_from_pdf_copy(
     open_started = time.perf_counter()
     pdf = pikepdf.Pdf.open(source_pdf_path)
     open_elapsed = time.perf_counter() - open_started
+    cid_cover_fallback_rects_by_page: dict[int, list[tuple[float, float, float, float]]] = {}
     try:
         runtime_page_results, parse_elapsed, runtime_skipped_form_xobject_page_indices, chunk_timings = _strip_pages(
             source_pdf_path=source_pdf_path,
@@ -93,6 +97,7 @@ def strip_bbox_text_rects_from_pdf_copy(
             recurse_forms=effective_recurse_forms,
             skip_form_xobject_pages=skip_form_xobject_pages,
             deadline=deadline,
+            cover_fallback_rects_out=cid_cover_fallback_rects_by_page,
         )
         page_results = list(runtime_page_results)
         skipped_form_xobject_page_indices = frozenset(
@@ -106,6 +111,13 @@ def strip_bbox_text_rects_from_pdf_copy(
             changed_page_indices,
             apply_timings,
         ) = _apply_page_results(pdf, page_results)
+
+        normalized_cid_fallback = {
+            int(page_idx): tuple(rects)
+            for page_idx, rects in cid_cover_fallback_rects_by_page.items()
+            if rects
+        }
+        cid_fallback_pages = frozenset(normalized_cid_fallback)
 
         if pages_changed <= 0:
             output_pdf_path.unlink(missing_ok=True)
@@ -121,6 +133,8 @@ def strip_bbox_text_rects_from_pdf_copy(
                 skipped_visual_background_page_indices=frozenset(skipped_visual_background_page_indices),
                 skipped_form_xobject_page_indices=skipped_form_xobject_page_indices,
                 strip_no_effect_page_indices=frozenset(attempted_page_indices | pre_strip_no_effect_page_indices),
+                cid_cover_fallback_page_indices=cid_fallback_pages,
+                cid_cover_fallback_rects_by_page=normalized_cid_fallback,
             )
 
         save_started = time.perf_counter()
@@ -168,6 +182,8 @@ def strip_bbox_text_rects_from_pdf_copy(
         skipped_visual_background_page_indices=frozenset(skipped_visual_background_page_indices),
         skipped_form_xobject_page_indices=skipped_form_xobject_page_indices,
         strip_no_effect_page_indices=strip_no_effect_page_indices,
+        cid_cover_fallback_page_indices=cid_fallback_pages,
+        cid_cover_fallback_rects_by_page=normalized_cid_fallback,
     )
 
 
@@ -279,40 +295,57 @@ def _strip_pages(
     recurse_forms: bool,
     skip_form_xobject_pages: bool,
     deadline: float | None,
+    cover_fallback_rects_out: dict[int, list[tuple[float, float, float, float]]] | None = None,
 ) -> tuple[list[tuple[int, bytes | None, int, int]], float, frozenset[int], list[tuple[int, int, float]]]:
     if len(page_rects) < BBOX_TEXT_STRIP_PARALLEL_PAGE_THRESHOLD:
         started = time.perf_counter()
         skipped_form_pages: set[int] = set()
-        results = [
-            _strip_page_or_skip_form_page(
-                pdf=pdf,
-                page_idx=page_idx,
-                rects=rects,
-                protected_rects=page_protected_rects.get(page_idx, []),
-                recurse_forms=recurse_forms,
-                skip_form_xobject_pages=skip_form_xobject_pages,
-                skipped_form_pages=skipped_form_pages,
+        results: list[tuple[int, bytes | None, int, int]] = []
+        for page_idx, rects in page_rects.items():
+            if deadline is not None and time.perf_counter() >= deadline:
+                results.append((page_idx, None, 0, 0))
+                continue
+            page_fallbacks: list[tuple[float, float, float, float]] = []
+            results.append(
+                _strip_page_or_skip_form_page(
+                    pdf=pdf,
+                    page_idx=page_idx,
+                    rects=rects,
+                    protected_rects=page_protected_rects.get(page_idx, []),
+                    recurse_forms=recurse_forms,
+                    skip_form_xobject_pages=skip_form_xobject_pages,
+                    skipped_form_pages=skipped_form_pages,
+                    cover_fallback_rects=page_fallbacks,
+                )
             )
-            for page_idx, rects in page_rects.items()
-        ]
+            if page_fallbacks and cover_fallback_rects_out is not None:
+                cover_fallback_rects_out.setdefault(page_idx, []).extend(page_fallbacks)
         return results, time.perf_counter() - started, frozenset(skipped_form_pages), []
 
     worker_count = _parallel_worker_count(len(page_rects))
     if worker_count <= 1:
         started = time.perf_counter()
         skipped_form_pages: set[int] = set()
-        results = [
-            _strip_page_or_skip_form_page(
-                pdf=pdf,
-                page_idx=page_idx,
-                rects=rects,
-                protected_rects=page_protected_rects.get(page_idx, []),
-                recurse_forms=recurse_forms,
-                skip_form_xobject_pages=skip_form_xobject_pages,
-                skipped_form_pages=skipped_form_pages,
+        results = []
+        for page_idx, rects in page_rects.items():
+            if deadline is not None and time.perf_counter() >= deadline:
+                results.append((page_idx, None, 0, 0))
+                continue
+            page_fallbacks = []
+            results.append(
+                _strip_page_or_skip_form_page(
+                    pdf=pdf,
+                    page_idx=page_idx,
+                    rects=rects,
+                    protected_rects=page_protected_rects.get(page_idx, []),
+                    recurse_forms=recurse_forms,
+                    skip_form_xobject_pages=skip_form_xobject_pages,
+                    skipped_form_pages=skipped_form_pages,
+                    cover_fallback_rects=page_fallbacks,
+                )
             )
-            for page_idx, rects in page_rects.items()
-        ]
+            if page_fallbacks and cover_fallback_rects_out is not None:
+                cover_fallback_rects_out.setdefault(page_idx, []).extend(page_fallbacks)
         return results, time.perf_counter() - started, frozenset(skipped_form_pages), []
 
     started = time.perf_counter()
@@ -331,18 +364,43 @@ def _strip_pages(
             plain_page_rects[page_idx] = rects
 
     chunk_timings: list[tuple[int, int, float]] = []
-    if plain_page_rects:
+    if plain_page_rects and (deadline is None or time.perf_counter() < deadline):
         page_chunks = _page_chunks(pdf, plain_page_rects, page_protected_rects, worker_count)
-        with ProcessPoolExecutor(max_workers=worker_count) as executor:
+        deadline_epoch = (
+            None
+            if deadline is None
+            else time.time() + max(0.0, deadline - time.perf_counter())
+        )
+        executor = ProcessPoolExecutor(max_workers=worker_count)
+        timed_out = False
+        try:
             futures = [
-                executor.submit(_strip_page_chunk_worker, str(source_pdf_path), chunk)
+                executor.submit(_strip_page_chunk_worker, str(source_pdf_path), chunk, deadline_epoch)
                 for chunk in page_chunks
             ]
-            for future in as_completed(futures):
-                worker_results, page_count, weight, elapsed = future.result()
-                chunk_timings.append((page_count, weight, elapsed))
-                for page_idx, content_stream, removed, forms_changed in worker_results:
-                    results_by_page[page_idx] = (page_idx, content_stream, removed, forms_changed)
+            initial_remaining = None if deadline is None else max(0.0, deadline - time.perf_counter())
+            try:
+                for future in as_completed(futures, timeout=initial_remaining):
+                    remaining = None if deadline is None else max(0.0, deadline - time.perf_counter())
+                    worker_payload = future.result(timeout=remaining)
+                    if len(worker_payload) == 5:
+                        worker_results, page_count, weight, elapsed, worker_fallbacks = worker_payload
+                    else:
+                        worker_results, page_count, weight, elapsed = worker_payload
+                        worker_fallbacks = {}
+                    chunk_timings.append((page_count, weight, elapsed))
+                    for page_idx, content_stream, removed, forms_changed in worker_results:
+                        results_by_page[page_idx] = (page_idx, content_stream, removed, forms_changed)
+                    if worker_fallbacks and cover_fallback_rects_out is not None:
+                        for page_idx, rects in worker_fallbacks.items():
+                            if rects:
+                                cover_fallback_rects_out.setdefault(int(page_idx), []).extend(rects)
+            except FuturesTimeoutError:
+                timed_out = True
+                for future in futures:
+                    future.cancel()
+        finally:
+            executor.shutdown(wait=not timed_out, cancel_futures=timed_out)
     if form_page_rects:
         if skip_form_xobject_pages:
             skipped_form_pages.update(form_page_rects)
@@ -351,13 +409,17 @@ def _strip_pages(
                 if deadline is not None and time.perf_counter() >= deadline:
                     skipped_form_pages.add(page_idx)
                     continue
+                page_fallbacks = []
                 results_by_page[page_idx] = _strip_page_in_open_pdf(
                     pdf=pdf,
                     page_idx=page_idx,
                     rects=rects,
                     protected_rects=page_protected_rects.get(page_idx, []),
                     recurse_forms=recurse_forms,
+                    cover_fallback_rects=page_fallbacks,
                 )
+                if page_fallbacks and cover_fallback_rects_out is not None:
+                    cover_fallback_rects_out.setdefault(page_idx, []).extend(page_fallbacks)
     for page_idx in set(page_rects) - set(results_by_page):
         results_by_page[page_idx] = (page_idx, None, 0, 0)
     results = [results_by_page[page_idx] for page_idx in page_rects]
@@ -373,6 +435,7 @@ def _strip_page_or_skip_form_page(
     recurse_forms: bool,
     skip_form_xobject_pages: bool,
     skipped_form_pages: set[int],
+    cover_fallback_rects: list[tuple[float, float, float, float]] | None = None,
 ) -> tuple[int, bytes | None, int, int]:
     if recurse_forms and skip_form_xobject_pages and _page_has_form_xobjects(pdf, page_idx):
         skipped_form_pages.add(page_idx)
@@ -382,6 +445,7 @@ def _strip_page_or_skip_form_page(
             rects=rects,
             protected_rects=protected_rects,
             recurse_forms=False,
+            cover_fallback_rects=cover_fallback_rects,
         )
     return _strip_page_in_open_pdf(
         pdf=pdf,
@@ -389,6 +453,7 @@ def _strip_page_or_skip_form_page(
         rects=rects,
         protected_rects=protected_rects,
         recurse_forms=recurse_forms,
+        cover_fallback_rects=cover_fallback_rects,
     )
 
 
@@ -399,13 +464,19 @@ def _strip_page_in_open_pdf(
     rects: list[fitz.Rect],
     protected_rects: list[fitz.Rect],
     recurse_forms: bool,
+    cover_fallback_rects: list[tuple[float, float, float, float]] | None = None,
 ) -> tuple[int, bytes | None, int, int]:
+    kwargs: dict[str, object] = {
+        "pdf": pdf,
+        "protected_rects": protected_rects,
+        "recurse_forms": recurse_forms,
+    }
+    if strip_bbox_text_from_page is _DEFAULT_STRIP_BBOX_TEXT_FROM_PAGE and cover_fallback_rects is not None:
+        kwargs["cover_fallback_rects"] = cover_fallback_rects
     content_stream, removed, forms_changed = strip_bbox_text_from_page(
         pdf.pages[page_idx],
         rects,
-        pdf=pdf,
-        protected_rects=protected_rects,
-        recurse_forms=recurse_forms,
+        **kwargs,
     )
     return page_idx, content_stream, removed, forms_changed
 
@@ -413,20 +484,41 @@ def _strip_page_in_open_pdf(
 def _strip_page_chunk_worker(
     source_pdf_path: str,
     chunk: list[tuple[int, int, tuple[tuple[float, float, float, float], ...], tuple[tuple[float, float, float, float], ...]]],
-) -> tuple[list[tuple[int, bytes | None, int, int]], int, int, float]:
+    deadline_epoch: float | None = None,
+) -> tuple[
+    list[tuple[int, bytes | None, int, int]],
+    int,
+    int,
+    float,
+    dict[int, list[tuple[float, float, float, float]]],
+]:
     started = time.perf_counter()
     results: list[tuple[int, bytes | None, int, int]] = []
+    fallbacks_by_page: dict[int, list[tuple[float, float, float, float]]] = {}
     with pikepdf.Pdf.open(source_pdf_path) as pdf:
         for page_idx, _weight, rects, protected_rects in chunk:
+            if deadline_epoch is not None and time.time() >= deadline_epoch:
+                results.append((page_idx, None, 0, 0))
+                continue
+            page_fallbacks: list[tuple[float, float, float, float]] = []
             content_stream, removed, forms_changed = strip_bbox_text_from_page(
                 pdf.pages[page_idx],
                 [fitz.Rect(rect) for rect in rects],
                 pdf=pdf,
                 protected_rects=[fitz.Rect(rect) for rect in protected_rects],
                 recurse_forms=False,
+                cover_fallback_rects=page_fallbacks,
             )
+            if page_fallbacks:
+                fallbacks_by_page[page_idx] = page_fallbacks
             results.append((page_idx, content_stream, removed, forms_changed))
-    return results, len(chunk), sum(weight for _page_idx, weight, _rects, _protected_rects in chunk), time.perf_counter() - started
+    return (
+        results,
+        len(chunk),
+        sum(weight for _page_idx, weight, _rects, _protected_rects in chunk),
+        time.perf_counter() - started,
+        fallbacks_by_page,
+    )
 
 
 def _parallel_worker_count(page_count: int) -> int:

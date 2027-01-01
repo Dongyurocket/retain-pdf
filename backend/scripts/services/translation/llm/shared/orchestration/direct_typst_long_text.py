@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 from services.translation.artifacts import TranslationDiagnosticsCollector
-from services.translation.core.item_reader import item_raw_block_type
 from services.translation.llm.result_payload import result_entry
 from services.translation.llm.validation.english_residue import is_direct_math_mode
+from services.translation.llm.validation.english_residue import is_translatable_text_role
 from services.translation.llm.shared.orchestration.common import chunk_source_text_fallback
 from services.translation.llm.shared.orchestration.common import SENTENCE_SPLIT_RE
 from services.translation.llm.shared.orchestration.metadata import formula_route_diagnostics
@@ -19,7 +19,7 @@ def should_split_direct_typst_long_text(item: dict) -> bool:
         return False
     if item.get("_direct_typst_long_split_applied"):
         return False
-    if item_raw_block_type(item) != "text":
+    if not is_translatable_text_role(item):
         return False
     source_text = str(item.get("translation_unit_protected_source_text") or item.get("protected_source_text") or "")
     compact = " ".join(source_text.split())
@@ -83,7 +83,11 @@ def translate_direct_typst_long_text_chunks(
                 diagnostics=diagnostics,
             )
             payload = chunk_result.get(item["item_id"], {})
-            translated = str(payload.get("translated_text", "") or "").strip()
+            translated = str(
+                payload.get("_cache_protected_translated_text")
+                or payload.get("translated_text", "")
+                or ""
+            ).strip()
             if str(payload.get("decision", "translate") or "translate") == "keep_origin":
                 translated = ""
         except Exception:
@@ -129,23 +133,29 @@ def translate_direct_typst_long_text_chunks(
                 flush=True,
             )
 
-    payload = result_entry("translate", " ".join(part for part in translated_parts if part).strip())
+    degradation_reason = "partial_chunk_origin_fallback" if degraded_chunks else "direct_typst_long_text_split"
+    final_status = "partially_translated" if degraded_chunks else "translated"
+    payload = result_entry(
+        "translate",
+        " ".join(part for part in translated_parts if part).strip(),
+        final_status=final_status,
+        degradation_reason=degradation_reason if degraded_chunks else None,
+    )
     payload["translation_diagnostics"] = {
         "item_id": item.get("item_id", ""),
         "page_idx": item.get("page_idx"),
         "route_path": ["block_level", "direct_typst", "long_text_split"],
         "output_mode_path": ["plain_text"],
         "fallback_to": "",
-        "degradation_reason": (
-            "direct_typst_long_text_split_partial" if degraded_chunks else "direct_typst_long_text_split"
-        ),
-        "final_status": "partially_translated" if degraded_chunks else "translated",
+        "degradation_reason": degradation_reason,
+        "final_status": final_status,
         "segment_stats": {
             "expected": len(chunks),
             "received": len(chunks) - degraded_chunks,
             "missing_ids": [str(index + 1) for index in degraded_indices],
         },
         "degraded_chunk_count": degraded_chunks,
+        "retained_failed_origin_chunks": bool(degraded_chunks),
         **formula_route_diagnostics(item, context=context),
     }
     return {item["item_id"]: payload}

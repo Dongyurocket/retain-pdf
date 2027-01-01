@@ -874,13 +874,21 @@ fn exact_size_and_sha256_mismatches_are_rejected() {
 fn lock_progress_and_current_records_persist_and_cache_hashes_are_rechecked() {
     let temp = TempRoot::new("persistence");
     let asset = spec("tool", "tool.bin", b"good");
-    let lock = store::try_lock(temp.path())
+    let lock = store::try_lock_asset(temp.path(), "tool")
         .expect("lock attempt")
         .expect("lock acquired");
-    assert!(store::lock_held(temp.path()));
-    assert!(store::try_lock(temp.path())
+    assert!(store::lock_held_for_asset(temp.path(), "tool"));
+    assert!(!store::lock_held_for_asset(temp.path(), "other_asset"));
+    assert!(store::try_lock_asset(temp.path(), "tool")
         .expect("second lock attempt")
         .is_none());
+    // Distinct asset_id can acquire its own lock concurrently.
+    let other_lock = store::try_lock_asset(temp.path(), "other_asset")
+        .expect("distinct asset lock attempt")
+        .expect("distinct asset lock acquired");
+    assert!(store::lock_held_for_asset(temp.path(), "other_asset"));
+    assert!(lock.refresh_heartbeat());
+    drop(other_lock);
 
     let progress = super::AssetProgress {
         state: "downloading".into(),
@@ -920,6 +928,72 @@ fn lock_progress_and_current_records_persist_and_cache_hashes_are_rechecked() {
     assert!(store::installed_dir(temp.path(), &asset).is_none());
     drop(lock);
     assert!(!store::root(temp.path()).join(".download.lock").exists());
+}
+
+#[test]
+fn lock_heartbeat_checks_write_and_sync_errors_and_preserves_token_without_truncation() {
+    struct FailingWriter;
+    impl std::io::Write for FailingWriter {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Other,
+                "simulated disk full",
+            ))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    // 1. write_all error returns false.
+    let mut bad_writer = FailingWriter;
+    assert!(!store::write_heartbeat_payload(
+        &mut bad_writer,
+        "0123456789abcdef",
+        |_| Ok(())
+    ));
+
+    // 2. sync_all error returns false.
+    let mut buf = Vec::new();
+    assert!(!store::write_heartbeat_payload(
+        &mut buf,
+        "0123456789abcdef",
+        |_| Err(std::io::Error::new(
+            std::io::ErrorKind::Other,
+            "simulated fsync error"
+        ))
+    ));
+    assert_eq!(buf, b"0123456789abcdef");
+
+    // 3. Unwritable lock file returns false while keeping token intact (not truncated).
+    let temp = TempRoot::new("heartbeat-readonly");
+    let lock = store::try_lock_asset(temp.path(), "tool")
+        .expect("lock attempt")
+        .expect("lock acquired");
+    let lock_path = store::asset_lock_path(temp.path(), "tool").unwrap();
+    let original_token = std::fs::read_to_string(&lock_path).unwrap();
+    assert_eq!(original_token.len(), 16);
+
+    let mut perms = std::fs::metadata(&lock_path).unwrap().permissions();
+    perms.set_readonly(true);
+    std::fs::set_permissions(&lock_path, perms).unwrap();
+
+    assert!(
+        !lock.refresh_heartbeat(),
+        "refresh_heartbeat must return false when lock file cannot be written"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&lock_path).unwrap(),
+        original_token,
+        "failed refresh must never truncate or empty the lock file"
+    );
+
+    let mut perms = std::fs::metadata(&lock_path).unwrap().permissions();
+    perms.set_readonly(false);
+    std::fs::set_permissions(&lock_path, perms).unwrap();
+    assert!(lock.refresh_heartbeat());
+    assert_eq!(std::fs::read_to_string(&lock_path).unwrap(), original_token);
+    drop(lock);
 }
 
 #[tokio::test]
@@ -1431,10 +1505,11 @@ async fn tree_streaming_download_rejects_wrong_archive_hash_and_size_and_cleans_
 }
 
 #[tokio::test]
-async fn repeated_trigger_returns_progress_under_existing_download_lock() {
+async fn repeated_trigger_returns_conflict_under_same_asset_lock_and_allows_other_assets() {
     let temp = TempRoot::new("duplicate-trigger");
     let asset = tree_spec(&tree_tarball(""));
-    let lock = store::try_lock(temp.path()).unwrap().unwrap();
+    let other = spec("fonts", "font.otf", b"font-bytes");
+    let lock = store::try_lock_asset(temp.path(), asset.id).unwrap().unwrap();
     super::download::report(
         temp.path(),
         asset.id,
@@ -1445,13 +1520,55 @@ async fn repeated_trigger_returns_progress_under_existing_download_lock() {
         "",
     );
     for _ in 0..2 {
-        super::trigger_specs_download(temp.path().to_path_buf(), None, vec![asset.clone()])
-            .unwrap();
+        let err = super::trigger_specs_download(temp.path().to_path_buf(), None, vec![asset.clone()])
+            .expect_err("same-asset concurrent trigger must return AlreadyDownloading conflict");
+        assert!(matches!(err, super::DownloadRequestError::AlreadyDownloading(_)));
         let status = status_of(temp.path(), None, std::slice::from_ref(&asset));
         assert_eq!(status[0].state, "downloading");
         assert_eq!(status[0].bytes_done, 10);
     }
+    // Another asset's lock is independent and does not conflict with `asset`.
+    let other_lock = store::try_lock_asset(temp.path(), other.id)
+        .expect("lock other")
+        .expect("distinct asset lock must succeed");
+    assert!(store::lock_held_for_asset(temp.path(), other.id));
+    drop(other_lock);
     drop(lock);
+}
+
+#[test]
+fn cleanup_orphaned_staging_removes_unlocked_temp_files_and_preserves_active_ones() {
+    let temp = TempRoot::new("orphan-staging");
+    let root = store::root(temp.path());
+    std::fs::create_dir_all(&root).unwrap();
+
+    let orphan_tgz = root.join(".scan_ocr-deadbeef00000001.tgz");
+    let orphan_dir = root.join(".scan_ocr-deadbeef00000002.staging");
+    std::fs::write(&orphan_tgz, b"partial-tgz").unwrap();
+    std::fs::create_dir_all(&orphan_dir).unwrap();
+    std::fs::write(orphan_dir.join("file.bin"), b"partial").unwrap();
+
+    // Active locked asset's temp files must NOT be deleted.
+    let active_lock = store::try_lock_asset(temp.path(), "rpr_fit")
+        .unwrap()
+        .unwrap();
+    let active_tgz = root.join(".rpr_fit-1111222233334444.tgz");
+    let active_dir = root.join(".rpr_fit-1111222233334445.staging");
+    std::fs::write(&active_tgz, b"in-flight").unwrap();
+    std::fs::create_dir_all(&active_dir).unwrap();
+
+    let removed = super::cleanup_orphaned_runtime_asset_artifacts(temp.path());
+    assert_eq!(removed, 2);
+    assert!(!orphan_tgz.exists());
+    assert!(!orphan_dir.exists());
+    assert!(active_tgz.exists());
+    assert!(active_dir.exists());
+
+    drop(active_lock);
+    let removed_after = super::cleanup_orphaned_runtime_asset_artifacts(temp.path());
+    assert_eq!(removed_after, 2);
+    assert!(!active_tgz.exists());
+    assert!(!active_dir.exists());
 }
 
 #[tokio::test]
@@ -1491,4 +1608,212 @@ async fn test_installer_rejects_release_sources_before_connecting() {
         .to_string();
     assert!(error.contains("disabled in tests"));
     assert!(!store::root(temp.path()).exists());
+}
+
+#[tokio::test]
+async fn batch_install_locks_assets_sequentially_not_all_upfront() {
+    let temp = TempRoot::new("sequential-locks");
+    let bytes1 = npm_tarball(&[("package/one.bin", b'0', b"one")]);
+    let bytes2 = npm_tarball(&[("package/two.bin", b'0', b"two")]);
+    let asset1 = spec("asset1", "one.bin", b"one");
+    let asset2 = spec("asset2", "two.bin", b"two");
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let data_root_for_server = temp.path().to_path_buf();
+    let saw_second_unlocked_during_first = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = saw_second_unlocked_during_first.clone();
+
+    let server = tokio::spawn(async move {
+        for expected in [bytes1, bytes2] {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut req = Vec::new();
+            let mut buf = [0_u8; 1024];
+            loop {
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                req.extend_from_slice(&buf[..n]);
+                if req.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let first_line = String::from_utf8_lossy(&req).lines().next().unwrap_or("").to_string();
+            if first_line.contains("test-asset1") {
+                // While asset1 is downloading, asset1 MUST be locked and asset2 MUST NOT be locked yet.
+                assert!(store::lock_held_for_asset(&data_root_for_server, "asset1"));
+                if !store::lock_held_for_asset(&data_root_for_server, "asset2") {
+                    flag.store(true, Ordering::SeqCst);
+                }
+            }
+            let mut resp = format!(
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                expected.len()
+            )
+            .into_bytes();
+            resp.extend_from_slice(&expected);
+            let _ = socket.write_all(&resp).await;
+        }
+    });
+
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let ok = ensure_specs_with_client(
+        temp.path(),
+        None,
+        &[asset1.clone(), asset2.clone()],
+        &[registry(&base)],
+        &client,
+    )
+    .await
+    .unwrap();
+    server.await.unwrap();
+    assert!(ok);
+    assert!(
+        saw_second_unlocked_during_first.load(Ordering::SeqCst),
+        "second asset must NOT be locked before its own install starts"
+    );
+    assert!(store::installed_dir(temp.path(), &asset1).is_some());
+    assert!(store::installed_dir(temp.path(), &asset2).is_some());
+}
+
+#[tokio::test]
+async fn heartbeat_loss_aborts_publish_and_leaves_current_json_untouched() {
+    let temp = TempRoot::new("heartbeat-loss");
+    let bytes = npm_tarball(&[("package/file.bin", b'0', b"payload")]);
+    let asset = spec("tool", "file.bin", b"payload");
+    let lock = store::try_lock_asset(temp.path(), asset.id).unwrap().unwrap();
+
+    // Simulate another process reclaiming the stale lock while this download is in flight.
+    let lock_path = store::asset_lock_path(temp.path(), asset.id).unwrap();
+    std::fs::write(&lock_path, b"reclaimed-by-other-process").unwrap();
+
+    let (base, _hits, server) =
+        serve_one("/@retainpdf/test-tool/-/test-tool-1.0.0.tgz".into(), bytes).await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let err = super::download::install_with_lock(
+        temp.path(),
+        &asset,
+        &client,
+        &[registry(&base)],
+        Some(&lock),
+    )
+    .await
+    .expect_err("lost lock heartbeat must abort publish");
+    server.await.unwrap();
+    assert!(
+        format!("{err:#}").contains("lock lost"),
+        "unexpected error: {err:#}"
+    );
+    assert!(
+        store::read_current(temp.path()).is_empty(),
+        "current.json must not be updated when lock was lost"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&lock_path).unwrap(),
+        "reclaimed-by-other-process",
+        "dropping lost lock must not delete the reclaiming owner's lock"
+    );
+}
+
+#[tokio::test]
+async fn reinstall_uses_immutable_version_dir_and_atomic_pointer_switch() {
+    let temp = TempRoot::new("immutable-switch");
+    let bytes = npm_tarball(&[("package/file.bin", b'0', b"good-bytes")]);
+    let asset = spec("tool", "file.bin", b"good-bytes");
+
+    // Pre-populate an existing directory at tool/1.0.0 (e.g., previous working install).
+    let existing_dir = store::root(temp.path()).join("tool/1.0.0");
+    std::fs::create_dir_all(&existing_dir).unwrap();
+    std::fs::write(existing_dir.join("file.bin"), b"old-working").unwrap();
+
+    let (base, _hits, server) =
+        serve_one("/@retainpdf/test-tool/-/test-tool-1.0.0.tgz".into(), bytes).await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let installed_path = super::download::install(temp.path(), &asset, &client, &[registry(&base)])
+        .await
+        .expect("reinstall succeeds");
+    server.await.unwrap();
+
+    // Must have published into a fresh immutable versioned sibling rather than deleting tool/1.0.0 beforehand.
+    assert_ne!(installed_path, existing_dir);
+    let current = store::read_current(temp.path());
+    assert!(current["tool"].dir.starts_with("tool/1.0.0-"));
+    assert_eq!(
+        store::installed_dir(temp.path(), &asset).as_deref(),
+        Some(installed_path.as_path())
+    );
+}
+
+#[tokio::test]
+async fn partial_tarball_resumes_with_http_range_206_and_verifies_full_sha256() {
+    let temp = TempRoot::new("range-resume");
+    let bytes = npm_tarball(&[("package/file.bin", b'0', b"resumable-content-payload")]);
+    let asset = spec("tool", "file.bin", b"resumable-content-payload");
+    let split = bytes.len() / 2;
+    assert!(split > 0 && split < bytes.len());
+
+    // Pre-seed the deterministic partial tarball on disk with the first half.
+    let root = store::root(temp.path());
+    std::fs::create_dir_all(&root).unwrap();
+    let partial_path = root.join(".tool-1.0.0.tgz");
+    std::fs::write(&partial_path, &bytes[..split]).unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let saw_range_header = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let range_flag = saw_range_header.clone();
+    let expected_header = format!("range: bytes={split}-");
+    let full_bytes = bytes.clone();
+
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut req = Vec::new();
+        let mut buf = [0_u8; 2048];
+        loop {
+            let n = socket.read(&mut buf).await.unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            req.extend_from_slice(&buf[..n]);
+            if req.windows(4).any(|w| w == b"\r\n\r\n") {
+                break;
+            }
+        }
+        let req_text = String::from_utf8_lossy(&req).to_ascii_lowercase();
+        if req_text.contains(&expected_header) {
+            range_flag.store(true, Ordering::SeqCst);
+        }
+        let tail = &full_bytes[split..];
+        let mut resp = format!(
+            "HTTP/1.1 206 Partial Content\r\ncontent-range: bytes {}-{}/{}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+            split,
+            full_bytes.len() - 1,
+            full_bytes.len(),
+            tail.len()
+        )
+        .into_bytes();
+        resp.extend_from_slice(tail);
+        let _ = socket.write_all(&resp).await;
+    });
+
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let installed = super::download::install(temp.path(), &asset, &client, &[registry(&base)])
+        .await
+        .expect("range resume install succeeds");
+    server.await.unwrap();
+
+    assert!(
+        saw_range_header.load(Ordering::SeqCst),
+        "downloader must send HTTP Range header when partial .tgz exists"
+    );
+    assert_eq!(
+        std::fs::read(installed.join("file.bin")).unwrap(),
+        b"resumable-content-payload"
+    );
+    assert!(!partial_path.exists(), "partial .tgz cleaned up after publish");
 }

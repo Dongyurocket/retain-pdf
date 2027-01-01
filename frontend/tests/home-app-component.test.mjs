@@ -201,12 +201,14 @@ test("HomeApp：契约 id、idle 链、工作流对话框事件契约与交互",
   services.bridge.setText("error-box", "-");
   await waitFor(() => byId("error-box-inline").classList.contains("hidden") === true, "错误盒隐藏");
 
-  // ---- 页码区间:上传态就位后可见,输入越界被约束(对话框仍处于打开状态) ----
+  // ---- 页码区间:上传态就位后可见,输入过程中不中断打字,失焦后约束越界 ----
   services.ports.uploadStatePort.setUpload({ uploadId: "u-1", uploadedPageCount: 10 });
   services.features.uploadFeature.renderPageRangeSummary();
   await waitFor(() => byId("inline-page-range").classList.contains("hidden") === false, "页码区间显示");
   typeInput(byId("page-range-start"), "99");
-  await waitFor(() => byId("page-range-start").value === "10", "起始页被约束到总页数");
+  assert.equal(byId("page-range-start").value, "99", "输入期间不强制改写，避免打断两位数/退格编辑");
+  byId("page-range-start").dispatchEvent(new dom.window.FocusEvent("focusout", { bubbles: true }));
+  await waitFor(() => byId("page-range-start").value === "10", "失焦后起始页被约束到总页数");
 
   // ---- 状态区可见性 → 对话框模式同步(statusAreaVisibilityChanged 契约,
   //      对话框全程保持打开,不需要重新点击"添加") ----

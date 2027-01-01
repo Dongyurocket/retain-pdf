@@ -6,13 +6,13 @@ import { DeleteFooterPanel } from "../panels/DeleteFooterPanel.jsx";
 import { ArtifactExportPanel } from "../../../../../../shared/react/ArtifactExportPanel.jsx";
 
 /** 保留原有组件名和 DOM ID，接入共享导出面板。 */
-export function BookDetailMorePlaceholder({ jobId = "" } = {}) {
+export function BookDetailMorePlaceholder({ jobId = "", updatedAt = "" }: { jobId?: string; updatedAt?: string } = {}) {
   return (
     <div
       id="book-detail-more-placeholder"
       className="rounded-lg border border-dashed border-border/70 bg-muted/20 px-4 py-6 text-center"
     >
-      <ArtifactExportPanel jobId={jobId} />
+      <ArtifactExportPanel jobId={jobId} updatedAt={updatedAt} />
     </div>
   );
 }
@@ -40,6 +40,7 @@ export function BookDetailMoreTab({
   confirmingDelete,
   onDelete,
   jobId = "",
+  updatedAt = "",
 }) {
   return (
     <div
@@ -56,7 +57,7 @@ export function BookDetailMoreTab({
         collectionsBusy={collectionsBusy}
         onToggle={onToggleCollection}
       />
-      <BookDetailMorePlaceholder jobId={jobId} />
+      <BookDetailMorePlaceholder jobId={jobId} updatedAt={updatedAt} />
       <DeleteFooterPanel
         error={error}
         confirmingDelete={confirmingDelete}

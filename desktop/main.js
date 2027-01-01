@@ -9,7 +9,13 @@ const {
 } = require("./src/main/backend-startup-diagnostics");
 const { createBackendRestarter, stopOwnedChild } = require("./src/main/backend-restart");
 const { buildBackendEnv } = require("./src/main/backend-env");
-const { createBackendHttp } = require("./src/main/backend-http");
+const {
+  checkBackendIdle,
+  computeDataRootId,
+  computeInstanceId,
+  createBackendHttp,
+  readBackendLockFile,
+} = require("./src/main/backend-http");
 const { createBackendRuntime } = require("./src/main/backend-runtime");
 const { createDesktopConfigStore, snapshotCredentialEnv, syncCredentialBackend } = require("./src/main/desktop-config");
 const { createDesktopLogger } = require("./src/main/desktop-logging");
@@ -28,12 +34,16 @@ const {
   resolveSimplePortCandidates,
 } = require("./src/main/port-plan");
 const {
+  generateRuntimeId,
   readRuntimePorts,
   removeRuntimePorts,
   resolveRuntimePortsPath,
   writeRuntimePorts,
 } = require("./src/main/runtime-ports");
-const { stopStaleBackendOnPort } = require("./src/main/stale-backend-cleanup");
+const {
+  evaluatePackagedStaleCleanup,
+  stopStaleBackendOnPort,
+} = require("./src/main/stale-backend-cleanup");
 
 const appRoot = __dirname;
 const desktopLogger = createDesktopLogger(app);
@@ -58,13 +68,14 @@ const {
 } = backendRuntime;
 
 const DESKTOP_API_KEY = "retain-pdf-desktop";
+const DESKTOP_EDITION = "lite";
 const backendHttp = createBackendHttp({
   desktopApiKey: DESKTOP_API_KEY,
   logger: console,
 });
-const { canReuseExistingBackend, requestJson } = backendHttp;
+const { canReuseExistingBackend, inspectBackendHealth, requestJson } = backendHttp;
 const portOccupant = createPortOccupant({ canConnectToPort, logger: console });
-const { killProcessTreeSync, reclaimPortIfOwnResidual, describeOccupant } = portOccupant;
+const { killProcessTreeSync } = portOccupant;
 const desktopConfigStore = createDesktopConfigStore(app, {
   desktopApiKey: DESKTOP_API_KEY,
   // 端口已动态化：渲染进程启动晚于后端，IPC 被调用时 resolvedApiPort 已就位。
@@ -89,12 +100,36 @@ let isQuitting = false;
 // 本次启动实际绑定的主 API 端口；在 startBundledBackend 解析后赋值。
 let resolvedApiPort = null;
 let cachedRuntimePortsPath = null;
+// 仅当本实例真正写过 runtime-ports.json 时，退出阶段才允许按 PID + runtime_id 校验清理。
+let wroteRuntimePorts = false;
+let runtimePortsInstanceId = "";
+let runtimePortsRuntimeId = "";
 
 function getRuntimePortsPath() {
   if (!cachedRuntimePortsPath) {
     cachedRuntimePortsPath = resolveRuntimePortsPath(app);
   }
   return cachedRuntimePortsPath;
+}
+
+function broadcastApiBaseChanged(apiPort) {
+  if (!apiPort) {
+    return;
+  }
+  const payload = {
+    apiPort,
+    apiBase: `http://127.0.0.1:${apiPort}`,
+  };
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win || win.isDestroyed()) {
+      continue;
+    }
+    try {
+      win.webContents.send("desktop:api-base-changed", payload);
+    } catch (error) {
+      logDesktopError(`[desktop] failed to broadcast apiBase change: ${error?.message || error}`);
+    }
+  }
 }
 
 function updateSplashProgress(progress, title, detail) {
@@ -172,27 +207,6 @@ async function createSplashWindow() {
   updateSplashProgress(6, "正在准备运行环境", "正在检查桌面组件与本地资源");
 }
 
-// 查询占用端口的后端是否仍有任务在执行；查不到时按 0 处理，允许清理残留进程。
-async function getBackendRunningJobCount(apiPort) {
-  try {
-    const payload = await requestJson(`http://127.0.0.1:${apiPort}/health`, {}, 2000);
-    const running = payload?.data?.running_jobs;
-    return typeof running === "number" ? running : 0;
-  } catch (_err) {
-    return 0;
-  }
-}
-
-// /health 无需鉴权；data.status === "up" 视为本项目的 rust_api，其他一律按无关进程处理。
-async function getBackendIdentity(apiPort) {
-  try {
-    const payload = await requestJson(`http://127.0.0.1:${apiPort}/health`, {}, 2000);
-    return payload?.data?.status === "up" ? "retainpdf" : "other";
-  } catch (_err) {
-    return "other";
-  }
-}
-
 async function startBundledBackend() {
   updateSplashProgress(18, "正在检查运行文件", "正在校验后端、Python 和脚本资源");
   const backendRoot = resolveBackendRoot();
@@ -254,13 +268,25 @@ async function startBundledBackend() {
   fs.mkdirSync(typstPackageCachePath, { recursive: true });
   updateSplashProgress(34, "正在准备工作目录", "正在初始化本地数据目录");
 
-  // 主 API 口动态解析。真实 bind 试探：仅 connect 探测对“系统保留但无人监听”的端口会
-  // 系统性误判为空闲。候选顺序见 port-plan.js：reserved（被系统保留块吞掉）或被无关进程
-  // 监听时换下一个候选；只有被同项目的 rust_api 监听时才不换——同一 dataRoot 不允许第二个
-  // 实例，此时按原有语义复用或清理残留。
+  const expectedDataRootId = computeDataRootId(dataRoot);
+  const expectedInstanceId = computeInstanceId(dataRoot, DESKTOP_EDITION);
+  const lockInfo = readBackendLockFile(dataRoot);
+  const allowExternalBackend = process.env.RETAINPDF_DESKTOP_ALLOW_EXTERNAL_BACKEND === "1";
+  const isPackagedManagedMode = Boolean(app.isPackaged && !allowExternalBackend);
+  const expectedIdentity = {
+    expectedEdition: DESKTOP_EDITION,
+    expectedDataRootId,
+    expectedInstanceId,
+    expectedRuntimeId: lockInfo?.runtimeId || "",
+    ...(isPackagedManagedMode ? { requireRuntimeId: true } : {}),
+  };
+
+  // 主 API 口动态解析。真实 bind 试探：reserved、无关进程、Classic 或其他数据目录实例
+  // 一律不自动强杀，直接退避至下一候选端口（41200+）。仅在锁文件与 /health 同时证实为
+  // 完整可信的同数据目录 Lite 实例、且确认 db=ok / counts_valid=true 且无运行/排队任务时
+  // 才允许清理残留或复用。
   const previousPorts = readRuntimePorts(getRuntimePortsPath());
   const apiCandidates = resolveApiPortCandidates({ lastPort: previousPorts?.apiPort });
-  const allowExternalBackend = process.env.RETAINPDF_DESKTOP_ALLOW_EXTERNAL_BACKEND === "1";
   const apiAttempts = [];
   for (const candidate of apiCandidates) {
     const probe = await probePort("127.0.0.1", candidate, { canConnectToPort });
@@ -272,54 +298,69 @@ async function startBundledBackend() {
       continue;
     }
     if (probe.state === "listening") {
-      const identity = await getBackendIdentity(candidate);
-      if (identity !== "retainpdf") {
-        logDesktop(`[desktop] port ${candidate} is held by an unrelated process; trying next candidate`);
-        apiAttempts.push({ port: candidate, probe, note: "被无关进程占用" });
+      const health = await inspectBackendHealth(candidate, expectedIdentity);
+      if (health.kind !== "same_instance") {
+        logDesktop(
+          `[desktop] port ${candidate} held by non-matching service (${health.kind}: ${health.reason}); backing off to next candidate`,
+        );
+        apiAttempts.push({
+          port: candidate,
+          probe,
+          note: health.kind === "classic_or_legacy"
+            ? "被 RetainPDF Classic 或旧版后端占用"
+            : `被其他进程或实例占用 (${health.reason})`,
+        });
         continue;
       }
-      if (app.isPackaged && !allowExternalBackend) {
-        // 升级安装或异常退出后，旧版 rust_api 可能仍占用端口。
-        // 先尝试自动清理残留进程并启动全新实例，而不是要求用户重启电脑。
-        const runningJobs = await getBackendRunningJobCount(candidate);
-        if (runningJobs > 0) {
+      if (isPackagedManagedMode) {
+        const cleanupDecision = evaluatePackagedStaleCleanup({
+          health,
+          lockInfo,
+          expected: expectedIdentity,
+        });
+        if (cleanupDecision.action === "busy") {
           throw new Error(
             [
-              `端口 ${candidate} 被另一个仍在执行任务的 RetainPDF 后端占用（${runningJobs} 个任务进行中）。`,
-              "请先关闭另一个 RetainPDF 实例或等待任务完成，再启动新版本。",
+              `端口 ${candidate} 被同一数据目录的 RetainPDF Lite 后端占用（${health.runningJobs} 个运行中、${health.queueDepth} 个排队任务）。`,
+              "请先等待任务完成或关闭另一个 RetainPDF Lite 实例后再启动。",
             ].join("\n"),
           );
         }
-        updateSplashProgress(38, "检测到残留的旧版服务", "正在清理旧后端进程并重新启动");
+        if (cleanupDecision.action !== "cleanup") {
+          logDesktop(
+            `[desktop] port ${candidate} refused auto-kill (${cleanupDecision.reason}); backing off to next candidate`,
+          );
+          apiAttempts.push({ port: candidate, probe, note: cleanupDecision.note });
+          continue;
+        }
+        updateSplashProgress(38, "检测到同实例残留服务", "正在安全清理残留后端并重新启动");
         const cleanup = await stopStaleBackendOnPort(candidate, {
           canConnectToPort,
+          identityVerified: true,
+          expectedPid: cleanupDecision.expectedPid,
+          expectedExePath: backendBin,
           logger: { log: logDesktop, warn: logDesktopError },
         });
         logDesktop(`[desktop] stale backend cleanup: cleaned=${cleanup.cleaned} reason=${cleanup.reason}`);
         if (!cleanup.cleaned) {
-          throw new Error(
-            [
-              `端口 ${candidate} 上的 RetainPDF 后端无法自动清理（${cleanup.reason}）。`,
-              "同一数据目录不允许第二个后端实例。请关闭其他 RetainPDF、旧版桌面端后再启动；",
-              "或在命令行执行 taskkill /F /IM rust_api.exe。",
-            ].join("\n"),
+          logDesktop(
+            `[desktop] port ${candidate} stale backend not cleaned (${cleanup.reason}); backing off to next candidate`,
           );
+          apiAttempts.push({ port: candidate, probe, note: `残留清理跳过 (${cleanup.reason})` });
+          continue;
         }
         logDesktop("[desktop] stale backend cleaned; continuing with fresh backend startup");
         apiPort = candidate;
         break;
       }
-      if (await canReuseExistingBackend(candidate)) {
+      if (await canReuseExistingBackend(candidate, expectedIdentity)) {
         usingExternalBackend = true;
         apiPort = candidate;
         break;
       }
-      throw new Error(
-        [
-          `端口 ${candidate} 上的 RetainPDF 后端无法复用（凭据或版本不匹配）。`,
-          "同一数据目录不允许第二个后端实例，请先关闭该进程后再启动桌面端。",
-        ].join("\n"),
-      );
+      logDesktop(`[desktop] port ${candidate} same-instance backend not reusable; trying next candidate`);
+      apiAttempts.push({ port: candidate, probe, note: "已有后端凭据不匹配" });
+      continue;
     }
     apiPort = candidate;
     break;
@@ -348,14 +389,22 @@ async function startBundledBackend() {
     logDesktop(`[desktop] reusing existing backend on port ${apiPort}`);
     updateSplashProgress(52, "检测到已有本地服务", "桌面端将直接复用当前后端");
     await waitForPort("127.0.0.1", apiPort, 5000);
+    // 复用外部后端时无法可靠获取其启动环境变量，清空托管快照并初始化独立待重启状态。
+    desktopConfigStore.clearBackendRunningConfig({ resetPendingRestart: true });
+    runtimePortsRuntimeId = generateRuntimeId();
     // simple 口归被复用的后端所有，这里如实记为未知。
     writeRuntimePorts(getRuntimePortsPath(), {
       apiPort,
       simplePort: null,
       appVersion: app.getVersion(),
       dataRoot,
-      edition: "lite",
+      edition: DESKTOP_EDITION,
+      instanceId: expectedInstanceId,
+      dataRootId: expectedDataRootId,
+      runtimeId: runtimePortsRuntimeId,
     });
+    wroteRuntimePorts = true;
+    runtimePortsInstanceId = expectedInstanceId;
     updateSplashProgress(92, "本地服务已就绪", "正在加载主界面");
     return;
   }
@@ -387,9 +436,10 @@ async function startBundledBackend() {
   }
 
   const bundledPythonHome = resolveBundledPythonHome(pythonRuntime.bundledHome);
+  const launchedConfig = loadDesktopConfig();
   const env = buildBackendEnv({
     nodeBin: process.env.RETAINPDF_NODE_BIN || process.execPath,
-    desktopRuntimeConfig: loadDesktopConfig().desktopRuntimeConfig,
+    desktopRuntimeConfig: launchedConfig.desktopRuntimeConfig,
     apiPort,
     backendRoot,
     bundledFontPath,
@@ -408,6 +458,7 @@ async function startBundledBackend() {
     typstPackageCachePath,
     typstPackagePath,
   });
+  const launchedConfigSnapshot = snapshotCredentialEnv(env, launchedConfig);
 
   updateSplashProgress(52, "正在启动本地服务", "Rust API 服务正在启动");
   logDesktop(`[desktop] spawning backend: ${backendBin}`);
@@ -461,13 +512,20 @@ async function startBundledBackend() {
     clearInterval(waitingTimer);
   }
   logDesktop(`[desktop] backend ready on port ${apiPort}`);
+  desktopConfigStore.markBackendRunningConfig(launchedConfigSnapshot);
+  runtimePortsRuntimeId = generateRuntimeId();
   writeRuntimePorts(getRuntimePortsPath(), {
     apiPort,
     simplePort,
     appVersion: app.getVersion(),
     dataRoot,
-    edition: "lite",
+    edition: DESKTOP_EDITION,
+    instanceId: expectedInstanceId,
+    dataRootId: expectedDataRootId,
+    runtimeId: runtimePortsRuntimeId,
   });
+  wroteRuntimePorts = true;
+  runtimePortsInstanceId = expectedInstanceId;
   updateSplashProgress(92, "本地服务已就绪", "正在加载主界面");
 }
 
@@ -502,6 +560,26 @@ if (gotSingleInstanceLock) {
         app.quit();
       });
   });
+
+  app.on("before-quit", () => {
+    isQuitting = true;
+    backendStopping = true;
+    // 仅在持有单实例锁、本实例确实写过端口文件且 PID 归属本进程时才清理。
+    if (gotSingleInstanceLock && wroteRuntimePorts) {
+      removeRuntimePorts(getRuntimePortsPath(), {
+        expectedPid: process.pid,
+        expectedRuntimeId: runtimePortsRuntimeId,
+        expectedInstanceId: runtimePortsInstanceId,
+      });
+      wroteRuntimePorts = false;
+    }
+    // Synchronously terminate whole process trees: plain ChildProcess.kill()
+    // only kills the direct child, leaving supervised grandchildren
+    // (workers) orphaned and holding ports.
+    if (!usingExternalBackend && backendChild && !backendChild.killed && backendChild.pid) {
+      killProcessTreeSync(backendChild.pid);
+    }
+  });
 }
 
 app.on("window-all-closed", () => {
@@ -510,28 +588,43 @@ app.on("window-all-closed", () => {
   }
 });
 
-app.on("before-quit", () => {
-  isQuitting = true;
-  backendStopping = true;
-  // 端口文件只代表本次运行；退出后由消费者自行 health-check 兜底。
-  removeRuntimePorts(getRuntimePortsPath());
-  // Synchronously terminate whole process trees: plain ChildProcess.kill()
-  // only kills the direct child, leaving supervised grandchildren
-  // (workers) orphaned and holding ports.
-  if (!usingExternalBackend && backendChild && !backendChild.killed && backendChild.pid) {
-    killProcessTreeSync(backendChild.pid);
+async function assertBackendIdleForRestart() {
+  if (!backendChild || backendChild.killed || !resolvedApiPort) {
+    return;
   }
-});
+  const idleCheck = await checkBackendIdle(
+    () => requestJson(`http://127.0.0.1:${resolvedApiPort}/health`, {}, 2000),
+  );
+  if (idleCheck.idle) {
+    return;
+  }
+  if (idleCheck.reason === "busy") {
+    throw new Error(
+      `当前仍有任务执行或排队（运行中 ${idleCheck.runningJobs}、排队 ${idleCheck.queueDepth}），请等待任务完成后再重启本地后端。`,
+    );
+  }
+  throw new Error("无法确认本地后端当前任务状态，为避免中断正在执行的任务已取消重启，请稍后重试。");
+}
 
 const restartBackend = createBackendRestarter({
   isExternal: () => usingExternalBackend,
   getChildren: () => [backendChild],
   setStopping: (value) => { backendStopping = value; },
+  checkCanRestart: assertBackendIdleForRestart,
   stop: (child) => stopOwnedChild(child, killProcessTreeSync),
   start: async () => {
+    const previousPort = resolvedApiPort;
     backendChild = null;
     usingExternalBackend = false;
     await startBundledBackend();
+    if (resolvedApiPort && resolvedApiPort !== previousPort) {
+      logDesktop(`[desktop] backend restarted on new port ${resolvedApiPort} (previous ${previousPort}); broadcasting apiBase`);
+    }
+    broadcastApiBaseChanged(resolvedApiPort);
+    return {
+      apiPort: resolvedApiPort,
+      apiBase: resolvedApiPort ? `http://127.0.0.1:${resolvedApiPort}` : "",
+    };
   },
 });
 
@@ -542,10 +635,18 @@ ipcMain.handle("desktop:invoke", async (_event, command, args = {}) => {
       return buildDesktopConfigResponse(config);
     }
     case "save_desktop_config": {
-      const before = snapshotCredentialEnv();
+      const previousConfig = loadDesktopConfig();
+      const before = snapshotCredentialEnv(process.env, previousConfig);
+      const wasPendingRestart = desktopConfigStore.isPendingRestartRequired();
       const config = saveDesktopConfig(args?.payload || {});
+      const after = snapshotCredentialEnv(process.env, config);
       const result = await syncCredentialBackend({
-        before, after: snapshotCredentialEnv(), external: usingExternalBackend,
+        before,
+        after,
+        runningSnapshot: desktopConfigStore.getRunningConfigSnapshot(),
+        pendingRestartRequired: wasPendingRestart || desktopConfigStore.isPendingRestartRequired(),
+        onPendingRestartChange: (pending) => desktopConfigStore.setPendingRestartRequired(pending),
+        external: usingExternalBackend,
         running: Boolean(backendChild && !backendChild.killed && resolvedApiPort),
         health: () => requestJson(`http://127.0.0.1:${resolvedApiPort}/health`, {}, 2000),
         restart: restartBackend,

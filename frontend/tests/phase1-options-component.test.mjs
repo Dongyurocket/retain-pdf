@@ -299,9 +299,11 @@ test("in-place render form reads original settings and emits only edits; latest 
       body_leading_factor: 1.17, toc_mode: "replace", symbol_replace: true } },
   } }));
   const services = composition({ url: "", translationOptions: { engine: "agent", tables: "agent", toc: "agent" } });
-  const events = [];
-  const listener = (event) => events.push(event.detail);
-  document.addEventListener(APP_EVENTS.retryStage, listener);
+  const retryCalls = [];
+  services.features.jobRuntimeFeature.retryStage = async (stage, options) => {
+    retryCalls.push({ stage, ...options });
+    return { ok: true };
+  };
   let stop = mount(StageRetryTools, services, { stage: "render", jobId: "original" });
   try {
     await until(() => document.querySelector(".status-stage-retry-btn"));
@@ -311,18 +313,21 @@ test("in-place render form reads original settings and emits only edits; latest 
     assert.equal(field("目录处理").value, "replace");
     input("正文行距系数", "1.3"); toggle("符号表原位替换");
     submit('[aria-describedby="render-retry-description"] form');
-    await until(() => events.length === 1);
-    assert.deepEqual(events[0], { stage: "render", jobId: "original", createNewJob: false,
+    await until(() => retryCalls.length === 1);
+    assert.deepEqual(retryCalls[0], { stage: "render", jobId: "original", createNewJob: false,
       overrides: { render: { body_leading_factor: 1.3, symbol_replace: false } } });
     stop(); stop = mount(StageRetryTools, services, { stage: "translation", jobId: "original" });
     await until(() => document.querySelector(".status-stage-retry-btn"));
     click(document.querySelector(".status-stage-retry-btn"));
-    assert.equal(events[1].overrides.translation.url, "");
-    assert.equal(events[1].overrides.translation.reasoning_effort, null);
-    assert.equal(events[1].overrides.translation.options.engine, "agent");
-    assert.equal(events[1].overrides.translation.options.bypass_cache, true, "使用最新设置重翻必须传 bypass_cache: true");
-    assert.equal(events[1].jobId, "original");
-  } finally { stop(); services.dispose(); probe.restore(); document.removeEventListener(APP_EVENTS.retryStage, listener); }
+    await until(() => document.querySelector("[data-confirm-action-accept]"));
+    click(document.querySelector("[data-confirm-action-accept]"));
+    await until(() => retryCalls.length === 2);
+    assert.equal(retryCalls[1].overrides.translation.url, "");
+    assert.equal(retryCalls[1].overrides.translation.reasoning_effort, null);
+    assert.equal(retryCalls[1].overrides.translation.options.engine, "agent");
+    assert.equal(retryCalls[1].overrides.translation.options.bypass_cache, true, "使用最新设置重翻必须传 bypass_cache: true");
+    assert.equal(retryCalls[1].jobId, "original");
+  } finally { stop(); services.dispose(); probe.restore(); }
 });
 
 test("upload dialog applies one-shot mode/engine/glossary/workflow and clears them for the next upload", async () => {
@@ -360,16 +365,23 @@ test("main status exposes thorough rerun and emits OCR plus forceFullReprocess",
   const probe = mockProbe(false, () => Response.json({ code: 0, data: { request_payload: {
     ocr: { provider: "paddle", page_ranges: "5-7" }, translation: {}, render: {},
   } } }));
-  services.features.jobRuntimeFeature.retryStage = (stage, options) => calls.push({ stage, ...options });
+  services.features.jobRuntimeFeature.retryStage = async (stage, options) => {
+    calls.push({ stage, ...options });
+    return { ok: true };
+  };
   try {
     await until(() => document.querySelector("[data-force-full-reprocess]"));
     const button = document.querySelector("[data-force-full-reprocess]");
     click(button);
-    await until(() => calls.length === 1 && !button.disabled);
+    await until(() => document.querySelector("[data-confirm-action-accept]"));
+    click(document.querySelector("[data-confirm-action-accept]"));
+    await until(() => calls.length === 1 && !button.disabled && !document.querySelector("[data-confirm-action-accept]"));
     assert.equal(calls[0].overrides.ocr.page_ranges, "5-7");
     assert.equal(calls[0].forceFullReprocess, true);
     assert.ok(calls[0].overrides.render && calls[0].overrides.translation);
     click(button.nextElementSibling);
+    await until(() => document.querySelector("[data-confirm-action-accept]"));
+    click(document.querySelector("[data-confirm-action-accept]"));
     await until(() => calls.length === 2);
     assert.deepEqual(calls[1], { stage: "ocr", jobId: "rerun-source", forceFullReprocess: true });
   } finally { stop(); services.dispose(); probe.restore(); globalThis.confirm = before; }

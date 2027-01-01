@@ -1,7 +1,7 @@
 // StatusCard 共享模型：store → snapshot → display / lottie / progress。
 // Main 与 Embedded 只消费本 hook 的返回值，不各自再拼一遍。
 
-import { useMemo } from "react";
+import { useCallback, useMemo, useRef } from "react";
 import { useStoreSnapshot } from "../../../../shared/react/use-store.js";
 import { useHomeServices } from "../../home-services-context.js";
 import { useStageSelection } from "./useStageSelection.js";
@@ -115,6 +115,48 @@ function resolveVisualStageKeyForSnapshot(
   return selected;
 }
 
+function stableSnapshotKey(snapshot: StatusCardSnapshot | null | undefined): string {
+  if (!snapshot) return "";
+  const job = snapshot.job as Record<string, any> | null | undefined;
+  return JSON.stringify([
+    snapshot.jobId || "",
+    snapshot.status || "",
+    snapshot.stageKey || "",
+    snapshot.visualStageKey || "",
+    snapshot.substageKey || "",
+    snapshot.label || "",
+    snapshot.value || "",
+    snapshot.detail || "",
+    snapshot.errorText || "",
+    snapshot.displayPercent ?? null,
+    Number.isFinite(snapshot.progressPercent) ? snapshot.progressPercent : null,
+    Number.isFinite(snapshot.progressCurrent) ? snapshot.progressCurrent : null,
+    Number.isFinite(snapshot.progressTotal) ? snapshot.progressTotal : null,
+    snapshot.progressFallbackText || "",
+    snapshot.progressText || "",
+    snapshot.progressUnit || "",
+    Boolean(snapshot.progressIndeterminate),
+    Boolean(snapshot.cancelEnabled),
+    Boolean(snapshot.readerReady),
+    snapshot.readerUrl || "",
+    Boolean(snapshot.pdfReady),
+    snapshot.pdfUrl || "",
+    Boolean(snapshot.markdownBundleReady),
+    snapshot.markdownBundleUrl || "",
+    Boolean(snapshot.sourcePdfReady),
+    snapshot.sourcePdfUrl || "",
+    job?.job_id || "",
+    job?.status || "",
+    job?.stage || "",
+    job?.stage_detail || "",
+    job?.updated_at || "",
+    job?.timestamps?.started_at || "",
+    job?.timestamps?.finished_at || "",
+    Object.keys(snapshot.stageRetryActions || {}),
+    Object.keys(snapshot.stageProgressByKey || {}),
+  ]);
+}
+
 export function useStatusCardModel({
   embedded = false,
   idPrefix = "book-detail-",
@@ -127,9 +169,37 @@ export function useStatusCardModel({
   };
   const stateSnapshot = useStoreSnapshot(store) as StatusCardState;
   const rawSnapshot = stateSnapshot.snapshot;
-  const snapshot = (embedded
-    ? mergeSnapshotWithFallback(rawSnapshot, fallbackItem)
-    : rawSnapshot) as StatusCardSnapshot;
+  const derivedSnapshot = useMemo(
+    () => (embedded ? mergeSnapshotWithFallback(rawSnapshot, fallbackItem) : rawSnapshot) as StatusCardSnapshot,
+    [embedded, rawSnapshot, fallbackItem],
+  );
+  // 跨书隔离时后台任务轮询每秒推送新 rawSnapshot；当本书派生快照语义未变化时
+  // 复用上一次对象引用，彻底阻断下游 effect/动画 hook 的无效重渲与更新循环。
+  const stableSnapshotRef = useRef<{ key: string; value: StatusCardSnapshot } | null>(null);
+  const derivedKey = embedded ? stableSnapshotKey(derivedSnapshot) : "";
+  const snapshot = useMemo(() => {
+    if (!embedded) {
+      return derivedSnapshot;
+    }
+    if (
+      stableSnapshotRef.current
+      && stableSnapshotRef.current.key === derivedKey
+      && stableSnapshotRef.current.value.stageProgressByKey === derivedSnapshot?.stageProgressByKey
+      && stableSnapshotRef.current.value.stageRetryActions === derivedSnapshot?.stageRetryActions
+    ) {
+      return stableSnapshotRef.current.value;
+    }
+    if (
+      stableSnapshotRef.current
+      && stableSnapshotRef.current.key === derivedKey
+      && Object.keys(derivedSnapshot?.stageProgressByKey || {}).length === 0
+      && Object.keys(derivedSnapshot?.stageRetryActions || {}).length === 0
+    ) {
+      return stableSnapshotRef.current.value;
+    }
+    stableSnapshotRef.current = { key: derivedKey, value: derivedSnapshot };
+    return derivedSnapshot;
+  }, [embedded, derivedSnapshot, derivedKey]);
   const cancelDisabled = stateSnapshot.cancelDisabled;
 
   const ids = useMemo(
@@ -188,9 +258,14 @@ export function useStatusCardModel({
   const stageKeyForFlow = flowStageKey || snapshot.stageKey;
   const selectedForFlow = display.selected || stageKeyForFlow;
 
-  const openDetail = () => {
-    services.statusDetail.controller.openStatusDetailDialog("overview");
-  };
+  const openDetail = useCallback(() => {
+    const targetJobId = `${snapshot?.jobId || ""}`.trim();
+    const cleanJobId = targetJobId && !targetJobId.startsWith("doc:") ? targetJobId : "";
+    services.statusDetail.controller.openStatusDetailDialog("overview", {
+      jobId: cleanJobId,
+      fallbackJob: (snapshot?.job as Record<string, unknown> | null) || null,
+    });
+  }, [services.statusDetail.controller, snapshot?.jobId, snapshot?.job]);
 
   return {
     services,

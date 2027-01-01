@@ -165,7 +165,7 @@ test("manual action awaits loader and component reports errors with old cards vi
   };
   try {
     root.render(React.createElement(HomeServicesProvider, { value: services }, React.createElement(RecentJobsLibrary)));
-    const button = () => dom.window.document.querySelector('[aria-label="刷新图书馆"]');
+    const button = () => dom.window.document.querySelector('[aria-label="刷新列表"]');
     await waitFor(button);
     button().click();
     await waitFor(() => button().disabled);

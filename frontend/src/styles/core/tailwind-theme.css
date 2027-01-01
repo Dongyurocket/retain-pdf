@@ -13,7 +13,7 @@
   于是 dark: 前缀的类名永久不生效,行为等价于"固定浅色主题",不随访客系统
   设置漂移。
 */
-@custom-variant dark (&:is(.dark *));
+@custom-variant dark (&:where(.theme-dark, .theme-dark *, [data-theme-group="dark"], [data-theme-group="dark"] *));
 
 /*
   显式声明 content 来源(对应原 tailwind.config.js 的 content 数组),
@@ -37,7 +37,6 @@
   --color-bg: var(--bg);
   --color-paper: var(--paper);
   --color-ink: var(--ink);
-  --color-muted: var(--muted);
   --color-line: var(--line);
   --color-accent: var(--accent);
   --color-accent-weak: var(--accent-weak);
@@ -103,6 +102,6 @@
   ::before,
   ::backdrop,
   ::file-selector-button {
-    border-color: var(--color-gray-200, currentcolor);
+    border-color: var(--line);
   }
 }

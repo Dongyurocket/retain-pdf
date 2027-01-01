@@ -75,13 +75,7 @@ async fn running_translation_spawn_failure_allows_document_delete_route() {
     parent.request_payload.ocr.provider = "local".into();
     parent.request_payload.runtime.job_id = parent.job_id.clone();
     parent.sync_runtime_state();
-    persist_runtime_job_with_resources(
-        deps.db.as_ref(),
-        &deps.persist.data_root,
-        &deps.persist.output_root,
-        &parent,
-    )
-    .unwrap();
+    deps.db.save_job(&parent.snapshot()).unwrap();
     deps.db
         .link_job_to_document(&parent.job_id, &upload.upload_id)
         .unwrap();
@@ -123,6 +117,7 @@ async fn running_translation_spawn_failure_allows_document_delete_route() {
         downloads_lock: Arc::new(tokio::sync::Mutex::new(())),
         canceled_jobs: deps.canceled_jobs.clone(),
         job_slots: deps.job_slots.clone(),
+        runtime_id: crate::app::instance_lock::generate_runtime_id(),
     });
     let response = app
         .oneshot(
@@ -214,6 +209,7 @@ fn child_and_parent(deps: &ProcessRuntimeDeps) -> JobRuntimeState {
     child.workflow = WorkflowKind::Ocr;
     child.request_payload.ocr.provider = "local".into();
     child.request_payload.runtime.job_id = child.job_id.clone();
+    deps.db.save_job(&child.snapshot()).unwrap();
     child
 }
 
@@ -293,12 +289,13 @@ async fn setup_failure_preserves_parent_cancellation() {
         let mut child = child_and_parent(&deps);
         child.request_payload.source.upload_id = "missing-upload".into();
         let mut parent = deps.db.get_job("book").unwrap();
-        parent.status = JobStatusKind::Canceled;
-        deps.db.save_job(&parent).unwrap();
         if registered {
             deps.canceled_jobs.write().await.insert("book".into());
             // Registry-only cancellation may precede the lifecycle's terminal write.
             parent.status = JobStatusKind::Running;
+            deps.db.save_job(&parent).unwrap();
+        } else {
+            parent.status = JobStatusKind::Canceled;
             deps.db.save_job(&parent).unwrap();
         }
         let finished = execute_ocr_job(deps.clone(), child, None, Some("book".into()))

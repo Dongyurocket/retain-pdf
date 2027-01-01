@@ -17,6 +17,14 @@ _EXPORTS = {
     "write_translation_debug_index": ("services.translation.artifacts", "write_translation_debug_index"),
     "write_translation_diagnostics": ("services.translation.artifacts", "write_translation_diagnostics"),
     "blocking_untranslated_items": ("services.translation.artifacts", "blocking_untranslated_items"),
+    "allow_partial_export_from_options": (
+        "services.translation.entrypoints.translate_only_pipeline",
+        "allow_partial_export_from_options",
+    ),
+    "run_export_gate": (
+        "services.translation.entrypoints.translate_only_pipeline",
+        "run_export_gate",
+    ),
     "enforce_no_blocking_review_errors": ("services.translation.artifacts", "enforce_no_blocking_review_errors"),
     "is_blocking_untranslated": ("services.translation.artifacts.status", "is_blocking_untranslated"),
     "item_final_status": ("services.translation.artifacts.status", "item_final_status"),

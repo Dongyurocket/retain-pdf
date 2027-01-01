@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from collections import OrderedDict
+from collections.abc import Iterable
 from dataclasses import dataclass
 from dataclasses import field
 from dataclasses import replace
-from collections.abc import Iterable
+import threading
 from typing import Any
 
 from services.translation.artifacts import classify_provider_family
@@ -95,6 +97,57 @@ class RetrievalEvidence:
         return f"- {prefix} (score={self.score:.3f}) {text}"
 
 
+DEFAULT_TERM_SCOPE_CACHE_MAX_ENTRIES = 512
+
+
+class _BoundedTermScopeCache:
+    """Thread-safe bounded LRU cache for term scoping results."""
+
+    def __init__(self, max_entries: int = DEFAULT_TERM_SCOPE_CACHE_MAX_ENTRIES) -> None:
+        self._max_entries = max(1, int(max_entries))
+        self._lock = threading.Lock()
+        self._entries: OrderedDict[tuple[str, ...], tuple[list[GlossaryEntry], list[AbbreviationEntry]]] = OrderedDict()
+
+    def get(
+        self,
+        key: tuple[str, ...],
+    ) -> tuple[list[GlossaryEntry], list[AbbreviationEntry]] | None:
+        with self._lock:
+            value = self._entries.get(key)
+            if value is None:
+                return None
+            self._entries.move_to_end(key)
+            return value
+
+    def set(
+        self,
+        key: tuple[str, ...],
+        value: tuple[list[GlossaryEntry], list[AbbreviationEntry]],
+    ) -> None:
+        with self._lock:
+            self._entries[key] = value
+            self._entries.move_to_end(key)
+            while len(self._entries) > self._max_entries:
+                self._entries.popitem(last=False)
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._entries)
+
+
+def _item_term_scope_source_text(item: dict) -> str:
+    return str(
+        item.get("translation_unit_original_source_text")
+        or item.get("source_text")
+        or item.get("raw_source_text")
+        or item.get("mixed_original_protected_source_text")
+        or item.get("translation_unit_protected_source_text")
+        or item.get("group_protected_source_text")
+        or item.get("protected_source_text")
+        or ""
+    )
+
+
 @dataclass(frozen=True)
 class TranslationControlContext:
     mode: str = "fast"
@@ -124,8 +177,8 @@ class TranslationControlContext:
     translation_tail_queue: TranslationTailQueue | None = None
     transport_tail_retry_queue: TranslationTailQueue | None = None
     force_full_reprocess: bool = False
-    _term_scope_cache: dict[tuple[str, ...], tuple[list[GlossaryEntry], list[AbbreviationEntry]]] = field(
-        default_factory=dict,
+    _term_scope_cache: _BoundedTermScopeCache = field(
+        default_factory=_BoundedTermScopeCache,
         compare=False,
         repr=False,
     )
@@ -236,7 +289,7 @@ class TranslationControlContext:
                 matched_glossary_entries(self.glossary_entries, source_text),
                 matched_abbreviation_entries(self.abbreviation_entries, source_text),
             )
-            self._term_scope_cache[cache_key] = cached_scope
+            self._term_scope_cache.set(cache_key, cached_scope)
         matched_glossary, matched_abbreviations = cached_scope
         if len(matched_glossary) == len(self.glossary_entries) and len(matched_abbreviations) == len(self.abbreviation_entries):
             return self
@@ -268,39 +321,13 @@ class TranslationControlContext:
         }
 
     def term_scope_summary_for_item(self, item: dict) -> dict[str, Any]:
-        source_text = str(
-            item.get("source_text")
-            or item.get("raw_source_text")
-            or item.get("mixed_original_protected_source_text")
-            or item.get("translation_unit_original_source_text")
-            or item.get("translation_unit_protected_source_text")
-            or item.get("group_protected_source_text")
-            or item.get("protected_source_text")
-            or ""
-        )
-        return self.term_scope_summary_for_source_texts([source_text])
+        return self.term_scope_summary_for_source_texts([_item_term_scope_source_text(item)])
 
     def scoped_to_item(self, item: dict) -> "TranslationControlContext":
-        source_text = str(
-            item.get("translation_unit_protected_source_text")
-            or item.get("group_protected_source_text")
-            or item.get("protected_source_text")
-            or item.get("source_text")
-            or ""
-        )
-        return self.scoped_to_source_texts([source_text])
+        return self.scoped_to_source_texts([_item_term_scope_source_text(item)])
 
     def scoped_to_batch(self, batch: list[dict]) -> "TranslationControlContext":
-        return self.scoped_to_source_texts(
-            str(
-                item.get("translation_unit_protected_source_text")
-                or item.get("group_protected_source_text")
-                or item.get("protected_source_text")
-                or item.get("source_text")
-                or ""
-            )
-            for item in batch
-        )
+        return self.scoped_to_source_texts(_item_term_scope_source_text(item) for item in batch)
 
 
 def build_translation_control_context(

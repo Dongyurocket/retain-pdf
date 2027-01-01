@@ -125,14 +125,25 @@ export function createLibraryController({
    * - silent startPolling：只写 statusCardStore，不抬工作流区、不广播 create
    * - 绝不 dispatch openTranslationWorkflow（进度主场在详情，不在弹窗）
    * - 强制 hide 主状态区，避免 #status-section / 主 StatusCard 抢戏
+   * - isTerminal=true 时不中断后台其他运行中任务的轮询、不覆写 activeJobId
    */
-  function attachJobProgress(jobId?: string | null) {
+  function attachJobProgress(
+    jobId?: string | null,
+    options: { isTerminal?: boolean } = {},
+  ) {
     const id = `${jobId || ""}`.trim();
     if (!id || id.startsWith("doc:")) {
       return;
     }
+    const isTerminal = Boolean(options.isTerminal);
     hideStatusArea?.();
-    startPolling?.(id, { silent: true, showWorkflow: false, publishLibrary: false });
+    startPolling?.(id, {
+      silent: true,
+      showWorkflow: false,
+      publishLibrary: false,
+      preserveBackgroundPolling: isTerminal,
+      preserveActiveJobId: isTerminal,
+    });
     hideStatusArea?.();
   }
 
@@ -298,7 +309,12 @@ export function createLibraryController({
       prefer_translate_tab: prefer || Boolean(item.prefer_translate_tab),
     });
     if (jobId && !jobId.startsWith("doc:")) {
-      attachJobProgress(jobId);
+      const normalizedStatus = `${item.status || ""}`.trim().toLowerCase();
+      const isTerminal = normalizedStatus === "succeeded"
+        || normalizedStatus === "failed"
+        || normalizedStatus === "canceled"
+        || normalizedStatus === "cancelled";
+      attachJobProgress(jobId, { isTerminal });
     }
   }
 

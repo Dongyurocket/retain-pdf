@@ -3,8 +3,8 @@ import { useEffect, useState } from "react";
 import { API_PREFIX } from "../../js/config/api-constants.js";
 import { JOB_EXPORTS, fetchJobArtifactsManifest } from "../../js/api/jobs-artifacts.js";
 
-export function ArtifactExportPanel({ jobId = "", manifest, apiPrefix = API_PREFIX }: {
-  jobId?: string; manifest?: any; apiPrefix?: string;
+export function ArtifactExportPanel({ jobId = "", manifest, apiPrefix = API_PREFIX, updatedAt = "" }: {
+  jobId?: string; manifest?: any; apiPrefix?: string; updatedAt?: string;
 }) {
   const [loaded, setLoaded] = useState<any>(null);
   const [error, setError] = useState("");
@@ -17,7 +17,7 @@ export function ArtifactExportPanel({ jobId = "", manifest, apiPrefix = API_PREF
       .then((value) => { if (!cancelled) setLoaded(value); })
       .catch((err) => { if (!cancelled) setError(err.message); });
     return () => { cancelled = true; };
-  }, [jobId, manifest, apiPrefix]);
+  }, [jobId, manifest, apiPrefix, updatedAt]);
   const items = (manifest || loaded)?.items || [];
   const ready = new Set(items.filter((item) => item.ready).map((item) => item.artifact_key));
   async function download(kind: string) {

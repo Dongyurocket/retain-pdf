@@ -5,6 +5,7 @@ import { useHomeServices } from "../../home-services-context.js";
 import { RenderOptionFields } from "../settings/RenderOptionsPanel.jsx";
 import { SettingAlert } from "../settings/OptionFields.jsx";
 import { useCapabilities } from "../settings/use-capabilities.js";
+import { ConfirmActionDialog } from "../../../../shared/react/ConfirmActionDialog.jsx";
 
 export function dispatchStageRetry(stage: string, options: Record<string, unknown> = {}) {
   globalThis.document?.dispatchEvent(new globalThis.CustomEvent(APP_EVENTS.retryStage, {
@@ -19,9 +20,14 @@ export function FullRetry({ jobId, embedded = false, disabled = false, title = "
   const services = useHomeServices();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    current: boolean;
+    summary: string;
+    overrides?: Record<string, unknown>;
+  } | null>(null);
   const className = embedded ? "bd-job-status-retry-action" : "status-stage-retry-btn";
 
-  async function submit(current: boolean) {
+  async function prepare(current: boolean) {
     setLoading(true);
     setError("");
     try {
@@ -52,9 +58,9 @@ export function FullRetry({ jobId, embedded = false, disabled = false, title = "
       summary.push("并发：" + (translation.workers || "自动"),
         "术语表：" + (translation.glossary_id || (translation.glossary_inline_entry_count ? "内联" : "关闭")),
         "排版：" + (render.engine || "默认"));
-      if (!globalThis.confirm(summary.join("\n"))) return;
-      await services.features.jobRuntimeFeature.retryStage("ocr", {
-        jobId, forceFullReprocess: true,
+      setPendingConfirm({
+        current,
+        summary: summary.join("\n"),
         ...(current ? { overrides: { ocr, translation, render } } : {}),
       });
     } catch (err) {
@@ -64,12 +70,46 @@ export function FullRetry({ jobId, embedded = false, disabled = false, title = "
     }
   }
 
+  async function executeConfirmed() {
+    if (!pendingConfirm) return;
+    const { overrides } = pendingConfirm;
+    setLoading(true);
+    setError("");
+    try {
+      const result = await services.features.jobRuntimeFeature.retryStage("ocr", {
+        jobId,
+        forceFullReprocess: true,
+        ...(overrides ? { overrides } : {}),
+      }) as { ok?: boolean; error?: string } | undefined;
+      if (result && result.ok === false) {
+        setError(result.error || "重跑请求失败");
+        return;
+      }
+      setPendingConfirm(null);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
   return <>
     <button type="button" className={className} disabled={disabled || loading} title={title}
-      data-retry-stage="ocr" data-force-full-reprocess="true" onClick={() => submit(true)}>按当前设置重跑</button>
+      data-retry-stage="ocr" data-force-full-reprocess="true" onClick={() => void prepare(true)}>按当前设置重跑</button>
     <button type="button" className={className} disabled={disabled || loading}
-      onClick={() => submit(false)}>按原快照重跑</button>
+      onClick={() => void prepare(false)}>按原快照重跑</button>
     {error && <span role="alert">{error}</span>}
+    <ConfirmActionDialog
+      open={Boolean(pendingConfirm)}
+      title={pendingConfirm?.current ? "确认按当前设置重跑？" : "确认按原快照重跑？"}
+      description={pendingConfirm?.summary || ""}
+      warning="彻底重跑将绕过 OCR 与翻译缓存，并重新消耗 API 额度。"
+      confirmLabel="确认重跑"
+      danger
+      busy={loading}
+      onCancel={() => setPendingConfirm(null)}
+      onConfirm={executeConfirmed}
+    />
   </>;
 }
 
@@ -82,10 +122,13 @@ export function StageRetryTools({ stage, jobId = "", enabled = true }: {
   const [value, setValue] = useState(() => normalizeRenderConfig({}, true));
   const [patch, setPatch] = useState<Record<string, unknown>>({});
   const [loading, setLoading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [loaded, setLoaded] = useState(false);
+  const [confirmRetranslateOpen, setConfirmRetranslateOpen] = useState(false);
   const requestSequence = useRef(0);
-  const { rprAvailable, rprReason } = useCapabilities(open);
+  const capability = useCapabilities(open);
+  const { rprAvailable, rprReason } = capability;
   if (!["render", "translation", "translate"].includes(stage)) return null;
 
   async function openRender() {
@@ -104,40 +147,99 @@ export function StageRetryTools({ stage, jobId = "", enabled = true }: {
     finally { if (sequence === requestSequence.current) setLoading(false); }
   }
 
-  function retryWithCurrentTranslation() {
+  async function executeRetryWithCurrentTranslation() {
     const config = services.features.workflowFeature?.buildTranslateJobConfig?.() as Record<string, unknown>;
-    if (config?.translation) {
-      const translation = config.translation as Record<string, unknown>;
-      const existingOptions = translation.options && typeof translation.options === "object" && !Array.isArray(translation.options)
-        ? (translation.options as Record<string, unknown>)
-        : {};
-      // Retry overrides merge with the original section. Explicitly clear optional
-      // endpoint/reasoning values when the latest settings use their defaults, and
-      // bypass translation cache so latest settings actually re-translate.
-      dispatchStageRetry("translation", { jobId, overrides: { translation: {
-        ...translation,
-        url: translation.url || "",
-        reasoning_effort: translation.reasoning_effort ?? null,
-        glossary_inline_entries: [],
-        options: { ...existingOptions, bypass_cache: true },
-      } } });
+    if (!config?.translation) {
+      setConfirmRetranslateOpen(false);
+      return;
+    }
+    const translation = config.translation as Record<string, unknown>;
+    const existingOptions = translation.options && typeof translation.options === "object" && !Array.isArray(translation.options)
+      ? (translation.options as Record<string, unknown>)
+      : {};
+    // Retry overrides merge with the original section. Explicitly clear optional
+    // endpoint/reasoning values when the latest settings use their defaults, and
+    // bypass translation cache so latest settings actually re-translate.
+    const retryOptions = {
+      jobId,
+      overrides: {
+        translation: {
+          ...translation,
+          url: translation.url || "",
+          reasoning_effort: translation.reasoning_effort ?? null,
+          glossary_inline_entries: [],
+          options: { ...existingOptions, bypass_cache: true },
+        },
+      },
+    };
+    setSubmitting(true);
+    setError("");
+    try {
+      const retryFn = services.features.jobRuntimeFeature?.retryStage;
+      if (typeof retryFn === "function") {
+        const result = await retryFn("translation", retryOptions) as { ok?: boolean; error?: string } | undefined;
+        if (result && result.ok === false) {
+          setError(result.error || "重新翻译提交失败，请检查设置后重试。");
+          return;
+        }
+        setConfirmRetranslateOpen(false);
+        return;
+      }
+      dispatchStageRetry("translation", retryOptions);
+      setConfirmRetranslateOpen(false);
+    } catch (err) {
+      setError(err?.message || "重新翻译提交失败，请检查设置后重试。");
+    } finally {
+      setSubmitting(false);
     }
   }
 
-  function submit(event) {
+  async function submit(event) {
     event.preventDefault();
+    if (submitting) return;
     if (value.engine === "rpr_fit" && !rprAvailable) { setError(rprReason); return; }
     const render = buildRenderPayload({ developerConfig: { renderConfig: patch }, constants: {} });
-    dispatchStageRetry("render", { jobId, createNewJob: false, overrides: { render } });
-    setOpen(false);
+    const retryOptions = { jobId, createNewJob: false, overrides: { render } };
+    setSubmitting(true);
+    setError("");
+    try {
+      const retryFn = services.features.jobRuntimeFeature?.retryStage;
+      if (typeof retryFn === "function") {
+        const result = await retryFn("render", retryOptions) as { ok?: boolean; error?: string } | undefined;
+        if (result && result.ok === false) {
+          setError(result.error || "原地重渲染失败，请检查参数后重试。");
+          return;
+        }
+        setOpen(false);
+        return;
+      }
+      dispatchStageRetry("render", retryOptions);
+      setOpen(false);
+    } catch (err) {
+      setError(err?.message || "原地重渲染失败，请检查参数后重试。");
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   return <>
-    <button type="button" className="status-stage-retry-btn" disabled={!enabled}
-      onClick={stage === "render" ? openRender : retryWithCurrentTranslation}>
+    <button type="button" className="status-stage-retry-btn" disabled={!enabled || submitting}
+      onClick={stage === "render" ? openRender : () => setConfirmRetranslateOpen(true)}>
       {stage === "render" ? "调整排版" : "使用最新设置重翻"}
     </button>
+    <ConfirmActionDialog
+      open={confirmRetranslateOpen}
+      title="确认使用最新设置重新翻译？"
+      description="将按当前保存的翻译模型、提示词与术语表重新翻译全篇内容。"
+      warning="此操作会绕过翻译缓存（bypass_cache=true）并消耗新的模型 API 额度。"
+      confirmLabel="确认重翻"
+      danger
+      busy={submitting}
+      onCancel={() => setConfirmRetranslateOpen(false)}
+      onConfirm={executeRetryWithCurrentTranslation}
+    />
     <DialogPrimitive.Root open={open} onOpenChange={(next) => {
+      if (!next && submitting) return;
       if (!next) ++requestSequence.current;
       setOpen(next);
     }}>
@@ -147,19 +249,21 @@ export function StageRetryTools({ stage, jobId = "", enabled = true }: {
           <div className="desktop-shell">
             <div className="desktop-head">
               <DialogPrimitive.Title asChild><h2>调整排版参数并原地重渲染</h2></DialogPrimitive.Title>
-              <DialogPrimitive.Close className="dialog-close-btn" aria-label="关闭">×</DialogPrimitive.Close>
+              <DialogPrimitive.Close className="dialog-close-btn" aria-label="关闭" disabled={submitting}>×</DialogPrimitive.Close>
             </div>
             <div className="desktop-body">
               <p id="render-retry-description" className="credential-dialog-note">复用已有译文，保留上一版 PDF 备份。只覆盖本次修改的排版参数。</p>
               {loading ? <p role="status">正在读取原任务参数…</p> : null}
               <form onSubmit={submit} className="capability-options-form">
-                {!loading && loaded ? <RenderOptionFields value={value} compact active={open} onChange={(next) => {
+                {!loading && loaded ? <RenderOptionFields value={value} compact active={open} capability={capability} onChange={(next) => {
                   setError("");
                   setValue((previous) => ({ ...previous, ...next }));
                   setPatch((previous) => ({ ...previous, ...next }));
                 }} /> : null}
                 {error ? <SettingAlert tone="error">{error}</SettingAlert> : null}
-                <button type="submit" className="app-button render-retry-submit" disabled={loading || !loaded}>原地重渲染</button>
+                <button type="submit" className="app-button render-retry-submit" disabled={loading || !loaded || submitting}>
+                  {submitting ? "提交中…" : "原地重渲染"}
+                </button>
               </form>
             </div>
           </div>

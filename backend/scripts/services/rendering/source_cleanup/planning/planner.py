@@ -172,12 +172,18 @@ def _plan_form_xobject_page(
     strip_items: list[dict],
     protected_items: list[dict] | None = None,
 ) -> BBoxTextStripPagePlan:
+    resolver = PageBBoxResolver.build(page, bboxes=[item_strip_bbox_for_page(item, page) for item in strip_items])
+    if resolver.has_large_background_image():
+        return BBoxTextStripPagePlan(skip_reason=BBOX_TEXT_STRIP_PAGE_SKIP_VISUAL_BACKGROUND)
+    strip_pairs = list(iter_strip_item_rect_pairs_for_page(page, strip_items, resolver=resolver, prefiltered=True))
     formula_rects = [rect for _item, rect in iter_formula_item_rects_for_page(page, translated_items)]
-    source_strip_rects = [
-        rect
-        for item in strip_items
-        if (rect := ocr_bbox_to_pdf_rect(page, item_strip_bbox_for_page(item, page))) is not None
-    ]
+    source_strip_rects = [pair.pdf_rect for pair in strip_pairs]
+    if not source_strip_rects:
+        source_strip_rects = [
+            rect
+            for item in strip_items
+            if (rect := ocr_bbox_to_pdf_rect(page, item_strip_bbox_for_page(item, page))) is not None
+        ]
     strip_rects = merge_rects(
         segment
         for rect in source_strip_rects
@@ -192,6 +198,10 @@ def _plan_form_xobject_page(
     return BBoxTextStripPagePlan(
         strip_rects=tuple(strip_rects),
         protected_rects=tuple(protected_rects),
+        uncovered_unsafe_vector_item_ids=uncovered_unsafe_vector_item_ids(
+            strip_pairs,
+            unsafe_rects=resolver.unsafe_vector_index,
+        ),
     )
 
 

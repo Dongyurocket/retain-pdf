@@ -1,7 +1,7 @@
 // 详情「翻译」Tab：页码范围 + 发起翻译 + 静默 attachJobProgress。
 // 进度只在 bd-job-status-inner，不打开工作流弹窗。
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { fetchGlossariesApi, API_PREFIX } from "../../../composition/external.js";
 
 /**
@@ -35,8 +35,10 @@ export function useBookDetailTranslate({
   const [rangeOn, setRangeOn] = useState(false);
   const [startPage, setStartPage] = useState("1");
   const [endPage, setEndPage] = useState("");
+  const endPageInitializedRef = useRef(false);
 
   useEffect(() => {
+    endPageInitializedRef.current = false;
     if (!open) {
       setRangeOn(false);
       setStartPage("1");
@@ -45,10 +47,11 @@ export function useBookDetailTranslate({
   }, [open, documentId]);
 
   useEffect(() => {
-    if (pageCount && !endPage) {
+    if (open && pageCount && !endPageInitializedRef.current) {
+      endPageInitializedRef.current = true;
       setEndPage(`${pageCount}`);
     }
-  }, [pageCount, endPage]);
+  }, [open, pageCount]);
 
   async function handleTranslate() {
     const payload: any = {};

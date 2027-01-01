@@ -47,7 +47,7 @@ function sortItems(items, sortMode) {
 
 const VIEW_TEXT = Object.freeze({
   empty: "暂无最近任务",
-  emptySearch: "没有匹配的书籍",
+  emptySearch: "没有匹配的任务",
 });
 
 /** 每页条数:与 recent-jobs 引擎 RECENT_JOBS_PAGE_SIZE 保持一致(24)。 */
@@ -273,6 +273,22 @@ export function RecentJobsLibrary({ batchMode: controlledBatchMode, onBatchModeC
               />
             )}
           />
+        ) : null}
+        {mode === "list" && visibleItems.length === 0 && (statusFilter !== "all" || Boolean(tagFilter)) ? (
+          <div className="events-empty my-6 rounded-2xl border border-dashed border-border bg-paper/70 px-6 py-8 text-center" data-empty-filter-state="">
+            <p className="text-sm font-medium text-foreground">当前页无匹配项</p>
+            <p className="mt-1 text-xs text-muted-foreground">当前筛选条件下未找到匹配的任务记录。</p>
+            <button
+              type="button"
+              className="app-button secondary mt-4"
+              onClick={() => {
+                setStatusFilter("all");
+                setTagFilter("");
+              }}
+            >
+              一键清空筛选
+            </button>
+          </div>
         ) : null}
         <div id="library-grid" className={viewMode === "list" ? "" : "recent-jobs-list library-grid"}>
           <div

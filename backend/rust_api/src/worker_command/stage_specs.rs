@@ -4,6 +4,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde_json::json;
 
+use crate::models::api::{
+    is_sensitive_option_key, sensitive_values, strip_sensitive_option_keys,
+};
 use crate::models::domain::ResolvedJobSpec;
 use crate::ocr_provider::provider_public_definitions;
 use crate::ocr_provider::{
@@ -106,7 +109,8 @@ pub(crate) fn write_translate_stage_spec(
 ) -> Result<PathBuf> {
     ensure_specs_dir(job_paths)?;
     let spec_path = translate_stage_spec_path(job_paths);
-    let mut translation_options = request.translation.options.clone();
+    let secrets = sensitive_values(request);
+    let mut translation_options = strip_sensitive_option_keys(&request.translation.options, &secrets);
     if request.ocr.no_cache {
         translation_options.insert("bypass_cache".to_string(), serde_json::Value::Bool(true));
     }
@@ -282,6 +286,13 @@ pub(crate) fn write_provider_stage_spec(
     let provider_credential_ref =
         provider_credential_ref_for_stage(&request.ocr.provider, &provider_kind, &request.ocr)?;
     let translation_credential_ref = translation_credential_ref(request);
+    let secrets = sensitive_values(request);
+    let mut sanitized_translation_options =
+        strip_sensitive_option_keys(&request.translation.options, &secrets);
+    if request.ocr.no_cache {
+        sanitized_translation_options
+            .insert("bypass_cache".to_string(), serde_json::Value::Bool(true));
+    }
     let payload = json!({
         "schema_version": PROVIDER_STAGE_SCHEMA_VERSION,
         "stage": "provider",
@@ -341,7 +352,7 @@ pub(crate) fn write_provider_stage_spec(
             "timeout_seconds": request.translation.timeout_seconds,
             "max_retries": request.translation.max_retries,
             "reasoning_effort": request.translation.reasoning_effort,
-            "options": request.translation.options,
+            "options": sanitized_translation_options,
             "credential_ref": translation_credential_ref,
         },
         "render": {
@@ -409,7 +420,10 @@ fn provider_options_for_stage(
         .map(|definition| {
             let mut options = serde_json::Map::new();
             for (key, spec) in definition.options {
-                if !spec.default.is_null() && !OCR_OPTION_SECRET_KEYS.contains(&key.as_str()) {
+                if !spec.default.is_null()
+                    && !OCR_OPTION_SECRET_KEYS.contains(&key.as_str())
+                    && !is_sensitive_option_key(&key)
+                {
                     options.insert(key, spec.default);
                 }
             }
@@ -417,7 +431,7 @@ fn provider_options_for_stage(
         })
         .unwrap_or_default();
     for (key, value) in overrides {
-        if OCR_OPTION_SECRET_KEYS.contains(&key.as_str()) {
+        if OCR_OPTION_SECRET_KEYS.contains(&key.as_str()) || is_sensitive_option_key(key) {
             continue;
         }
         options.insert(key.clone(), value.clone());
@@ -426,4 +440,104 @@ fn provider_options_for_stage(
         options.remove("paddle_model");
     }
     serde_json::Value::Object(options)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::request::CreateJobInput;
+
+    #[test]
+    fn translate_and_provider_stage_specs_strip_translation_option_secrets() {
+        let root = std::env::temp_dir().join(format!(
+            "rust-api-stage-specs-redact-{}-{}",
+            std::process::id(),
+            fastrand::u64(..)
+        ));
+        let job_paths = JobPaths::for_job(&root, "job-spec-redact");
+
+        let mut input = CreateJobInput::default();
+        input.ocr.provider = "paddle".to_string();
+        input.ocr.paddle_token = "paddle-spec-secret".to_string();
+        input.translation.api_key = "sk-spec-main-secret".to_string();
+        input.translation.options.insert(
+            "api_key".to_string(),
+            serde_json::Value::String("sk-spec-opt-secret".to_string()),
+        );
+        input.translation.options.insert(
+            "token".to_string(),
+            serde_json::Value::String("tok-spec-opt-secret".to_string()),
+        );
+        input.translation.options.insert(
+            "extra_headers".to_string(),
+            json!({
+                "Authorization": "Bearer sk-spec-header-secret",
+                "X-Safe": "keep-header"
+            }),
+        );
+        input.translation.options.insert(
+            "custom_flag".to_string(),
+            serde_json::Value::String("echo sk-spec-main-secret".to_string()),
+        );
+        let spec = ResolvedJobSpec::from_input(input);
+
+        let translate_path = write_translate_stage_spec(
+            &spec,
+            &job_paths,
+            &root.join("doc.json"),
+            &root.join("source.pdf"),
+            None,
+        )
+        .expect("write translate spec");
+        let provider_path =
+            write_provider_stage_spec(&spec, &job_paths, Some(&root.join("source.pdf")))
+                .expect("write provider spec");
+
+        for (label, path) in [
+            ("translate.spec.json", translate_path),
+            ("provider.spec.json", provider_path),
+        ] {
+            let text = fs::read_to_string(&path).expect("read spec");
+            for secret in [
+                "paddle-spec-secret",
+                "sk-spec-main-secret",
+                "sk-spec-opt-secret",
+                "tok-spec-opt-secret",
+                "sk-spec-header-secret",
+            ] {
+                assert!(
+                    !text.contains(secret),
+                    "{label} leaked secret {secret}: {text}"
+                );
+            }
+            assert!(text.contains("keep-header"), "{label} must keep safe header");
+        }
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn provider_stage_spec_syncs_ocr_no_cache_to_translation_bypass_cache() {
+        let root = std::env::temp_dir().join(format!(
+            "rust-api-stage-specs-nocache-{}-{}",
+            std::process::id(),
+            fastrand::u64(..)
+        ));
+        let job_paths = JobPaths::for_job(&root, "job-spec-nocache");
+
+        let mut input = CreateJobInput::default();
+        input.ocr.provider = "paddle".to_string();
+        input.ocr.no_cache = true;
+        let spec = ResolvedJobSpec::from_input(input);
+
+        let provider_path =
+            write_provider_stage_spec(&spec, &job_paths, Some(&root.join("source.pdf")))
+                .expect("write provider spec");
+        let payload: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&provider_path).unwrap()).unwrap();
+        assert_eq!(payload["ocr"]["no_cache"], true);
+        assert_eq!(payload["translation"]["options"]["bypass_cache"], true);
+
+        let _ = fs::remove_dir_all(root);
+    }
 }

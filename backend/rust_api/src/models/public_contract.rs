@@ -6,11 +6,7 @@ use super::common::WorkflowKind;
 use super::input::{
     GlossaryEntryInput, RenderInput, ResolvedJobSpec, ResolvedSourceSpec, RuntimeInput,
 };
-use super::redaction::{redact_json_value, sensitive_values};
-
-/// Credentials are delivered to workers via env/`credential_ref`; public
-/// payloads must never expose option-sourced provider secrets.
-const OCR_OPTION_SECRET_KEYS: &[&str] = &["credential", "token", "api_key"];
+use super::redaction::{sensitive_values, strip_sensitive_option_keys};
 
 #[derive(Debug, Serialize, Clone)]
 pub struct PublicResolvedJobSpec {
@@ -164,19 +160,12 @@ fn public_ocr_options(
     options: &BTreeMap<String, Value>,
     secrets: &[String],
 ) -> BTreeMap<String, Value> {
-    options
-        .iter()
-        .filter(|(key, _)| !OCR_OPTION_SECRET_KEYS.contains(&key.as_str()))
-        .map(|(key, value)| (key.clone(), redact_json_value(value, secrets)))
-        .collect()
+    strip_sensitive_option_keys(options, secrets)
 }
 
 fn public_options(
     options: &BTreeMap<String, Value>,
     secrets: &[String],
 ) -> BTreeMap<String, Value> {
-    options
-        .iter()
-        .map(|(key, value)| (key.clone(), redact_json_value(value, secrets)))
-        .collect()
+    strip_sensitive_option_keys(options, secrets)
 }

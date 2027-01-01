@@ -25,6 +25,8 @@ pub(crate) fn create_derived_translation_job(
     input: &CreateJobInput,
     source_job_id: &str,
 ) -> Result<JobSnapshot, AppError> {
+    let _cleanup_guard =
+        crate::services::derived_artifacts::intermediates::protect_job_from_cleanup(source_job_id);
     if let Some(active_job_id) = deps.launcher.db.active_derived_job(source_job_id)? {
         return Err(AppError::conflict_because_with(
             "derived_job_active",

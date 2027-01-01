@@ -78,12 +78,75 @@ def _sanitize_neighbor_continuation_leak(
 
     metadata = dict(metadata)
     diagnostics = dict(metadata.get("translation_diagnostics") or {})
-    diagnostics["degradation_reason"] = "neighbor_continuation_leak_trimmed"
-    diagnostics["final_status"] = "partially_translated"
+    cleaning_reasons = [
+        str(reason).strip()
+        for reason in list(diagnostics.get("cleaning_reasons") or [])
+        if str(reason).strip()
+    ]
+    if "neighbor_continuation_leak_trimmed" not in cleaning_reasons:
+        cleaning_reasons.append("neighbor_continuation_leak_trimmed")
+    diagnostics["cleaning_reasons"] = cleaning_reasons
     diagnostics["trimmed_next_math"] = leaked_math[:3]
+    has_blocking_failure = _diagnostics_have_blocking_failure(diagnostics, metadata)
+    if not has_blocking_failure:
+        if not str(diagnostics.get("degradation_reason") or "").strip():
+            diagnostics["degradation_reason"] = "neighbor_continuation_leak_trimmed"
+        current_status = str(metadata.get("final_status") or diagnostics.get("final_status") or "").strip()
+        if current_status != "failed":
+            diagnostics["final_status"] = "partially_translated"
+            metadata["final_status"] = "partially_translated"
     metadata["translation_diagnostics"] = diagnostics
-    metadata["final_status"] = "partially_translated"
     return candidate, metadata
+
+
+_BLOCKING_PARTIAL_DEGRADATION_REASONS = frozenset(
+    {
+        "partial_chunk_origin_fallback",
+        "direct_typst_long_text_split_partial",
+    }
+)
+
+
+def _diagnostics_have_blocking_failure(diagnostics: dict, metadata: dict | None = None) -> bool:
+    meta = metadata or {}
+    if diagnostics.get("unresolved_dead_letter") is True:
+        return True
+    if diagnostics.get("dead_letter") is True and diagnostics.get("unresolved_dead_letter") is not False:
+        return True
+    if diagnostics.get("retained_failed_origin_chunks") is True:
+        return True
+    try:
+        if int(diagnostics.get("degraded_chunk_count") or 0) > 0:
+            return True
+    except (TypeError, ValueError):
+        pass
+    reason = str(diagnostics.get("degradation_reason") or meta.get("degradation_reason") or "").strip()
+    if reason in _BLOCKING_PARTIAL_DEGRADATION_REASONS:
+        return True
+    status = str(meta.get("final_status") or diagnostics.get("final_status") or "").strip()
+    return status == "failed"
+
+
+def _clear_resolved_blocking_state(item: dict, diagnostics: dict, *, final_status: str) -> dict:
+    """Explicitly clear prior blocking facts only when replaced by a clean successful translation."""
+    if final_status != TRANSLATED_STATUS:
+        return diagnostics
+    if _diagnostics_have_blocking_failure(diagnostics):
+        return diagnostics
+    item.pop("partial_export_marker", None)
+    prior_diag = dict(item.get("translation_diagnostics") or {})
+    had_prior_blocking = _diagnostics_have_blocking_failure(prior_diag) or bool(
+        prior_diag.get("partial_export_kept_origin")
+    )
+    if not had_prior_blocking and not diagnostics:
+        return diagnostics
+    updated = dict(diagnostics)
+    updated["dead_letter"] = False
+    updated["unresolved_dead_letter"] = False
+    updated["retained_failed_origin_chunks"] = False
+    updated["degraded_chunk_count"] = 0
+    updated["partial_export_kept_origin"] = False
+    return updated
 
 
 def _join_prefix_and_tail(prefix: str, tail: str) -> str:
@@ -175,9 +238,11 @@ def apply_group_translated_entry(items: list[dict], raw_result) -> None:
         if structured_member_chunks:
             diagnostics = dict(diagnostics or {})
             diagnostics["group_member_translation_source"] = "structured"
+        final_status = str(metadata.get("final_status", "") or TRANSLATED_STATUS)
+        diagnostics = _clear_resolved_blocking_state(item, diagnostics, final_status=final_status)
         if diagnostics:
             item["translation_diagnostics"] = diagnostics
-        set_final_status(item, str(metadata.get("final_status", "") or TRANSLATED_STATUS))
+        set_final_status(item, final_status)
 
 
 def apply_single_translated_entry(
@@ -248,9 +313,11 @@ def apply_single_translated_entry(
         item["translation_unit_kind"] = "group"
         item["translation_unit_member_ids"] = [str(item_id or "")]
     diagnostics = result_diagnostics_for_item(metadata, item)
+    final_status = str(metadata.get("final_status", "") or TRANSLATED_STATUS)
+    diagnostics = _clear_resolved_blocking_state(item, diagnostics, final_status=final_status)
     if diagnostics:
         item["translation_diagnostics"] = diagnostics
-    set_final_status(item, str(metadata.get("final_status", "") or TRANSLATED_STATUS))
+    set_final_status(item, final_status)
 
 
 def apply_reconstructed_unit_text(items: list[dict], translated_text: str) -> None:

@@ -44,6 +44,7 @@ pub(super) fn attach_process_result(
     job.updated_at = now_iso();
     job.finished_at = Some(now_iso());
     job.pid = None;
+    job.pid_created_at = None;
     // Mirror the redaction applied to log_tail at presentation time (see
     // services::jobs::presentation::security::redacted_log_tail): raw stdout
     // and stderr from the worker process can contain credentials sourced

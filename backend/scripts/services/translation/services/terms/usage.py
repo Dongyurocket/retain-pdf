@@ -83,7 +83,8 @@ def summarize_glossary_usage(
         if entry.pattern_error:
             continue
         key = _entry_key(entry)
-        target_needle = entry.target.casefold()
+        is_preserve = entry.level == "preserve"
+        target_needle = entry.source.casefold() if is_preserve else entry.target.casefold()
         if not entry.source or not target_needle:
             continue
         for page_idx, item in units:
@@ -95,8 +96,13 @@ def summarize_glossary_usage(
             if entry.level == "preferred":
                 preferred_applicable_keys.add(key)
                 preferred_applicable_unit_count += 1
-            translated_text = _translated_text(item).casefold()
-            if target_needle in translated_text:
+            raw_translated = _translated_text(item)
+            translated_text = raw_translated.casefold()
+            if is_preserve and entry.match_mode == "regex":
+                adopted = bool(term_pattern(entry).search(raw_translated))
+            else:
+                adopted = target_needle in translated_text
+            if adopted:
                 target_hit_keys.add(key)
                 adopted_unit_count += 1
                 if entry.level == "preferred":

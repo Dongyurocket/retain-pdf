@@ -12,7 +12,6 @@ use super::completion::{
     ProcessCompletionKind,
 };
 use super::execution::CompletedProcess;
-use super::failure_ai_diagnosis::maybe_attach_ai_failure_diagnosis;
 use super::result_support::attach_process_result;
 
 pub(super) async fn finalize_completed_process(
@@ -22,6 +21,13 @@ pub(super) async fn finalize_completed_process(
     extra_cancel_job_ids: &[String],
 ) -> Result<JobRuntimeState> {
     let mut latest_job = completed.latest_job;
+    let shutdown_noise_success = should_treat_shutdown_noise_as_success(
+        &latest_job,
+        &deps.persist.data_root,
+        &completed.stdout_text,
+        &completed.stderr_text,
+        completed.started_wall_time,
+    );
     attach_process_result(
         &mut latest_job,
         &completed.status,
@@ -39,7 +45,7 @@ pub(super) async fn finalize_completed_process(
         )
         .await,
         completed.status.success(),
-        should_treat_shutdown_noise_as_success(&latest_job, &completed.stderr_text),
+        shutdown_noise_success,
     );
     if matches!(
         completion,
@@ -58,12 +64,6 @@ pub(super) async fn finalize_completed_process(
     ) {
         attach_untranslated_content_warning(&mut latest_job, &deps.persist.data_root);
     }
-    maybe_attach_ai_failure_diagnosis(
-        deps.db.as_ref(),
-        &deps.failure_ai_diagnosis_runtime(),
-        &mut latest_job,
-    )
-    .await;
     if let Some(line) = terminal_failure_log_line(&latest_job) {
         tracing::error!("{line}");
     }

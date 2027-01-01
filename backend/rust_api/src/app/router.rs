@@ -314,8 +314,7 @@ pub fn build_app(state: AppState) -> Router {
 }
 
 pub fn build_simple_app(state: AppState) -> Router {
-    Router::new()
-        .route("/health", get(health::health))
+    let api_routes = Router::new()
         .route(
             "/api/v1/translate/bundle",
             post(jobs::translate_bundle).layer(DefaultBodyLimit::disable()),
@@ -323,8 +322,107 @@ pub fn build_simple_app(state: AppState) -> Router {
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_api_key,
-        ))
+        ));
+
+    Router::new()
+        .route("/health", get(health::health))
+        .merge(api_routes)
         .layer(CorsLayer::permissive())
         .layer(TraceLayer::new_for_http())
         .with_state(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+    use std::sync::Arc;
+
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use tokio::sync::{Mutex, RwLock, Semaphore};
+    use tower::ServiceExt;
+
+    use super::*;
+    use crate::config::AppConfig;
+    use crate::db::Db;
+
+    #[tokio::test]
+    async fn simple_app_health_is_auth_exempt_while_bundle_requires_api_key() {
+        let root = std::env::temp_dir().join(format!(
+            "rust-api-simple-router-{}",
+            fastrand::u64(..)
+        ));
+        let data_root = root.join("data");
+        std::fs::create_dir_all(data_root.join("db")).unwrap();
+        let config = Arc::new(AppConfig {
+            project_root: root.clone(),
+            rust_api_root: root.join("rust_api"),
+            data_root: data_root.clone(),
+            scripts_dir: root.join("scripts"),
+            run_provider_case_script: root.join("scripts/run_provider_case.py"),
+            run_provider_ocr_script: root.join("scripts/run_provider_ocr.py"),
+            run_normalize_ocr_script: root.join("scripts/run_normalize_ocr.py"),
+            run_translate_from_ocr_script: root.join("scripts/run_translate_from_ocr.py"),
+            run_translate_only_script: root.join("scripts/run_translate_only.py"),
+            run_render_only_script: root.join("scripts/run_render_only.py"),
+            run_failure_ai_diagnosis_script: root.join("scripts/diagnose_failure_with_ai.py"),
+            uploads_dir: data_root.join("uploads"),
+            downloads_dir: data_root.join("downloads"),
+            jobs_db_path: data_root.join("db/jobs.db"),
+            output_root: data_root.join("jobs"),
+            python_bin: "python".into(),
+            python_entrypoint_mode: crate::config::PythonWorkerEntrypointMode::Script,
+            bind_host: "127.0.0.1".into(),
+            port: 41000,
+            simple_port: 42000,
+            upload_max_bytes: 0,
+            upload_max_pages: 0,
+            api_keys: HashSet::from(["secret-key".to_string()]),
+            max_running_jobs: 1,
+            provider_limits: crate::config::ProviderLimitsConfig::default(),
+            provider_runtime: crate::config::ProviderRuntimeConfig::default(),
+            job_runner: crate::config::JobRunnerConfig::default(),
+        });
+        let db = Arc::new(Db::new(
+            config.jobs_db_path.clone(),
+            config.data_root.clone(),
+        ));
+        db.init().unwrap();
+        let state = AppState {
+            config,
+            db,
+            downloads_lock: Arc::new(Mutex::new(())),
+            canceled_jobs: Arc::new(RwLock::new(HashSet::new())),
+            job_slots: Arc::new(Semaphore::new(1)),
+            runtime_id: crate::app::instance_lock::generate_runtime_id(),
+        };
+
+        let app = build_simple_app(state);
+
+        let health_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(health_resp.status(), StatusCode::OK);
+
+        let bundle_resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/translate/bundle")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bundle_resp.status(), StatusCode::UNAUTHORIZED);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

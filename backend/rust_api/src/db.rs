@@ -36,10 +36,12 @@ mod schema;
 #[path = "db/uploads.rs"]
 mod uploads;
 
+pub use documents::DocumentDeleteGuard;
 pub use idempotency_keys::{
     IdempotencyClaim, IdempotencyScope, StoredIdempotentResponse,
 };
 pub use job_derivations::DerivedRunWrite;
+pub use job_writes::ReserveJobOutcome;
 use schema::{
     ensure_events_column, ensure_glossaries_column, ensure_idempotency_keys_column,
     ensure_jobs_column, ensure_no_legacy_artifacts_json, ensure_uploads_column,
@@ -66,6 +68,7 @@ pub struct Db {
 pub struct JobProcessRecord {
     pub job_id: String,
     pub pid: Option<u32>,
+    pub pid_created_at: Option<u64>,
     pub stage: Option<String>,
     pub updated_at: String,
 }
@@ -139,6 +142,7 @@ impl Db {
                 finished_at TEXT,
                 upload_id TEXT,
                 pid INTEGER,
+                pid_created_at INTEGER,
                 command_json TEXT NOT NULL,
                 request_json TEXT NOT NULL,
                 error TEXT,
@@ -211,11 +215,17 @@ impl Db {
                 updated_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_glossaries_updated_at ON glossaries(updated_at DESC);
+            CREATE TABLE IF NOT EXISTS deleting_documents (
+                document_id TEXT PRIMARY KEY,
+                token TEXT NOT NULL,
+                started_at TEXT NOT NULL
+            );
             "#,
         )?;
         // 图书馆表走版本化迁移,随 schema 保证存在(不依赖 init 被调用)
         run_versioned_migrations(&conn)?;
         ensure_jobs_column(&conn, "execution_generation", "INTEGER NOT NULL DEFAULT 1")?;
+        ensure_jobs_column(&conn, "pid_created_at", "INTEGER")?;
         ensure_idempotency_keys_column(&conn, "job_id", "TEXT")?;
         ensure_idempotency_keys_column(&conn, "stale_recovered", "INTEGER NOT NULL DEFAULT 0")?;
         *ready = true;
@@ -227,6 +237,7 @@ impl Db {
         ensure_jobs_column(&conn, "runtime_json", "TEXT")?;
         ensure_jobs_column(&conn, "failure_json", "TEXT")?;
         ensure_jobs_column(&conn, "execution_generation", "INTEGER NOT NULL DEFAULT 1")?;
+        ensure_jobs_column(&conn, "pid_created_at", "INTEGER")?;
         ensure_idempotency_keys_column(&conn, "job_id", "TEXT")?;
         ensure_idempotency_keys_column(&conn, "stale_recovered", "INTEGER NOT NULL DEFAULT 0")?;
         ensure_glossaries_column(&conn, "description", "TEXT NOT NULL DEFAULT ''")?;
@@ -496,6 +507,7 @@ mod tests {
                 finished_at TEXT,
                 upload_id TEXT,
                 pid INTEGER,
+                pid_created_at INTEGER,
                 command_json TEXT NOT NULL,
                 request_json TEXT NOT NULL,
                 error TEXT,

@@ -5,6 +5,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -40,7 +41,41 @@ const TOOL_ICONS: Record<ReaderToolId, typeof StickyNote> = {
 const STORAGE_KEY = "retainpdf.reader.fab.pos.v1";
 const FAB_SIZE = 52;
 const EDGE = 12;
+const TOP_SAFE = 60;
+const MENU_GAP = 12;
 const DRAG_THRESHOLD = 6;
+
+export function clampFabMenuRect(options: {
+  fabX: number;
+  fabY: number;
+  menuWidth: number;
+  menuHeight: number;
+  viewportWidth: number;
+  viewportHeight: number;
+}): { left: number; top: number; openUp: boolean; maxHeight: number } {
+  const { fabX, fabY, menuWidth, menuHeight, viewportWidth, viewportHeight } = options;
+  const effectiveWidth = Math.min(menuWidth, Math.max(0, viewportWidth - EDGE * 2));
+  const maxLeft = Math.max(EDGE, viewportWidth - effectiveWidth - EDGE);
+  // 优先右对齐 FAB，若左侧溢出则钳制回 [EDGE, maxLeft]
+  const preferredLeft = fabX + FAB_SIZE - effectiveWidth;
+  const left = Math.min(maxLeft, Math.max(EDGE, preferredLeft));
+
+  const maxHeight = Math.max(0, viewportHeight - EDGE * 2);
+  const effectiveHeight = Math.min(menuHeight, maxHeight);
+  // 常规视口避开顶栏安全区（TOP_SAFE）；超矮视口下允许下探至 EDGE，
+  // 确保菜单底边（top + effectiveHeight）严格不超出 viewportHeight - EDGE。
+  const minTop = Math.max(EDGE, Math.min(TOP_SAFE, viewportHeight - effectiveHeight - EDGE));
+  const maxTop = Math.max(EDGE, viewportHeight - effectiveHeight - EDGE);
+
+  const spaceAbove = fabY - MENU_GAP - minTop;
+  const spaceBelow = viewportHeight - (fabY + FAB_SIZE + MENU_GAP) - EDGE;
+  const openUp = spaceAbove >= effectiveHeight || spaceAbove >= spaceBelow;
+  const preferredTop = openUp
+    ? fabY - MENU_GAP - effectiveHeight
+    : fabY + FAB_SIZE + MENU_GAP;
+  const top = Math.min(maxTop, Math.max(minTop, preferredTop));
+  return { left, top, openUp, maxHeight };
+}
 
 const DOWNLOAD_ORDER = ["source", "sideBySide", "translated"] as const;
 type DownloadAction = (typeof DOWNLOAD_ORDER)[number];
@@ -68,13 +103,24 @@ export type ReaderFabProps = {
   download: ReaderDownloadContext;
 };
 
-function clampPos(x: number, y: number): FabPos {
-  const maxX = Math.max(EDGE, window.innerWidth - FAB_SIZE - EDGE);
-  const maxY = Math.max(EDGE, window.innerHeight - FAB_SIZE - EDGE);
+export function clampFabPos(
+  x: number,
+  y: number,
+  viewportWidth = typeof window !== "undefined" ? window.innerWidth : 1280,
+  viewportHeight = typeof window !== "undefined" ? window.innerHeight : 720,
+): FabPos {
+  const maxX = Math.max(EDGE, viewportWidth - FAB_SIZE - EDGE);
+  // FAB 本体同样遵守顶栏安全区（TOP_SAFE），超矮视口回退至 EDGE 防止底边越界
+  const minY = Math.max(EDGE, Math.min(TOP_SAFE, viewportHeight - FAB_SIZE - EDGE));
+  const maxY = Math.max(minY, viewportHeight - FAB_SIZE - EDGE);
   return {
     x: Math.min(maxX, Math.max(EDGE, x)),
-    y: Math.min(maxY, Math.max(EDGE, y)),
+    y: Math.min(maxY, Math.max(minY, y)),
   };
+}
+
+function clampPos(x: number, y: number): FabPos {
+  return clampFabPos(x, y, window.innerWidth, window.innerHeight);
 }
 
 function defaultPos(): FabPos {
@@ -136,7 +182,9 @@ export function ReaderFab({
   const [pos, setPos] = useState<FabPos>(() => loadPos());
   const [open, setOpen] = useState(false);
   const [busyAction, setBusyAction] = useState("");
+  const [menuRect, setMenuRect] = useState<{ left: number; top: number; openUp: boolean; maxHeight: number } | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<{
     pointerId: number;
     startX: number;
@@ -149,11 +197,41 @@ export function ReaderFab({
 
   const urls = useMemo(() => resolveDownloadUrls(download), [download]);
 
+  const measureAndClampMenu = useCallback(() => {
+    if (!open || typeof window === "undefined") return;
+    const el = menuRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const measuredW = rect.width || el.offsetWidth || 228;
+    const measuredH = rect.height || el.offsetHeight || 280;
+    setMenuRect(
+      clampFabMenuRect({
+        fabX: pos.x,
+        fabY: pos.y,
+        menuWidth: measuredW,
+        menuHeight: measuredH,
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+      }),
+    );
+  }, [open, pos.x, pos.y]);
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setMenuRect(null);
+      return;
+    }
+    measureAndClampMenu();
+  }, [open, measureAndClampMenu, notesCount, sourceOnly, activeTool]);
+
   useEffect(() => {
-    const onResize = () => setPos((p) => clampPos(p.x, p.y));
+    const onResize = () => {
+      setPos((p) => clampPos(p.x, p.y));
+      measureAndClampMenu();
+    };
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
-  }, []);
+  }, [measureAndClampMenu]);
 
   useEffect(() => {
     if (!open) return;
@@ -258,7 +336,9 @@ export function ReaderFab({
 
   const badge =
     notesCount > 0 ? (notesCount > 99 ? "99+" : String(notesCount)) : null;
-  const openUp = typeof window !== "undefined" && pos.y > window.innerHeight * 0.55;
+  const openUp = menuRect
+    ? menuRect.openUp
+    : (typeof window !== "undefined" && pos.y > window.innerHeight * 0.55);
 
   const downloadItems = DOWNLOAD_ORDER.filter((action) => {
     if (download.sourceOnly && action !== "source") return false;
@@ -274,10 +354,19 @@ export function ReaderFab({
     >
       {open ? (
         <div
+          ref={menuRef}
           id={menuId}
           className="reader-fab-menu"
           role="menu"
           aria-label="阅读工具"
+          style={menuRect ? {
+            position: "fixed",
+            left: menuRect.left,
+            top: menuRect.top,
+            maxHeight: menuRect.maxHeight,
+            right: "auto",
+            bottom: "auto",
+          } : undefined}
         >
           <header className="reader-fab-menu-head">
             <div className="reader-fab-menu-head-text">

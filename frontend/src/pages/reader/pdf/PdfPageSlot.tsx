@@ -27,6 +27,8 @@ export type PdfPageSlotProps = {
   onAspectChange?: (pageNumber: number, aspect: number) => void;
   /** pane-level windowing sentinel registration (shared observer also handles windowing) */
   sentinelRef?: (el: HTMLDivElement | null) => void;
+  /** true 时表示父级 PdfDocumentPane 已统一完成视口虚拟化，无需每页再建重复 IntersectionObserver */
+  windowControlled?: boolean;
 };
 
 function PdfPageSlotInner({
@@ -41,9 +43,10 @@ function PdfPageSlotInner({
   cachedAspect,
   onAspectChange,
   sentinelRef,
+  windowControlled = false,
 }: PdfPageSlotProps) {
   const slotRef = useRef<HTMLDivElement | null>(null);
-  const [active, setActive] = useState(false);
+  const [active, setActive] = useState(windowControlled);
   const [aspect, setAspect] = useState(cachedAspect ?? DEFAULT_ASPECT);
 
   // keep local aspect in sync with pane-level cache (e.g. after remount)
@@ -62,6 +65,10 @@ function PdfPageSlotInner({
   }).current;
 
   useEffect(() => {
+    if (windowControlled) {
+      setActive(true);
+      return;
+    }
     const el = slotRef.current;
     if (!el) return;
     if (typeof IntersectionObserver === "undefined") {
@@ -78,7 +85,7 @@ function PdfPageSlotInner({
     );
     observer.observe(el);
     return () => observer.disconnect();
-  }, [scrollRoot, pageNumber]);
+  }, [scrollRoot, pageNumber, windowControlled]);
 
   // 旧引擎 page 固定 height = viewport * scale
   const naturalHeight = Math.max(120, Math.floor(width * aspect));

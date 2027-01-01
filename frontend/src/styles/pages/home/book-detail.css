@@ -317,17 +317,16 @@
 }
 
 .bd-job-status-error {
-  flex: 0 0 18px;
+  flex: 0 0 auto;
   min-height: 18px;
-  max-height: 18px;
-  overflow: hidden;
-  font-size: 11px;
-  line-height: 18px;
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
   color: var(--danger);
 }
 
 .bd-job-status-error.is-empty {
-  visibility: hidden;
+  display: none;
 }
 
 .bd-job-status-retry {

@@ -41,6 +41,16 @@ contextBridge.exposeInMainWorld("retainPdfDesktop", {
       ipcRenderer.removeListener("startup-progress", listener);
     };
   },
+  onApiBaseChanged(callback) {
+    if (typeof callback !== "function") {
+      return () => {};
+    }
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("desktop:api-base-changed", listener);
+    return () => {
+      ipcRenderer.removeListener("desktop:api-base-changed", listener);
+    };
+  },
 });
 
 contextBridge.exposeInMainWorld("__TAURI_INTERNALS__", {

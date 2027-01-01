@@ -53,6 +53,7 @@ def overlay_translated_items_on_page(
     redaction_strategy: str | None = None,
     request_chat_content_fn: TypstRepairRequestFn | None = None,
     visual_profile_path: Path | None = None,
+    include_cover_rect: bool = False,
 ) -> None:
     if apply_source_overlay:
         apply_source_page_overlay(
@@ -71,7 +72,7 @@ def overlay_translated_items_on_page(
         model=model,
         base_url=base_url,
         font_family=font_family,
-        include_cover_rect=False,
+        include_cover_rect=include_cover_rect,
         font_paths=font_paths,
         temp_root=temp_root,
         work_subdir="single-page",
@@ -312,6 +313,7 @@ def overlay_translated_pages_on_doc(
                 model=model,
                 base_url=base_url,
                 font_family=font_family,
+                include_cover_rect=include_cover_rect_in_overlay,
                 font_paths=font_paths,
                 temp_root=temp_root,
                 cover_only=cover_only,
@@ -435,7 +437,9 @@ def overlay_translated_pages_on_doc(
         model=model,
         base_url=base_url,
         font_family=font_family,
+        include_cover_rect=include_cover_rect_in_overlay,
         font_paths=font_paths,
+        temp_root=temp_root,
         page_diagnostics=sanitize_page_diagnostics,
         overlay_indices=failed_overlay_indices or None,
         request_chat_content_fn=request_chat_content_fn,
@@ -583,6 +587,7 @@ def overlay_translated_pages_on_doc(
         model=model,
         base_url=base_url,
         font_family=font_family,
+        include_cover_rect=include_cover_rect_in_overlay,
         font_paths=font_paths,
         temp_root=temp_root,
         cover_only=cover_only,

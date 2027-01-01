@@ -19,7 +19,16 @@ export interface DesktopConfigPayload {
   browserConfig?: Partial<BrowserStoredConfig> | BrowserStoredConfig;
   developerConfig?: DeveloperStoredConfig;
   runtimeConfig?: RuntimeConfig;
+  backendRestarted?: boolean;
+  backendRestartRequired?: boolean;
+  credentialStorageWarning?: string;
+  credentialStorageEncrypted?: boolean;
   [key: string]: unknown;
+}
+
+export interface DesktopApiBaseChangedEvent {
+  apiBase?: string;
+  apiPort?: number;
 }
 
 /** Arguments bag for desktop IPC invoke. */
@@ -45,6 +54,7 @@ export interface DesktopBridge {
   loadDesktopConfig?: () => DesktopIpcResult;
   saveDesktopConfig?: (payload?: DesktopConfigPayload) => DesktopIpcResult;
   onStartupProgress?: (callback: (event: unknown) => void) => () => void;
+  onApiBaseChanged?: (callback: (event: DesktopApiBaseChangedEvent) => void) => () => void;
   platform?: string;
   [key: string]: unknown;
 }
@@ -56,6 +66,7 @@ export interface DesktopHost {
   saveDesktopConfig(payload?: DesktopConfigPayload): DesktopIpcResult;
   openOutputDirectory(): DesktopIpcResult;
   onStartupProgress(callback: (event: unknown) => void): () => void;
+  onApiBaseChanged(callback: (event: DesktopApiBaseChangedEvent) => void): () => void;
   platform: string;
 }
 
@@ -122,16 +133,20 @@ function resolveDesktopHost(): DesktopHost | null {
       }
       return () => {};
     },
+    onApiBaseChanged(callback: (event: DesktopApiBaseChangedEvent) => void) {
+      if (preferredBridge && typeof preferredBridge.onApiBaseChanged === "function") {
+        return preferredBridge.onApiBaseChanged(callback);
+      }
+      return () => {};
+    },
     platform: preferredBridge?.platform || "",
   };
 }
 
-const desktopHost: DesktopHost | null = resolveDesktopHost();
-
 export function getDesktopHost(): DesktopHost | null {
-  return desktopHost;
+  return resolveDesktopHost();
 }
 
 export function isDesktopHostAvailable(): boolean {
-  return !!desktopHost;
+  return !!resolveDesktopHost();
 }

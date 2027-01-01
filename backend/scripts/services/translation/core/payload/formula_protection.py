@@ -145,18 +145,216 @@ def _token_tag(token_type: str, index: int, checksum: str) -> str:
 
 
 def _iter_formula_matches(text: str) -> Iterable[tuple[int, int, str]]:
-    yield from _iter_inline_math_matches(text)
-    for pattern in (LATEX_FORMULA_RE, GREEK_RUN_RE):
-        for match in pattern.finditer(text):
-            value = match.group(0).strip()
-            if GREEK_COMMA_PAIR_RE.match(value):
+    inline_matches = list(_iter_inline_math_matches(text))
+    excluded_spans = [(start, end) for start, end, _ in inline_matches]
+    yield from inline_matches
+
+    for start, end, value in _iter_balanced_latex_formula_matches(text, excluded_spans):
+        if GREEK_COMMA_PAIR_RE.match(value):
+            continue
+        if _should_skip_formula_candidate(value):
+            continue
+        if len(PROSE_HEAVY_WORD_RE.findall(value)) > 6 and not re.search(r"\\|[=+*/^{}]", value):
+            continue
+        if _has_formula_signal(value):
+            yield start, end, value
+
+    for match in GREEK_RUN_RE.finditer(text):
+        start, end = match.span()
+        if any(start < ex_end and end > ex_start for ex_start, ex_end in excluded_spans):
+            continue
+        value = match.group(0).strip()
+        if GREEK_COMMA_PAIR_RE.match(value):
+            continue
+        if _should_skip_formula_candidate(value):
+            continue
+        if len(PROSE_HEAVY_WORD_RE.findall(value)) > 6 and not re.search(r"\\|[=+*/^{}]", value):
+            continue
+        if _has_formula_signal(value):
+            yield start, end, value
+
+
+_OPEN_TO_CLOSE = {"{": "}", "(": ")", "[": "]"}
+_MATH_CONTINUATION_OPERATORS = set("=+-−*/<>.,")
+_PROSE_SHORT_STOPWORDS = frozenset(
+    {
+        "am",
+        "an",
+        "as",
+        "at",
+        "be",
+        "by",
+        "do",
+        "go",
+        "he",
+        "if",
+        "in",
+        "is",
+        "it",
+        "me",
+        "my",
+        "no",
+        "of",
+        "on",
+        "or",
+        "so",
+        "to",
+        "up",
+        "us",
+        "we",
+    }
+)
+
+
+def _scan_balanced_group(text: str, start: int) -> int | None:
+    """Scan a balanced `{...}`, `(...)`, or `[...]` group supporting arbitrary nesting."""
+    open_ch = text[start]
+    close_ch = _OPEN_TO_CLOSE.get(open_ch)
+    if close_ch is None:
+        return None
+    depth = 0
+    cursor = start
+    length = len(text)
+    while cursor < length:
+        ch = text[cursor]
+        if ch == "\\" and cursor + 1 < length:
+            cursor += 2
+            continue
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return cursor + 1
+        cursor += 1
+    return None
+
+
+def _scan_latex_command(text: str, start: int) -> int | None:
+    if start + 1 >= len(text) or text[start] != "\\" or not text[start + 1].isalpha():
+        return None
+    cursor = start + 2
+    length = len(text)
+    while cursor < length and text[cursor].isalpha():
+        cursor += 1
+    return cursor
+
+
+def _scan_balanced_latex_atom(text: str, start: int, *, allow_bare_word_start: bool) -> int | None:
+    """Consume one LaTeX formula atom starting at `start` (balanced brackets, sub/superscripts, commands, operators)."""
+    length = len(text)
+    if start >= length:
+        return None
+    ch = text[start]
+    if ch == "\\":
+        return _scan_latex_command(text, start)
+    if ch in _OPEN_TO_CLOSE:
+        return _scan_balanced_group(text, start)
+    if ch in {"_", "^"}:
+        cursor = start + 1
+        while cursor < length and text[cursor].isspace():
+            cursor += 1
+        if cursor >= length:
+            return None
+        if text[cursor] in _OPEN_TO_CLOSE:
+            return _scan_balanced_group(text, cursor)
+        if text[cursor] == "\\":
+            return _scan_latex_command(text, cursor)
+        if text[cursor].isalnum():
+            return cursor + 1
+        return None
+    if ch in _MATH_CONTINUATION_OPERATORS:
+        if ch == "." and (start + 1 >= length or text[start + 1].isspace()):
+            return None
+        return start + 1
+    if ch.isdigit():
+        cursor = start + 1
+        while cursor < length and text[cursor].isdigit():
+            cursor += 1
+        return cursor
+    if ch.isalpha():
+        cursor = start
+        while cursor < length and text[cursor].isalpha():
+            cursor += 1
+        word_len = cursor - start
+        if word_len >= 3 and not allow_bare_word_start:
+            return None
+        return cursor
+    return None
+
+
+def _iter_balanced_latex_formula_matches(
+    text: str,
+    excluded_spans: list[tuple[int, int]],
+) -> Iterable[tuple[int, int, str]]:
+    length = len(text)
+    cursor = 0
+    while cursor < length:
+        if any(ex_start <= cursor < ex_end for ex_start, ex_end in excluded_spans):
+            cursor += 1
+            continue
+        ch = text[cursor]
+        start = cursor
+        if ch == "\\":
+            first_end = _scan_latex_command(text, cursor)
+            if first_end is None:
+                cursor += 1
                 continue
-            if _should_skip_formula_candidate(value):
+        elif ch.isalpha():
+            if cursor > 0 and (text[cursor - 1].isalnum() or text[cursor - 1] == "\\"):
+                cursor += 1
                 continue
-            if len(PROSE_HEAVY_WORD_RE.findall(value)) > 6 and not re.search(r"\\|[=+*/^{}]", value):
+            if cursor + 1 < length and text[cursor + 1].isalpha():
+                while cursor < length and text[cursor].isalpha():
+                    cursor += 1
                 continue
-            if _has_formula_signal(value):
-                yield match.start(), match.end(), value
+            probe = cursor + 1
+            while probe < length and text[probe].isspace():
+                probe += 1
+            if probe >= length or text[probe] not in {"_", "^", "{", "(", "["}:
+                cursor += 1
+                continue
+            first_end = cursor + 1
+        else:
+            cursor += 1
+            continue
+
+        end = first_end
+        atom_count = 0
+        while end < length and atom_count < 256:
+            probe = end
+            while probe < length and text[probe] in {" ", "\t"}:
+                probe += 1
+            if probe >= length:
+                break
+            if any(ex_start <= probe < ex_end for ex_start, ex_end in excluded_spans):
+                break
+            if text[probe].isalpha():
+                word_end = probe
+                while word_end < length and text[word_end].isalpha():
+                    word_end += 1
+                word_len = word_end - probe
+                if word_len >= 3:
+                    break
+                if probe > end and text[probe:word_end].lower() in _PROSE_SHORT_STOPWORDS:
+                    break
+            next_end = _scan_balanced_latex_atom(text, probe, allow_bare_word_start=False)
+            if next_end is None or next_end <= probe:
+                break
+            end = next_end
+            atom_count += 1
+
+        if atom_count >= 1:
+            raw = text[start:end].rstrip()
+            trimmed_end = start + len(raw)
+            while trimmed_end > start and text[trimmed_end - 1] in {".", ",", ";", ":", "-", "+", "=", "/", "−", " ", "\t"}:
+                trimmed_end -= 1
+            value = text[start:trimmed_end].strip()
+            if value:
+                yield start, trimmed_end, value
+            cursor = max(trimmed_end, cursor + 1)
+        else:
+            cursor = max(first_end, cursor + 1)
 
 
 def _has_formula_signal(value: str) -> bool:
@@ -169,19 +367,54 @@ def _has_inline_math_signal(value: str) -> bool:
     return _has_formula_signal(value) or any(marker in value for marker in ("=", "+", "-", "*", "/", "<", ">"))
 
 
+def _iter_display_math_matches(text: str) -> list[tuple[int, int, str]]:
+    matches: list[tuple[int, int, str]] = []
+    length = len(text)
+    index = 0
+    pending_start: int | None = None
+    while index < length - 1:
+        if text[index] == "$" and text[index + 1] == "$" and not _is_escaped(text, index):
+            if pending_start is None:
+                pending_start = index
+            else:
+                body = text[pending_start + 2 : index]
+                if body.strip():
+                    matches.append((pending_start, index + 2, text[pending_start : index + 2]))
+                pending_start = None
+            index += 2
+            continue
+        index += 1
+    return matches
+
+
 def _iter_inline_math_matches(text: str) -> Iterable[tuple[int, int, str]]:
+    display_matches = _iter_display_math_matches(text)
+    display_ranges = [(start, end) for start, end, _ in display_matches]
+    yield from display_matches
+
     dollar_positions: list[int] = []
-    for index, char in enumerate(text):
-        if char != "$" or _is_escaped(text, index):
+    length = len(text)
+    index = 0
+    while index < length:
+        if any(start <= index < end for start, end in display_ranges):
+            index += 1
+            continue
+        if text[index] != "$" or _is_escaped(text, index):
+            index += 1
+            continue
+        if index + 1 < length and text[index + 1] == "$":
+            index += 2
             continue
         currency = _CURRENCY_RE.match(text, index)
         if currency is not None:
             following = text[currency.end() :]
             next_nonspace = following.lstrip()[:1]
-            next_is_operator = next_nonspace in {"+", "-", "/", "*", "=", "<", ">", "^", "_", "\\"}
-            if next_nonspace and not next_is_operator:
+            next_is_math_cont = next_nonspace in {"$", "+", "-", "/", "*", "=", "<", ">", "^", "_", "\\"}
+            if not next_is_math_cont:
+                index += 1
                 continue
         dollar_positions.append(index)
+        index += 1
 
     pending_start: int | None = None
     for position in dollar_positions:
@@ -290,8 +523,7 @@ def _looks_like_formula_neighbor_fragment(text: str) -> bool:
 
 
 def _should_protect_segment_formula_candidate(value: str, *, merged_left_fragment: bool = False) -> bool:
-    if merged_left_fragment:
-        return False
+    del merged_left_fragment
     if "\ufffd" in value or "��" in value:
         return False
     return not _should_skip_formula_candidate(value)

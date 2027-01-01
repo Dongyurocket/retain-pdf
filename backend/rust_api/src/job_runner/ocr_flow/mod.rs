@@ -81,6 +81,7 @@ pub async fn execute_ocr_job(
                 job.stage_detail = Some(detail.clone());
                 job.error = Some(detail);
                 job.pid = None;
+                job.pid_created_at = None;
                 job.updated_at = now_iso();
                 job.finished_at = Some(now_iso());
                 super::refresh_job_failure(&mut job);

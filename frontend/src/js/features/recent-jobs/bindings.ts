@@ -41,20 +41,39 @@ export function bindRecentJobsFeatureEvents({
     },
   });
 
-  doc.addEventListener(APP_EVENTS.statusAreaVisibilityChanged, () => {
+  const onStatusAreaVisibilityChanged = () => {
     refreshScheduler.setSuspended(refreshScheduler.isSuspended());
-  });
-  doc.addEventListener(APP_EVENTS.openTranslationWorkflow, () => {
+  };
+  const onOpenTranslationWorkflow = () => {
     refreshScheduler.setSuspended(true);
-  });
-  doc.addEventListener(APP_EVENTS.closeTranslationWorkflow, () => {
+  };
+  const onCloseTranslationWorkflow = () => {
     // 打开期间 refresh 被 suspend 吞掉；关闭后必须 bypass 5s 节流做一次 soft 对齐
     refreshScheduler.setSuspended(false);
     refreshScheduler.scheduleRefresh({ delay: 300, bypassThrottle: true });
-  });
+  };
+
+  doc.addEventListener(APP_EVENTS.statusAreaVisibilityChanged, onStatusAreaVisibilityChanged);
+  doc.addEventListener(APP_EVENTS.openTranslationWorkflow, onOpenTranslationWorkflow);
+  doc.addEventListener(APP_EVENTS.closeTranslationWorkflow, onCloseTranslationWorkflow);
+
+  function dispose() {
+    doc.removeEventListener(APP_EVENTS.statusAreaVisibilityChanged, onStatusAreaVisibilityChanged);
+    doc.removeEventListener(APP_EVENTS.openTranslationWorkflow, onOpenTranslationWorkflow);
+    doc.removeEventListener(APP_EVENTS.closeTranslationWorkflow, onCloseTranslationWorkflow);
+    commandSubscription?.destroy?.();
+    if (typeof librarySubscription === "function") {
+      librarySubscription();
+    } else if (librarySubscription && typeof (librarySubscription as { destroy?: () => void }).destroy === "function") {
+      (librarySubscription as { destroy: () => void }).destroy();
+    } else if (librarySubscription && typeof (librarySubscription as { dispose?: () => void }).dispose === "function") {
+      (librarySubscription as { dispose: () => void }).dispose();
+    }
+  }
 
   return {
     commandSubscription,
     librarySubscription,
+    dispose,
   };
 }

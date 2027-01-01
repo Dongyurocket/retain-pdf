@@ -33,7 +33,7 @@
 }
 
 .decor-band-fg {
-  z-index: 60;
+  z-index: var(--z-decor-fg, 15);
 }
 
 /* —— 各锚点定位（区域语义见 slots.ts 的 area 注释）—— */
@@ -111,14 +111,6 @@
   width: min(10vw, 140px);
 }
 
-/* right-bottom 的 fg 版：人物/道具压在面板之上（band=fg → z:60，pointer-events:none） */
-.decor-slot-right-bottom-fg {
-  right: 0.5vw;
-  bottom: 1.5vh;
-  width: min(22vw, 300px);
-  height: min(40vh, 420px);
-}
-
 /* 题字横幅：textCapable 锚点，文字排版由舞台统一处理 */
 .decor-slot-quote {
   right: 2.5vw;
@@ -178,6 +170,13 @@
 
 .decor-quote-vertical {
   writing-mode: vertical-rl;
+}
+
+/* 前景装饰仅在 >1360px 宽屏显示，避免 1280/1360 档位遮挡主内容与悬浮控件 */
+@media (max-width: 1360px) {
+  .decor-band-fg {
+    display: none;
+  }
 }
 
 /* 窄屏安全区：只留全幅背景，道具/题字全部让位给功能 UI */

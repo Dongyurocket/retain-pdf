@@ -22,8 +22,88 @@ import { DEFAULT_ASPECT, PdfPageSlot } from "./PdfPageSlot.js";
 import type { PageRowHeights } from "./usePageRowSync.js";
 import { READER_PAGE_SLOT_CLASS, type ReaderPaneId } from "./reader-dom-contract.js";
 
-const OVERSCAN = 5;
+const OVERSCAN = 4;
+const HIGH_ZOOM_OVERSCAN = 2;
+export const MAX_ACTIVE_CANVAS_PAGES = 11;
+export const MAX_ACTIVE_CANVAS_PAGES_HIGH_ZOOM = 7;
+export const MAX_ACTIVE_TEXT_PAGES = 7;
 const TEXT_ROOT_MARGIN = "25% 0px";
+
+function capPagesAroundAnchor(pages: Set<number>, anchor: number, limit: number): Set<number> {
+  if (pages.size <= limit) {
+    return pages;
+  }
+  const ordered = Array.from(pages).sort((a, b) => {
+    const distDiff = Math.abs(a - anchor) - Math.abs(b - anchor);
+    return distDiff !== 0 ? distDiff : a - b;
+  });
+  return new Set(ordered.slice(0, limit));
+}
+
+function resolveAnchorPage(visiblePages: ReadonlySet<number>, numPages: number): number {
+  if (visiblePages.size === 0) return 1;
+  const sorted = Array.from(visiblePages).filter((p) => p >= 1 && p <= numPages).sort((a, b) => a - b);
+  if (sorted.length === 0) return 1;
+  return sorted[Math.floor(sorted.length / 2)];
+}
+
+/** 纯函数：供单测直接验证虚拟化窗口边界、隐藏栏卸载与活跃 canvas 硬上限 */
+export function computeWindowedPages(options: {
+  numPages: number;
+  visible: boolean;
+  canObserve: boolean;
+  visiblePages: ReadonlySet<number>;
+  userZoom?: number;
+}): Set<number> {
+  const { numPages, visible, canObserve, visiblePages, userZoom = 1 } = options;
+  // 隐藏栏必须卸载画布与文本层，严禁回退全量页集合
+  if (!visible || numPages <= 0) {
+    return new Set<number>();
+  }
+  const highZoom = userZoom > 1.25;
+  const maxCanvas = highZoom ? MAX_ACTIVE_CANVAS_PAGES_HIGH_ZOOM : MAX_ACTIVE_CANVAS_PAGES;
+  if (!canObserve) {
+    const end = Math.min(numPages, maxCanvas);
+    return new Set(Array.from({ length: end }, (_, i) => i + 1));
+  }
+  const overscan = highZoom ? HIGH_ZOOM_OVERSCAN : OVERSCAN;
+  if (visiblePages.size === 0) {
+    const end = Math.min(numPages, Math.min(overscan * 2 + 1, maxCanvas));
+    return new Set(Array.from({ length: end }, (_, i) => i + 1));
+  }
+  const result = new Set<number>();
+  for (const page of visiblePages) {
+    for (let d = -overscan; d <= overscan; d += 1) {
+      const n = page + d;
+      if (n >= 1 && n <= numPages) result.add(n);
+    }
+  }
+  return capPagesAroundAnchor(result, resolveAnchorPage(visiblePages, numPages), maxCanvas);
+}
+
+/** 纯函数：计算允许挂载文本层的活跃页集合，受 windowedSet 与 MAX_ACTIVE_TEXT_PAGES 硬上限约束 */
+export function computeActiveTextPages(options: {
+  visible: boolean;
+  canObserve: boolean;
+  windowedPages: ReadonlySet<number>;
+  textPages: ReadonlySet<number>;
+  visiblePages?: ReadonlySet<number>;
+}): Set<number> {
+  const { visible, canObserve, windowedPages, textPages, visiblePages = textPages } = options;
+  if (!visible || windowedPages.size === 0) {
+    return new Set<number>();
+  }
+  const candidates = new Set<number>();
+  if (!canObserve) {
+    for (const p of windowedPages) candidates.add(p);
+  } else {
+    for (const p of textPages) {
+      if (windowedPages.has(p)) candidates.add(p);
+    }
+  }
+  const anchor = resolveAnchorPage(visiblePages.size > 0 ? visiblePages : candidates, Math.max(1, ...windowedPages));
+  return capPagesAroundAnchor(candidates, anchor, MAX_ACTIVE_TEXT_PAGES);
+}
 
 /**
  * 页宽按「shell 全宽 × zoom%」计算，与当前栏宽无关。
@@ -142,6 +222,7 @@ const PdfDocumentPaneInner = forwardRef<HTMLElement, PdfDocumentPaneProps>(
     const [aspectCache, setAspectCache] = useState<Map<number, number>>(() => new Map());
     const [visiblePages, setVisiblePages] = useState<Set<number>>(() => new Set());
     const sentinelRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+    const sentinelCallbackCache = useRef<Map<number, (el: HTMLDivElement | null) => void>>(new Map());
     const windowingObserverRef = useRef<IntersectionObserver | null>(null);
     const textObserverRef = useRef<IntersectionObserver | null>(null);
     const [textPages, setTextPages] = useState<Set<number>>(() => new Set());
@@ -188,7 +269,16 @@ const PdfDocumentPaneInner = forwardRef<HTMLElement, PdfDocumentPaneProps>(
       }
     }, []);
 
-    // shared windowing observer: tracks which page sentinels are intersecting viewport
+    const getSentinelRef = useCallback((pn: number) => {
+      let cb = sentinelCallbackCache.current.get(pn);
+      if (!cb) {
+        cb = (el: HTMLDivElement | null) => {
+          registerSentinel(pn, el);
+        };
+        sentinelCallbackCache.current.set(pn, cb);
+      }
+      return cb;
+    }, [registerSentinel]);
     // expands to +/- OVERSCAN to form windowed set.
     useEffect(() => {
       if (!scrollRoot || typeof IntersectionObserver === "undefined") return;
@@ -268,6 +358,7 @@ const PdfDocumentPaneInner = forwardRef<HTMLElement, PdfDocumentPaneProps>(
       setTextPages(new Set());
       setAspectCache(new Map());
       sentinelRefs.current.clear();
+      sentinelCallbackCache.current.clear();
     }, [url]);
 
     const handleLoadSuccess = useCallback(
@@ -296,23 +387,15 @@ const PdfDocumentPaneInner = forwardRef<HTMLElement, PdfDocumentPaneProps>(
       [numPages],
     );
 
-    const windowedSet = useMemo(() => {
-      if (numPages === 0) return new Set<number>();
-      const canWindow = !!scrollRoot && typeof IntersectionObserver !== "undefined" && visible;
-      if (!canWindow) return new Set(pageNumbers);
-      if (visiblePages.size === 0) {
-        const end = Math.min(numPages, OVERSCAN * 2 + 1);
-        return new Set(Array.from({ length: end }, (_, i) => i + 1));
-      }
-      const s = new Set<number>();
-      for (const v of visiblePages) {
-        for (let d = -OVERSCAN; d <= OVERSCAN; d++) {
-          const n = v + d;
-          if (n >= 1 && n <= numPages) s.add(n);
-        }
-      }
-      return s;
-    }, [numPages, pageNumbers, scrollRoot, visible, visiblePages]);
+    const canObserve = Boolean(scrollRoot) && typeof IntersectionObserver !== "undefined";
+    const windowedSet = useMemo(
+      () => computeWindowedPages({ numPages, visible, canObserve, visiblePages, userZoom }),
+      [numPages, visible, canObserve, visiblePages, userZoom],
+    );
+    const activeTextSet = useMemo(
+      () => computeActiveTextPages({ visible, canObserve, windowedPages: windowedSet, textPages, visiblePages }),
+      [visible, canObserve, windowedSet, textPages, visiblePages],
+    );
 
     const showEmpty = !url || Boolean(fetchError) || Boolean(docError);
     const emptyText = !url
@@ -361,6 +444,7 @@ const PdfDocumentPaneInner = forwardRef<HTMLElement, PdfDocumentPaneProps>(
             >
               {pageNumbers.map((pageNumber) => {
                 const isWindowed = windowedSet.has(pageNumber);
+                const stableSentinelRef = getSentinelRef(pageNumber);
                 if (isWindowed) {
                   return (
                     <PdfPageSlot
@@ -370,16 +454,16 @@ const PdfDocumentPaneInner = forwardRef<HTMLElement, PdfDocumentPaneProps>(
                       width={pageWidth}
                       devicePixelRatio={dpr}
                       scrollRoot={scrollRoot}
+                      windowControlled={canObserve}
                       textLayer={
-                        !scrollRoot
-                        || typeof IntersectionObserver === "undefined"
-                        || textPages.has(pageNumber)
+                        activeTextSet.has(pageNumber)
+                        && (!canObserve || textPages.has(pageNumber))
                       }
                       syncedMinHeight={rowHeights?.get(pageNumber) || 0}
                       onMetrics={onMetrics}
                       cachedAspect={aspectCache.get(pageNumber)}
                       onAspectChange={handleAspectChange}
-                      sentinelRef={(el) => registerSentinel(pageNumber, el)}
+                      sentinelRef={stableSentinelRef}
                     />
                   );
                 }
@@ -391,7 +475,7 @@ const PdfDocumentPaneInner = forwardRef<HTMLElement, PdfDocumentPaneProps>(
                 return (
                   <div
                     key={`${pane}-${pageNumber}`}
-                    ref={(el) => registerSentinel(pageNumber, el)}
+                    ref={stableSentinelRef}
                     data-reader-page={pageNumber}
                     data-reader-pane={pane}
                     data-natural-height={naturalHeight}

@@ -27,6 +27,7 @@ def build_clean_background_pdf(
     page_specs: list[RenderPageSpec] | None = None,
     source_text_precleaned_page_indices: frozenset[int] = frozenset(),
     visual_profile: VisualProfileRuntime | None = None,
+    source_cleanup_strategy: str | None = None,
 ) -> Path:
     output_pdf_path.parent.mkdir(parents=True, exist_ok=True)
     working_pdf_path = output_pdf_path.with_suffix(".background-source.pdf")
@@ -34,6 +35,12 @@ def build_clean_background_pdf(
     source_doc = fitz.open(source_pdf_path)
     output_doc = fitz.open(working_pdf_path)
     specs_by_page = {spec.page_index: spec for spec in page_specs or []}
+    effective_redaction_strategy = (
+        "visual_cover"
+        if str(source_cleanup_strategy or "").strip().lower() == "typst_fill"
+        or str(redaction_strategy or "").strip().lower() == "typst_fill"
+        else redaction_strategy
+    )
     try:
         copy_toc(source_doc, output_doc)
         ordered_page_indices = sorted(translated_pages)
@@ -69,8 +76,8 @@ def build_clean_background_pdf(
             ]
             page_redaction_strategy = (
                 "visual_cover"
-                if redaction_strategy is None and page_has_formula_region(translated_pages[page_index])
-                else redaction_strategy
+                if effective_redaction_strategy is None and page_has_formula_region(translated_pages[page_index])
+                else effective_redaction_strategy
             )
             redact_source_text_areas(
                 page,
@@ -95,3 +102,4 @@ def build_clean_background_pdf(
     finally:
         output_doc.close()
         source_doc.close()
+        working_pdf_path.unlink(missing_ok=True)

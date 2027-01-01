@@ -8,6 +8,7 @@ from typing import Callable
 sys.path.append(str(Path(__file__).resolve().parents[1]))
 
 from foundation.shared.stage_specs import BookStageSpec
+from foundation.shared.stage_specs import DomainPrewarmStageSpec
 from foundation.shared.stage_specs import NormalizeStageSpec
 from foundation.shared.stage_specs import ProviderStageSpec
 from foundation.shared.stage_specs import RenderStageSpec
@@ -16,6 +17,8 @@ from foundation.shared.stage_specs import TranslateStageSpec
 
 SPEC_LOADERS: dict[str, Callable[[Path], object]] = {
     "book": BookStageSpec.load,
+    "domain-prewarm": DomainPrewarmStageSpec.load,
+    "domain_prewarm": DomainPrewarmStageSpec.load,
     "normalize": NormalizeStageSpec.load,
     "provider": ProviderStageSpec.load,
     "render": RenderStageSpec.load,
@@ -104,10 +107,20 @@ def main() -> int:
             print(f"fail: {rel}: {detail}", file=sys.stderr)
             failures.append((path, detail))
 
+    checked = len(spec_files) - skipped - len(failures)
     if failures:
-        print(f"stage_spec_contract=failed failures={len(failures)} total={len(spec_files)}", file=sys.stderr)
+        print(
+            f"stage_spec_contract=failed failures={len(failures)} checked={checked} skipped={skipped} total={len(spec_files)}",
+            file=sys.stderr,
+        )
         return 1
-    print(f"stage_spec_contract=ok checked={len(spec_files) - skipped} skipped={skipped} total={len(spec_files)}")
+    if args.strict and (checked <= 0 or skipped > 0):
+        print(
+            f"stage_spec_contract=failed strict_violation checked={checked} skipped={skipped} total={len(spec_files)}",
+            file=sys.stderr,
+        )
+        return 1
+    print(f"stage_spec_contract=ok checked={checked} skipped={skipped} total={len(spec_files)}")
     return 0
 
 

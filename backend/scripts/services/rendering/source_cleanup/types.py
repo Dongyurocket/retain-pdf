@@ -33,6 +33,10 @@ class BBoxTextStripResult:
     skipped_visual_background_page_indices: frozenset[int] = frozenset()
     skipped_form_xobject_page_indices: frozenset[int] = frozenset()
     strip_no_effect_page_indices: frozenset[int] = frozenset()
+    cid_cover_fallback_page_indices: frozenset[int] = frozenset()
+    cid_cover_fallback_rects_by_page: dict[int, tuple[tuple[float, float, float, float], ...]] = field(
+        default_factory=dict
+    )
     candidates: BBoxTextStripCandidates | None = None
 
 

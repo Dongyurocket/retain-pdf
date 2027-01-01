@@ -4,6 +4,8 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -18,6 +20,7 @@ use super::store::{self, AssetProgress, CurrentEntry};
 pub(crate) const REGISTRY_OVERRIDE_ENV: &str = "RETAIN_PDF_RUNTIME_ASSETS_REGISTRY";
 const MAX_PAX_HEADER_BYTES: u64 = 1024 * 1024;
 const ARCHIVE_OVERHEAD_ALLOWANCE: u64 = 16 * 1024 * 1024;
+const LOCK_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Prefer npmmirror in UTC+8 and npmjs elsewhere, with the other registry as
 /// the fallback. A comma-separated override is useful for private mirrors.
@@ -58,12 +61,23 @@ pub(crate) fn tarball_url(registry: &str, package: &str, version: &str) -> Strin
     )
 }
 
-/// Caller must hold the cross-process download lock.
+/// Caller must hold the per-asset cross-process download lock.
+#[cfg(test)]
 pub(crate) async fn install(
     data_root: &Path,
     spec: &AssetSpec,
     client: &reqwest::Client,
     registries: &[Registry],
+) -> Result<PathBuf> {
+    install_with_lock(data_root, spec, client, registries, None).await
+}
+
+pub(crate) async fn install_with_lock(
+    data_root: &Path,
+    spec: &AssetSpec,
+    client: &reqwest::Client,
+    registries: &[Registry],
+    lock: Option<&store::DownloadLock>,
 ) -> Result<PathBuf> {
     if spec.package.verify_mode == VerifyMode::ArchiveTree {
         spec.validate_archive_tree()?;
@@ -76,7 +90,7 @@ pub(crate) async fn install(
             last_error = anyhow!("non-loopback runtime asset downloads are disabled in tests");
             continue;
         }
-        match install_from(data_root, spec, client, &source, &url).await {
+        match install_from(data_root, spec, client, &source, &url, lock).await {
             Ok(dir) => return Ok(dir),
             Err(error) => {
                 tracing::warn!(
@@ -154,59 +168,183 @@ fn is_loopback_url(raw: &str) -> bool {
     })
 }
 
+fn partial_tarball_path(root: &Path, spec: &AssetSpec) -> PathBuf {
+    let safe_dir = spec
+        .dir_name
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>();
+    root.join(format!(".{}-{safe_dir}.tgz", spec.id))
+}
+
+fn choose_immutable_target_dir(asset_root: &Path, spec: &AssetSpec) -> (String, PathBuf) {
+    let canonical_target = asset_root.join(&spec.dir_name);
+    if !canonical_target.exists() {
+        return (spec.dir_name.clone(), canonical_target);
+    }
+    loop {
+        let dir_name = format!("{}-{:08x}", spec.dir_name, fastrand::u32(..));
+        let candidate = asset_root.join(&dir_name);
+        if !candidate.exists() {
+            return (dir_name, candidate);
+        }
+    }
+}
+
 async fn install_from(
     data_root: &Path,
     spec: &AssetSpec,
     client: &reqwest::Client,
     source: &str,
     url: &str,
+    lock: Option<&store::DownloadLock>,
 ) -> Result<PathBuf> {
     if !safe_relative_path(&format!("{}/{}", spec.id, spec.dir_name), false) {
         bail!("unsafe runtime asset cache path");
     }
     let root = store::root(data_root);
     tokio::fs::create_dir_all(&root).await?;
-    let tarball = root.join(format!(".{}-{:016x}.tgz", spec.id, fastrand::u64(..)));
+    let tarball = partial_tarball_path(&root, spec);
     let staging = root.join(format!(".{}-{:016x}.staging", spec.id, fastrand::u64(..)));
+    let mut keep_partial_tarball = false;
 
     let result = async {
-        fetch(data_root, spec, client, source, url, &tarball).await?;
+        match fetch(data_root, spec, client, source, url, &tarball, lock).await {
+            Ok(()) => {}
+            Err(FetchError::Resumable(err)) => {
+                keep_partial_tarball = true;
+                return Err(err);
+            }
+            Err(FetchError::Fatal(err)) => {
+                return Err(err);
+            }
+        }
 
+        let lock_lost = Arc::new(AtomicBool::new(false));
         let unpacked = {
             let (tarball, staging, spec) = (tarball.clone(), staging.clone(), spec.clone());
-            tokio::task::spawn_blocking(move || unpack_and_verify(&tarball, &staging, &spec))
-                .await?
+            let lock_lost_flag = lock_lost.clone();
+            let heartbeat_task = lock.map(|guard| {
+                let heartbeat = guard.heartbeat();
+                tokio::spawn(async move {
+                    let mut ticker = tokio::time::interval(LOCK_HEARTBEAT_INTERVAL);
+                    ticker.tick().await;
+                    loop {
+                        ticker.tick().await;
+                        if !heartbeat.refresh() {
+                            lock_lost_flag.store(true, Ordering::Release);
+                            break;
+                        }
+                    }
+                })
+            });
+            let outcome =
+                tokio::task::spawn_blocking(move || unpack_and_verify(&tarball, &staging, &spec))
+                    .await;
+            if let Some(handle) = heartbeat_task {
+                handle.abort();
+                let _ = handle.await;
+            }
+            outcome?
         };
         if let Err(error) = unpacked {
             let _ = std::fs::remove_dir_all(&staging);
             return Err(error);
         }
 
-        let target = root.join(spec.id).join(&spec.dir_name);
-        if target.exists() {
-            std::fs::remove_dir_all(&target)?;
+        if lock_lost.load(Ordering::Acquire) {
+            bail!(
+                "runtime asset download lock heartbeat failed for {} during unpack; aborting publish",
+                spec.id
+            );
         }
-        std::fs::create_dir_all(target.parent().context("asset directory has no parent")?)?;
+        if let Some(guard) = lock {
+            if !guard.refresh_heartbeat() {
+                bail!(
+                    "runtime asset download lock lost for {} before publish; aborting publish",
+                    spec.id
+                );
+            }
+        }
+
+        // Publish into an immutable version directory and switch `current.json`
+        // atomically BEFORE best-effort pruning of older directories, so an
+        // existing working install is never deleted prior to publish.
+        let asset_root = root.join(spec.id);
+        std::fs::create_dir_all(&asset_root)?;
+        let (published_dir_name, target) = choose_immutable_target_dir(&asset_root, spec);
         std::fs::rename(&staging, &target)?;
-        store::record_current(
+        if let Err(err) = store::record_current(
             data_root,
             spec.id,
             CurrentEntry {
                 version: spec.version.clone(),
-                dir: format!("{}/{}", spec.id, spec.dir_name),
+                dir: format!("{}/{}", spec.id, published_dir_name),
                 bin: spec.bin.clone(),
             },
-        )?;
-        store::remove_other_versions(data_root, spec);
+        ) {
+            let _ = std::fs::remove_dir_all(&target);
+            return Err(err);
+        }
+        store::remove_other_versions_except(data_root, spec.id, &published_dir_name);
         Ok(target)
     }
     .await;
 
-    let _ = tokio::fs::remove_file(&tarball).await;
+    if !keep_partial_tarball {
+        let _ = tokio::fs::remove_file(&tarball).await;
+    }
     if result.is_err() {
         let _ = tokio::fs::remove_dir_all(&staging).await;
     }
     result
+}
+
+enum FetchError {
+    Resumable(anyhow::Error),
+    Fatal(anyhow::Error),
+}
+
+fn parse_content_range_start_and_total(header_value: &str) -> Option<(u64, Option<u64>)> {
+    let rest = header_value.trim().strip_prefix("bytes ")?;
+    let (range_part, total_part) = rest.split_once('/')?;
+    let (start_str, _end_str) = range_part.split_once('-')?;
+    let start = start_str.trim().parse::<u64>().ok()?;
+    let total = if total_part.trim() == "*" {
+        None
+    } else {
+        Some(total_part.trim().parse::<u64>().ok()?)
+    };
+    Some((start, total))
+}
+
+async fn hash_existing_prefix(path: &Path, expected_len: u64) -> Result<Sha256> {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || -> Result<Sha256> {
+        let mut file = std::fs::File::open(&path)?;
+        let mut hasher = Sha256::new();
+        let mut buf = [0_u8; 64 * 1024];
+        let mut read_total = 0_u64;
+        loop {
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            read_total += n as u64;
+        }
+        if read_total != expected_len {
+            bail!("partial file size changed while resuming");
+        }
+        Ok(hasher)
+    })
+    .await?
 }
 
 async fn fetch(
@@ -216,58 +354,180 @@ async fn fetch(
     source: &str,
     url: &str,
     into: &Path,
-) -> Result<()> {
-    let mut response = client.get(url).send().await?.error_for_status()?;
+    lock: Option<&store::DownloadLock>,
+) -> std::result::Result<(), FetchError> {
     let archive_tree = spec.package.verify_mode == VerifyMode::ArchiveTree;
     let max_download_bytes = if archive_tree {
         spec.package.archive_size
     } else {
         spec.total_bytes()
             .checked_add(ARCHIVE_OVERHEAD_ALLOWANCE)
-            .context("asset download size overflow")?
+            .ok_or_else(|| FetchError::Fatal(anyhow!("asset download size overflow")))?
     };
-    let total = if archive_tree {
-        spec.package.archive_size
+
+    let mut existing_len = tokio::fs::metadata(into)
+        .await
+        .ok()
+        .filter(|meta| meta.is_file())
+        .map(|meta| meta.len())
+        .unwrap_or(0);
+    if existing_len > max_download_bytes {
+        let _ = tokio::fs::remove_file(into).await;
+        existing_len = 0;
+    }
+
+    let mut req = client.get(url);
+    if existing_len > 0 {
+        req = req.header(reqwest::header::RANGE, format!("bytes={existing_len}-"));
+    }
+    let mut response = req
+        .send()
+        .await
+        .map_err(|err| FetchError::Resumable(err.into()))?;
+
+    // If the server rejected the Range (416), discard the stale partial file
+    // and retry once with a clean full GET.
+    if existing_len > 0 && response.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+        let _ = tokio::fs::remove_file(into).await;
+        existing_len = 0;
+        response = client
+            .get(url)
+            .send()
+            .await
+            .map_err(|err| FetchError::Resumable(err.into()))?;
+    }
+
+    let status = response.status();
+    let response = response
+        .error_for_status()
+        .map_err(|err| FetchError::Fatal(err.into()))?;
+
+    let resuming = existing_len > 0
+        && status == reqwest::StatusCode::PARTIAL_CONTENT
+        && response
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(parse_content_range_start_and_total)
+            .is_some_and(|(start, total)| {
+                start == existing_len
+                    && (!archive_tree || total.is_none_or(|t| t == spec.package.archive_size))
+            });
+
+    let (mut file, mut done, mut hasher, total) = if resuming {
+        let range_total = response
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(parse_content_range_start_and_total)
+            .and_then(|(_, total)| total);
+        let expected_total = if archive_tree {
+            spec.package.archive_size
+        } else {
+            range_total
+                .or_else(|| response.content_length().map(|rem| existing_len + rem))
+                .unwrap_or_else(|| spec.total_bytes())
+        };
+        if expected_total > max_download_bytes {
+            return Err(FetchError::Fatal(anyhow!(
+                "asset archive exceeds the allowed download size"
+            )));
+        }
+        let hasher = hash_existing_prefix(into, existing_len)
+            .await
+            .map_err(FetchError::Fatal)?;
+        let file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .append(true)
+            .open(into)
+            .await
+            .map_err(|err| FetchError::Fatal(err.into()))?;
+        (file, existing_len, hasher, expected_total)
     } else {
-        response
-            .content_length()
-            .unwrap_or_else(|| spec.total_bytes())
+        let expected_total = if archive_tree {
+            spec.package.archive_size
+        } else {
+            response
+                .content_length()
+                .unwrap_or_else(|| spec.total_bytes())
+        };
+        if archive_tree
+            && response
+                .content_length()
+                .is_some_and(|size| size != expected_total)
+        {
+            return Err(FetchError::Fatal(anyhow!(
+                "asset archive size does not match the manifest"
+            )));
+        }
+        if expected_total > max_download_bytes {
+            return Err(FetchError::Fatal(anyhow!(
+                "asset archive exceeds the allowed download size"
+            )));
+        }
+        let file = tokio::fs::File::create(into)
+            .await
+            .map_err(|err| FetchError::Fatal(err.into()))?;
+        (file, 0_u64, Sha256::new(), expected_total)
     };
-    if archive_tree && response.content_length().is_some_and(|size| size != total) {
-        bail!("asset archive size does not match the manifest");
-    }
-    if total > max_download_bytes {
-        bail!("asset archive exceeds the allowed download size");
-    }
-    let mut file = tokio::fs::File::create(into).await?;
-    let mut done = 0_u64;
-    let mut hasher = Sha256::new();
+
+    let mut response = response;
     let mut last_report = std::time::Instant::now() - Duration::from_secs(10);
+    let mut last_heartbeat = std::time::Instant::now();
 
     loop {
-        let chunk = tokio::time::timeout(Duration::from_secs(60), response.chunk())
-            .await
-            .map_err(|_| anyhow!("timed out waiting 60 seconds for download data"))??;
+        let chunk = match tokio::time::timeout(Duration::from_secs(60), response.chunk()).await {
+            Ok(Ok(chunk)) => chunk,
+            Ok(Err(err)) => {
+                let _ = file.flush().await;
+                return Err(FetchError::Resumable(err.into()));
+            }
+            Err(_) => {
+                let _ = file.flush().await;
+                return Err(FetchError::Resumable(anyhow!(
+                    "timed out waiting 60 seconds for download data"
+                )));
+            }
+        };
         let Some(chunk) = chunk else {
             break;
         };
         if done.saturating_add(chunk.len() as u64) > max_download_bytes {
-            bail!("asset archive exceeds the allowed download size");
+            return Err(FetchError::Fatal(anyhow!(
+                "asset archive exceeds the allowed download size"
+            )));
         }
-        file.write_all(&chunk).await?;
+        file.write_all(&chunk)
+            .await
+            .map_err(|err| FetchError::Fatal(err.into()))?;
         hasher.update(&chunk);
         done += chunk.len() as u64;
         if last_report.elapsed() >= Duration::from_millis(500) {
             last_report = std::time::Instant::now();
             report(data_root, spec.id, "downloading", done, total, source, "");
         }
+        if last_heartbeat.elapsed() >= LOCK_HEARTBEAT_INTERVAL {
+            last_heartbeat = std::time::Instant::now();
+            if let Some(guard) = lock {
+                if !guard.refresh_heartbeat() {
+                    return Err(FetchError::Fatal(anyhow!(
+                        "runtime asset download lock lost for {} during download",
+                        spec.id
+                    )));
+                }
+            }
+        }
     }
-    file.flush().await?;
+    file.flush()
+        .await
+        .map_err(|err| FetchError::Fatal(err.into()))?;
     if archive_tree
         && (done != spec.package.archive_size
             || hex_digest(&hasher.finalize()) != spec.package.archive_sha256)
     {
-        bail!("asset archive size or sha256 does not match the manifest");
+        return Err(FetchError::Fatal(anyhow!(
+            "asset archive size or sha256 does not match the manifest"
+        )));
     }
     report(
         data_root,

@@ -189,6 +189,7 @@ test("desktop runtime UI saves all six settings and invokes the real restart bri
     });
     assert.match(host.textContent, /重启本地服务生效/);
     await click(button("保存并重启本地后端服务"));
+    await click(host.querySelector("[data-confirm-action-accept]"));
     assert.equal(commands.at(-1), "restart_backend");
     assert.match(host.textContent, /设置已生效/);
     await React.act(async () => desktop.savePersistedDesktopConfig({ desktopRuntimeConfig: { maxRunningJobs: 6 } }));

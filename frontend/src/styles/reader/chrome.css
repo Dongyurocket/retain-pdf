@@ -6,10 +6,11 @@
   position: fixed;
   top: 12px;
   left: 50%;
-  z-index: 35;
+  z-index: calc(var(--z-chrome, 30) + 5);
   display: flex;
   align-items: center;
   justify-content: center;
+  gap: 8px;
   width: min(430px, calc(100vw - 48px));
   min-height: 36px;
   padding: 4px;
@@ -22,6 +23,31 @@
   transform: translateX(-50%);
   transition: opacity 180ms ease, transform 180ms ease, box-shadow 180ms ease;
   will-change: opacity, transform;
+}
+
+.reader-topbar-title {
+  max-width: min(240px, 32vw);
+  padding: 0 10px 0 8px;
+  border-right: 1px solid color-mix(in srgb, var(--ink) 10%, transparent);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.reader-topbar-title.is-standalone {
+  border-right: 0;
+  padding: 0 12px;
+  max-width: min(360px, calc(100vw - 148px));
+}
+
+@media (max-width: 760px) {
+  .reader-topbar-title:not(.is-standalone) {
+    display: none;
+  }
 }
 
 .reader-tabs {
@@ -66,7 +92,7 @@
 }
 
 /* 整页阅读器「关闭 → 主页」（替代旧 iframe 宿主右上角关闭）
- * z-index 必须高于 .reader-boot-loading(40)，否则加载遮罩会拦截点击。 */
+ * z-index 必须高于 .reader-boot-loading(40) 且处于 --z-chrome(30) 与 --z-popover(50) 之间。 */
 .reader-close-home-btn {
   position: fixed;
   top: 12px;

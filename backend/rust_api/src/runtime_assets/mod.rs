@@ -8,7 +8,9 @@ mod download;
 mod manifest;
 mod store;
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -127,16 +129,69 @@ pub fn runtime_assets_status(data_root: &Path, project_root: Option<&Path>) -> R
     }
 }
 
+fn queued_download_assets() -> &'static Mutex<HashSet<(PathBuf, String)>> {
+    static QUEUED: OnceLock<Mutex<HashSet<(PathBuf, String)>>> = OnceLock::new();
+    QUEUED.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+struct QueuedAssetGuard {
+    key: (PathBuf, String),
+}
+
+impl Drop for QueuedAssetGuard {
+    fn drop(&mut self) {
+        let mut set = queued_download_assets()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        set.remove(&self.key);
+    }
+}
+
+fn is_asset_queued_in_process(data_root: &Path, asset_id: &str) -> bool {
+    let key = (data_root.to_path_buf(), asset_id.to_string());
+    let set = queued_download_assets()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    set.contains(&key)
+}
+
+fn reserve_queued_assets(
+    data_root: &Path,
+    specs: &[AssetSpec],
+) -> Result<Vec<(AssetSpec, QueuedAssetGuard)>, Vec<String>> {
+    let mut set = queued_download_assets()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut conflicts = Vec::new();
+    for spec in specs {
+        let key = (data_root.to_path_buf(), spec.id.to_string());
+        if set.contains(&key) || store::lock_held_for_asset(data_root, spec.id) {
+            conflicts.push(spec.id.to_string());
+        }
+    }
+    if !conflicts.is_empty() {
+        return Err(conflicts);
+    }
+    let mut guards = Vec::with_capacity(specs.len());
+    for spec in specs {
+        let key = (data_root.to_path_buf(), spec.id.to_string());
+        set.insert(key.clone());
+        guards.push((spec.clone(), QueuedAssetGuard { key }));
+    }
+    Ok(guards)
+}
+
 fn status_of(
     data_root: &Path,
     project_root: Option<&Path>,
     specs: &[AssetSpec],
 ) -> Vec<RuntimeAssetView> {
     let progress = store::read_progress(data_root);
-    let downloading = store::lock_held(data_root);
     specs
         .iter()
         .map(|spec| {
+            let downloading = store::lock_held_for_asset(data_root, spec.id)
+                || is_asset_queued_in_process(data_root, spec.id);
             let mut view = RuntimeAssetView {
                 id: spec.id.to_string(),
                 title: spec.title.clone(),
@@ -221,64 +276,81 @@ async fn ensure_specs_with_client(
             !store::bundled_elsewhere(spec, project_root)
                 && store::installed_dir(data_root, spec).is_none()
         })
+        .cloned()
         .collect::<Vec<_>>();
     if pending.is_empty() {
         return Ok(true);
     }
 
-    let Some(_lock) = store::try_lock(data_root)? else {
-        return Ok(false);
-    };
-    download_specs(data_root, project_root, specs, registries, client).await;
-    Ok(true)
-}
-
-async fn download_specs(
-    data_root: &Path,
-    project_root: Option<&Path>,
-    specs: &[AssetSpec],
-    registries: &[manifest::Registry],
-    client: &reqwest::Client,
-) {
-    for spec in specs {
-        if store::bundled_elsewhere(spec, project_root)
-            || store::installed_dir(data_root, spec).is_some()
+    // Lock and install one asset at a time so later assets in a batch never
+    // hold idle cross-process locks that go stale while earlier assets install.
+    let mut acquired_any = false;
+    for spec in pending {
+        if store::bundled_elsewhere(&spec, project_root)
+            || store::installed_dir(data_root, &spec).is_some()
         {
             continue;
         }
-        download::report(
-            data_root,
-            spec.id,
-            "downloading",
-            0,
-            spec.total_bytes(),
-            "",
-            "",
-        );
-        match download::install(data_root, spec, client, registries).await {
-            Ok(dir) => {
-                tracing::info!(
-                    "runtime asset {} {} ready at {}",
-                    spec.id,
-                    spec.version,
-                    dir.display()
-                );
-                let _ = store::write_progress(data_root, spec.id, None);
-            }
-            Err(error) => {
-                tracing::warn!("runtime asset {} download failed: {error:#}", spec.id);
-                download::report(
-                    data_root,
-                    spec.id,
-                    "failed",
-                    0,
-                    spec.total_bytes(),
-                    "",
-                    &format!("{error:#}"),
-                );
-            }
+        let Some(lock) = store::try_lock_asset(data_root, spec.id)? else {
+            continue;
+        };
+        acquired_any = true;
+        install_one_locked_spec(data_root, project_root, &spec, &lock, registries, client).await;
+    }
+    Ok(acquired_any)
+}
+
+async fn install_one_locked_spec(
+    data_root: &Path,
+    project_root: Option<&Path>,
+    spec: &AssetSpec,
+    lock: &store::DownloadLock,
+    registries: &[manifest::Registry],
+    client: &reqwest::Client,
+) {
+    if store::bundled_elsewhere(spec, project_root)
+        || store::installed_dir(data_root, spec).is_some()
+    {
+        return;
+    }
+    download::report(
+        data_root,
+        spec.id,
+        "downloading",
+        0,
+        spec.total_bytes(),
+        "",
+        "",
+    );
+    match download::install_with_lock(data_root, spec, client, registries, Some(lock)).await {
+        Ok(dir) => {
+            tracing::info!(
+                "runtime asset {} {} ready at {}",
+                spec.id,
+                spec.version,
+                dir.display()
+            );
+            let _ = store::write_progress(data_root, spec.id, None);
+        }
+        Err(error) => {
+            tracing::warn!("runtime asset {} download failed: {error:#}", spec.id);
+            download::report(
+                data_root,
+                spec.id,
+                "failed",
+                0,
+                spec.total_bytes(),
+                "",
+                &format!("{error:#}"),
+            );
         }
     }
+}
+
+/// Removes orphaned `.tgz` and `.staging` files left in `runtime-assets/` from
+/// crashed downloads. Safe to run at startup; active locked assets are skipped.
+pub fn cleanup_orphaned_runtime_asset_artifacts(data_root: &Path) -> usize {
+    store::cleanup_orphaned_staging(data_root)
 }
 
 /// Wait briefly for enabled downloads before rendering. If assets are still
@@ -400,6 +472,8 @@ pub enum DownloadRequestError {
     UnknownAsset(String),
     #[error("runtime asset download is disabled: {0}")]
     Disabled(String),
+    #[error("runtime asset download already in progress: {0}")]
+    AlreadyDownloading(String),
     #[error("{0:#}")]
     Storage(#[from] anyhow::Error),
 }
@@ -432,12 +506,13 @@ fn trigger_specs_download(
     if specs.is_empty() {
         return Ok(());
     }
-    let Some(lock) = store::try_lock(&data_root)? else {
-        return Ok(());
-    };
-    // Publish progress before returning, so repeated clicks immediately see
-    // the running job and do not spawn another cross-process downloader.
-    for spec in &specs {
+    // Reserve assets in-process up front so duplicate requests return 409
+    // immediately, while acquiring each asset's cross-process disk lock only
+    // when that asset's own install starts (preventing idle locks from expiring
+    // while earlier assets in the batch are still downloading/unpacking).
+    let reserved = reserve_queued_assets(&data_root, &specs)
+        .map_err(|conflicts| DownloadRequestError::AlreadyDownloading(conflicts.join(", ")))?;
+    for (spec, _) in &reserved {
         download::report(
             &data_root,
             spec.id,
@@ -449,23 +524,53 @@ fn trigger_specs_download(
         );
     }
     tokio::spawn(async move {
-        let _lock = lock;
         match reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(15))
             .build()
         {
             Ok(client) => {
-                download_specs(
-                    &data_root,
-                    project_root.as_deref(),
-                    &specs,
-                    &download::registry_order(),
-                    &client,
-                )
-                .await
+                let registries = download::registry_order();
+                for (spec, _queue_guard) in reserved {
+                    if store::bundled_elsewhere(&spec, project_root.as_deref())
+                        || store::installed_dir(&data_root, &spec).is_some()
+                    {
+                        let _ = store::write_progress(&data_root, spec.id, None);
+                        continue;
+                    }
+                    match store::try_lock_asset(&data_root, spec.id) {
+                        Ok(Some(lock)) => {
+                            install_one_locked_spec(
+                                &data_root,
+                                project_root.as_deref(),
+                                &spec,
+                                &lock,
+                                &registries,
+                                &client,
+                            )
+                            .await;
+                        }
+                        Ok(None) => {
+                            tracing::info!(
+                                "runtime asset {} already locked by another process; skipping duplicate install",
+                                spec.id
+                            );
+                        }
+                        Err(error) => {
+                            download::report(
+                                &data_root,
+                                spec.id,
+                                "failed",
+                                0,
+                                spec.total_bytes(),
+                                "",
+                                &format!("{error:#}"),
+                            );
+                        }
+                    }
+                }
             }
             Err(error) => {
-                for spec in &specs {
+                for (spec, _queue_guard) in reserved {
                     download::report(
                         &data_root,
                         spec.id,

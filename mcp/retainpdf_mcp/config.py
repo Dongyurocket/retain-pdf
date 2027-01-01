@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
+import ipaddress
 import json
 import logging
 import os
@@ -13,6 +15,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -188,57 +191,154 @@ def read_runtime_ports_entries() -> list[dict[str, Any]]:
     return entries
 
 
-def _candidate_api_bases() -> list[str]:
-    candidates: list[str] = []
+def _is_loopback_api_base(raw_base: str) -> bool:
+    try:
+        parsed = urlparse(str(raw_base or "").strip())
+    except ValueError:
+        return False
+    if parsed.scheme not in ("http", "https"):
+        return False
+    host = (parsed.hostname or "").strip().lower()
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _is_pid_alive(pid: int) -> bool:
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    if sys.platform == "win32":
+        kernel32 = getattr(ctypes, "windll", None)
+        if kernel32 is None:
+            return True
+        k32 = kernel32.kernel32
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        ERROR_ACCESS_DENIED = 5
+        handle = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return k32.GetLastError() == ERROR_ACCESS_DENIED
+        try:
+            exit_code = ctypes.c_ulong(0)
+            ok = k32.GetExitCodeProcess(handle, ctypes.byref(exit_code))
+            return (not ok) or exit_code.value == STILL_ACTIVE
+        finally:
+            k32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _candidate_discovery_targets() -> list[tuple[str, str]]:
+    targets: list[tuple[str, str]] = []
+    seen: set[str] = set()
     for data in read_runtime_ports_entries():
         base = str(data.get("api_base") or "").strip().rstrip("/")
-        if base:
-            candidates.append(base)
-        else:
+        if not base:
             api_port = data.get("api_port")
-            if isinstance(api_port, int) and 0 < api_port < 65536:
-                candidates.append(f"http://127.0.0.1:{api_port}")
-    candidates.append(DEFAULT_API_BASE)
-    deduped: list[str] = []
-    seen: set[str] = set()
-    for base in candidates:
-        if base not in seen:
-            seen.add(base)
-            deduped.append(base)
-    return deduped
+            if isinstance(api_port, int) and not isinstance(api_port, bool) and 0 < api_port < 65536:
+                base = f"http://127.0.0.1:{api_port}"
+        if not base or base in seen:
+            continue
+        if not _is_loopback_api_base(base):
+            LOG.warning("Skipping non-loopback runtime-ports candidate: %s", base)
+            continue
+        entry_pid = data.get("backend_pid") or data.get("api_pid") or data.get("pid")
+        if isinstance(entry_pid, int) and not isinstance(entry_pid, bool) and entry_pid > 0:
+            if not _is_pid_alive(entry_pid):
+                LOG.warning(
+                    "Skipping stale runtime-ports candidate %s (dead pid=%s)", base, entry_pid
+                )
+                continue
+        seen.add(base)
+        expected_edition = str(data.get("edition") or "").strip().lower()
+        targets.append((base, expected_edition))
+    if DEFAULT_API_BASE not in seen:
+        targets.append((DEFAULT_API_BASE, ""))
+    return targets
 
 
-def _discover_api_base(api_key: str) -> str:
-    """Resolve the desktop API base when ports are assigned dynamically."""
-    for base in _candidate_api_bases():
+def _candidate_api_bases() -> list[str]:
+    return [base for base, _ in _candidate_discovery_targets()]
+
+
+def _is_valid_health_response(response: httpx.Response, *, expected_edition: str = "") -> bool:
+    if response.status_code != 200:
+        return False
+    try:
+        body = response.json()
+    except ValueError:
+        return False
+    if not isinstance(body, dict):
+        return False
+    data = body.get("data") if isinstance(body.get("data"), dict) else body
+    status = str(data.get("status") or "").strip().lower()
+    if status not in ("up", "degraded"):
+        return False
+    has_valid_edition = False
+    edition_raw = data.get("edition")
+    if edition_raw is not None and str(edition_raw).strip() != "":
+        edition = str(edition_raw).strip().lower()
+        if edition not in ("lite", "classic"):
+            return False
+        if expected_edition and edition != expected_edition:
+            return False
+        has_valid_edition = True
+    db_raw = data.get("db")
+    has_valid_db = isinstance(db_raw, str) and db_raw.strip().lower() in ("ok", "error")
+    queue_depth = data.get("queue_depth")
+    has_valid_queue = isinstance(queue_depth, int) and not isinstance(queue_depth, bool) and queue_depth >= 0
+    running_jobs = data.get("running_jobs")
+    has_valid_running = isinstance(running_jobs, int) and not isinstance(running_jobs, bool) and running_jobs >= 0
+    has_full_runtime_stats = has_valid_db and has_valid_queue and has_valid_running
+    if not (has_valid_edition or has_full_runtime_stats):
+        return False
+    return True
+
+
+def _discover_api_base(_api_key: str) -> str | None:
+    """Resolve the desktop API base via keyless /health identity probing.
+
+    Returns None when no verified RetainPDF backend responds; callers must NOT
+    silently fall back to sending API keys to an unverified default port.
+    """
+    for base, expected_edition in _candidate_discovery_targets():
         try:
             with httpx.Client(
                 base_url=base,
-                headers={"X-API-Key": api_key},
+                headers={},
                 timeout=2.0,
                 trust_env=False,
             ) as client:
-                if client.get("/health").status_code == 200:
+                response = client.get("/health")
+                if _is_valid_health_response(response, expected_edition=expected_edition):
                     LOG.info("RetainPDF MCP discovered API base %s", base)
                     return base
         except httpx.HTTPError:
             continue
-    LOG.warning("RetainPDF MCP found no healthy API via discovery; using %s", DEFAULT_API_BASE)
-    return DEFAULT_API_BASE
+    LOG.warning("RetainPDF MCP found no verified RetainPDF API via auto-discovery")
+    return None
 
 
-async def _async_discover_api_base(api_key: str) -> str | None:
+async def _async_discover_api_base(_api_key: str) -> str | None:
     """Async port rediscovery after a transport failure on a dynamic desktop port."""
-    for base in _candidate_api_bases():
+    for base, expected_edition in _candidate_discovery_targets():
         try:
             async with httpx.AsyncClient(
                 base_url=base,
-                headers={"X-API-Key": api_key},
+                headers={},
                 timeout=2.0,
                 trust_env=False,
             ) as probe_client:
                 response = await probe_client.get("/health")
-                if response.status_code == 200:
+                if _is_valid_health_response(response, expected_edition=expected_edition):
                     LOG.info("RetainPDF MCP rediscovered API base %s", base)
                     return base
         except httpx.HTTPError:
@@ -272,7 +372,7 @@ def _candidate_desktop_executables() -> list[Path]:
     return candidates
 
 
-def try_launch_desktop_app(api_key: str, wait_seconds: float = 10.0) -> str | None:
+def try_launch_desktop_app(_api_key: str, wait_seconds: float = 45.0) -> str | None:
     """Attempt to launch the installed Windows desktop app and wait for /health."""
     if sys.platform != "win32":
         return None
@@ -300,15 +400,17 @@ def try_launch_desktop_app(api_key: str, wait_seconds: float = 10.0) -> str | No
 
     deadline = time.monotonic() + max(1.0, wait_seconds)
     while time.monotonic() < deadline:
-        for base in _candidate_api_bases():
+        for base, expected_edition in _candidate_discovery_targets():
             try:
                 with httpx.Client(
                     base_url=base,
-                    headers={"X-API-Key": api_key},
+                    headers={},
                     timeout=1.5,
                     trust_env=False,
                 ) as client:
-                    if client.get("/health").status_code == 200:
+                    if _is_valid_health_response(
+                        client.get("/health"), expected_edition=expected_edition
+                    ):
                         return base
             except httpx.HTTPError:
                 continue
@@ -411,7 +513,9 @@ def load_settings(argv: list[str] | None = None, *, discover_now: bool = True) -
     configured_base = value("api_base", "RETAINPDF_API_BASE", "").rstrip("/")
     api_base_auto = not configured_base or configured_base.lower() == "auto"
     if api_base_auto:
-        api_base = _discover_api_base(api_key) if discover_now else DEFAULT_API_BASE
+        # Stay in unverified ("") state if discovery fails so authenticated
+        # requests are never sent to an unverified default port (41000).
+        api_base = (_discover_api_base(api_key) or "") if discover_now else ""
     else:
         api_base = configured_base
 

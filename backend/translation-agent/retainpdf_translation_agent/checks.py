@@ -301,11 +301,12 @@ def check_terms(source: str, translation: str | None, terms: list[dict], excepti
         elif term["category"] == "name" and term["target"] not in translation:
             issues.append(_issue("name_mismatch", "error", f"人名“{term['source']}”统一译作“{term['target']}”（术语表 {term['id']}）"))
         elif term["category"] == "term" and term["target"] not in translation:
-            # 只记警告不重翻：实测重翻代价大，而且定错的译法会被逼着照抄；交给一致性检查和审校
+            # LOCKED 术语为用户硬锁定译法，违背升格为可重试 error；APPROVED 维持 warn。
+            severity = "error" if term.get("status") == "locked" else "warn"
             issues.append(
                 _issue(
                     "term_mismatch",
-                    "warn",
+                    severity,
                     f"术语“{term['source']}”应译作“{term['target']}”（术语表 {term['id']}）；这里意思确实不同的话，声明为例外并写理由",
                 )
             )

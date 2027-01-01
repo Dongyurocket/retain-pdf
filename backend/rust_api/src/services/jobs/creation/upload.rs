@@ -1,12 +1,25 @@
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::Duration;
 
 use lopdf::Document;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
+use tokio::sync::Semaphore;
 
 use crate::db::Db;
 use crate::error::AppError;
 use crate::models::domain::{build_job_id, now_iso, UploadRecord};
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const PDF_REPAIR_TIMEOUT: Duration = Duration::from_secs(60);
+const MAX_CONCURRENT_PDF_REPAIRS: usize = 4;
+
+fn pdf_repair_semaphore() -> &'static Semaphore {
+    static SEM: OnceLock<Semaphore> = OnceLock::new();
+    SEM.get_or_init(|| Semaphore::new(MAX_CONCURRENT_PDF_REPAIRS))
+}
 
 #[derive(Debug)]
 pub struct UploadedPdfInput {
@@ -232,6 +245,18 @@ fn load_pdf_page_count(path: &Path) -> Result<u32, lopdf::Error> {
 }
 
 async fn repair_pdf_with_pymupdf(path: &Path, python_bin: &str) -> Result<(), String> {
+    repair_pdf_with_pymupdf_timeout(path, python_bin, PDF_REPAIR_TIMEOUT).await
+}
+
+async fn repair_pdf_with_pymupdf_timeout(
+    path: &Path,
+    python_bin: &str,
+    timeout_duration: Duration,
+) -> Result<(), String> {
+    let _permit = pdf_repair_semaphore()
+        .acquire()
+        .await
+        .map_err(|_| "pdf repair concurrency limiter closed".to_string())?;
     let repaired_path = path.with_extension("repairing.pdf");
     let _ = tokio::fs::remove_file(&repaired_path).await;
     let script = r#"
@@ -246,14 +271,29 @@ doc = fitz.open(source)
 doc.save(target, garbage=4, deflate=True)
 doc.close()
 "#;
-    let output = Command::new(python_bin)
+    let mut command = Command::new(python_bin);
+    command
         .arg("-c")
         .arg(script)
         .arg(path)
         .arg(&repaired_path)
-        .output()
-        .await
-        .map_err(|e| e.to_string())?;
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW);
+    let output = match tokio::time::timeout(timeout_duration, command.output()).await {
+        Ok(Ok(output)) => output,
+        Ok(Err(err)) => {
+            let _ = tokio::fs::remove_file(&repaired_path).await;
+            return Err(err.to_string());
+        }
+        Err(_) => {
+            let _ = tokio::fs::remove_file(&repaired_path).await;
+            return Err(format!(
+                "python repair timed out after {}s",
+                timeout_duration.as_secs()
+            ));
+        }
+    };
     if !output.status.success() {
         let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -272,4 +312,31 @@ doc.close()
     tokio::fs::rename(&repaired_path, path)
         .await
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn repair_pdf_command_times_out_and_cleans_temp_file() {
+        let root = std::env::temp_dir().join(format!(
+            "rust-api-upload-repair-timeout-{}",
+            fastrand::u64(..)
+        ));
+        std::fs::create_dir_all(&root).expect("create temp root");
+        let source = root.join("broken.pdf");
+        std::fs::write(&source, b"not a pdf").expect("write source");
+        let python_bin = if cfg!(windows) { "python" } else { "python3" };
+
+        let err = repair_pdf_with_pymupdf_timeout(&source, python_bin, Duration::from_millis(1))
+            .await
+            .expect_err("1ms timeout must fail");
+        assert!(
+            err.contains("timed out") || err.contains("fitz") || err.contains("python repair"),
+            "unexpected error: {err}"
+        );
+        assert!(!source.with_extension("repairing.pdf").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

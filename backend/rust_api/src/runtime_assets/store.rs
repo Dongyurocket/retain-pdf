@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
@@ -13,8 +14,11 @@ use super::manifest::{safe_relative_path, AssetSpec, VerifyMode};
 pub(crate) const ROOT_DIR_NAME: &str = "runtime-assets";
 const CURRENT_FILE: &str = "current.json";
 const PROGRESS_FILE: &str = "progress.json";
-const LOCK_FILE: &str = ".download.lock";
 pub(crate) const STALE_AFTER: Duration = Duration::from_secs(120);
+
+/// Serializes in-process read-modify-write updates to `current.json` and
+/// `progress.json` when distinct assets download concurrently.
+static METADATA_WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 pub(crate) fn root(data_root: &Path) -> PathBuf {
     data_root.join(ROOT_DIR_NAME)
@@ -45,6 +49,9 @@ pub(crate) fn read_current(data_root: &Path) -> BTreeMap<String, CurrentEntry> {
 }
 
 pub(crate) fn record_current(data_root: &Path, id: &str, entry: CurrentEntry) -> Result<()> {
+    let _guard = METADATA_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut assets = read_current(data_root);
     assets.insert(id.to_string(), entry);
     let file = CurrentFile {
@@ -57,12 +64,30 @@ pub(crate) fn record_current(data_root: &Path, id: &str, entry: CurrentEntry) ->
     )
 }
 
+/// Accepts either the canonical `<id>/<dir_name>` directory or an immutable
+/// versioned sibling `<id>/<dir_name>-<generation>` produced during atomic
+/// upgrades/reinstalls.
+pub(crate) fn entry_dir_matches_spec(spec: &AssetSpec, entry_dir: &str) -> bool {
+    if !safe_relative_path(entry_dir, false) {
+        return false;
+    }
+    let Some(rest) = entry_dir.strip_prefix(&format!("{}/", spec.id)) else {
+        return false;
+    };
+    if rest.contains(['/', '\\']) || rest.is_empty() {
+        return false;
+    }
+    rest == spec.dir_name
+        || rest
+            .strip_prefix(&format!("{}-", spec.dir_name))
+            .is_some_and(|suffix| !suffix.is_empty())
+}
+
 /// Return a cache directory only when every manifest file still matches its
 /// declared byte length and SHA-256 digest.
 pub(crate) fn installed_dir(data_root: &Path, spec: &AssetSpec) -> Option<PathBuf> {
     let entry = read_current(data_root).remove(spec.id)?;
-    let expected_dir = format!("{}/{}", spec.id, spec.dir_name);
-    if entry.version != spec.version || entry.dir != expected_dir {
+    if entry.version != spec.version || !entry_dir_matches_spec(spec, &entry.dir) {
         return None;
     }
     let cache_root = root(data_root);
@@ -156,6 +181,9 @@ pub(crate) fn write_progress(
     id: &str,
     progress: Option<AssetProgress>,
 ) -> Result<()> {
+    let _guard = METADATA_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut all = read_progress(data_root);
     match progress {
         Some(progress) => {
@@ -201,6 +229,64 @@ pub(crate) struct DownloadLock {
     token: String,
 }
 
+#[derive(Clone)]
+pub(crate) struct LockHeartbeat {
+    path: PathBuf,
+    token: String,
+}
+
+pub(crate) fn write_heartbeat_payload<W: std::io::Write>(
+    writer: &mut W,
+    token: &str,
+    sync: impl FnOnce(&W) -> std::io::Result<()>,
+) -> bool {
+    if writer.write_all(token.as_bytes()).is_err() {
+        return false;
+    }
+    if sync(writer).is_err() {
+        return false;
+    }
+    true
+}
+
+impl LockHeartbeat {
+    /// Refreshes the lock file mtime while still owned by `self.token` so long
+    /// `unpack_and_verify` runs never exceed `STALE_AFTER` (120s).
+    ///
+    /// Overwrites the fixed-length token in place WITHOUT truncating first so
+    /// concurrent observers never observe an empty lock file, and checks both
+    /// `write_all` and `sync_all` errors before reporting success.
+    pub(crate) fn refresh(&self) -> bool {
+        use std::io::{Seek, SeekFrom};
+        if !std::fs::read_to_string(&self.path)
+            .map(|token| token == self.token)
+            .unwrap_or(false)
+        {
+            return false;
+        }
+        let Ok(mut file) = std::fs::OpenOptions::new().write(true).open(&self.path) else {
+            return false;
+        };
+        if file.seek(SeekFrom::Start(0)).is_err() {
+            return false;
+        }
+        write_heartbeat_payload(&mut file, &self.token, |f| f.sync_all())
+    }
+}
+
+impl DownloadLock {
+    pub(crate) fn heartbeat(&self) -> LockHeartbeat {
+        LockHeartbeat {
+            path: self.path.clone(),
+            token: self.token.clone(),
+        }
+    }
+
+    pub(crate) fn refresh_heartbeat(&self) -> bool {
+        self.heartbeat().refresh()
+    }
+}
+
 impl Drop for DownloadLock {
     fn drop(&mut self) {
         if std::fs::read_to_string(&self.path)
@@ -212,10 +298,17 @@ impl Drop for DownloadLock {
     }
 }
 
-pub(crate) fn try_lock(data_root: &Path) -> Result<Option<DownloadLock>> {
+pub(crate) fn asset_lock_path(data_root: &Path, asset_id: &str) -> Result<PathBuf> {
+    if !safe_relative_path(asset_id, false) || asset_id.contains(['/', '\\', '.']) {
+        anyhow::bail!("unsafe runtime asset id for lock: {asset_id}");
+    }
+    Ok(root(data_root).join(format!(".download.{asset_id}.lock")))
+}
+
+pub(crate) fn try_lock_asset(data_root: &Path, asset_id: &str) -> Result<Option<DownloadLock>> {
     let dir = root(data_root);
     std::fs::create_dir_all(&dir)?;
-    let path = dir.join(LOCK_FILE);
+    let path = asset_lock_path(data_root, asset_id)?;
     for _ in 0..2 {
         let token = format!("{:016x}", fastrand::u64(..));
         match std::fs::OpenOptions::new()
@@ -230,7 +323,7 @@ pub(crate) fn try_lock(data_root: &Path) -> Result<Option<DownloadLock>> {
                 return Ok(Some(DownloadLock { path, token }));
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                if lock_is_stale(data_root) {
+                if lock_is_stale_for_asset(data_root, asset_id) {
                     let _ = std::fs::remove_file(&path);
                     continue;
                 }
@@ -242,36 +335,75 @@ pub(crate) fn try_lock(data_root: &Path) -> Result<Option<DownloadLock>> {
     Ok(None)
 }
 
-pub(crate) fn lock_held(data_root: &Path) -> bool {
-    root(data_root).join(LOCK_FILE).exists() && !lock_is_stale(data_root)
+pub(crate) fn lock_held_for_asset(data_root: &Path, asset_id: &str) -> bool {
+    let Ok(path) = asset_lock_path(data_root, asset_id) else {
+        return false;
+    };
+    path.exists() && !lock_is_stale_for_asset(data_root, asset_id)
 }
 
-fn lock_is_stale(data_root: &Path) -> bool {
+fn lock_is_stale_for_asset(data_root: &Path, asset_id: &str) -> bool {
+    let Ok(path) = asset_lock_path(data_root, asset_id) else {
+        return true;
+    };
+    let Ok(modified) = std::fs::metadata(&path).and_then(|meta| meta.modified()) else {
+        return true;
+    };
+    SystemTime::now()
+        .duration_since(modified)
+        .map(|age| age > STALE_AFTER)
+        .unwrap_or(false)
+}
+
+/// Removes orphaned temporary `.tgz` tarballs and `.staging` directories left
+/// behind by crashed downloads, skipping any asset whose lock is currently held.
+pub(crate) fn cleanup_orphaned_staging(data_root: &Path) -> usize {
     let dir = root(data_root);
-    let newest = [dir.join(LOCK_FILE), dir.join(PROGRESS_FILE)]
-        .iter()
-        .filter_map(|path| {
-            std::fs::metadata(path)
-                .and_then(|metadata| metadata.modified())
-                .ok()
-        })
-        .max();
-    match newest {
-        Some(time) => SystemTime::now()
-            .duration_since(time)
-            .map(|age| age > STALE_AFTER)
-            .unwrap_or(false),
-        None => true,
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if !name_str.starts_with('.') {
+            continue;
+        }
+        let is_tgz = name_str.ends_with(".tgz");
+        let is_staging = name_str.ends_with(".staging");
+        if !is_tgz && !is_staging {
+            continue;
+        }
+        // Naming convention in download.rs: `.{asset_id}-{rand16}.tgz` / `.staging`
+        let trimmed = name_str.trim_start_matches('.');
+        let asset_id = trimmed.split('-').next().unwrap_or_default();
+        if !asset_id.is_empty() && lock_held_for_asset(data_root, asset_id) {
+            continue;
+        }
+        let path = entry.path();
+        let result = if is_staging && path.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        if result.is_ok() {
+            removed += 1;
+        }
     }
+    removed
 }
 
-pub(crate) fn remove_other_versions(data_root: &Path, spec: &AssetSpec) {
-    let dir = root(data_root).join(spec.id);
+pub(crate) fn remove_other_versions_except(
+    data_root: &Path,
+    asset_id: &str,
+    keep_dir_name: &str,
+) {
+    let dir = root(data_root).join(asset_id);
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return;
     };
     for entry in entries.flatten() {
-        if entry.file_name().to_string_lossy() != spec.dir_name {
+        if entry.file_name().to_string_lossy() != keep_dir_name {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }

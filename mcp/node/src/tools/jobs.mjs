@@ -771,7 +771,7 @@ export function registerJobTools(server, client, registry) {
     {
       name: "retainpdf_resume_or_rerun_job",
       description:
-        "Resume a failed/interrupted job from reusable artifacts (action='resume') or rerun from scratch (action='rerun').",
+        "Resume a failed/interrupted job from reusable artifacts (action='resume') or rerun from the latest reusable checkpoint — e.g. in-place rerender when translations exist, or derived resume from normalized OCR (action='rerun'). For a full from-scratch rerun bypassing OCR and translation caches, call retainpdf_retry_stage with stage='ocr', create_new_job=true, force_full_reprocess=true.",
       inputSchema: {
         type: "object",
         properties: {

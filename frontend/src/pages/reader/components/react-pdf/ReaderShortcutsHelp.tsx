@@ -5,10 +5,11 @@ import { Keyboard } from "lucide-react";
 
 const SHORTCUT_GROUPS: { title: string; items: { keys: string; desc: string }[] }[] = [
   {
-    title: "翻页",
+    title: "浏览与翻页",
     items: [
-      { keys: "J · ↓ · PgDn", desc: "下一页" },
-      { keys: "K · ↑ · PgUp", desc: "上一页" },
+      { keys: "↑ / ↓", desc: "平滑滚动" },
+      { keys: "J · PgDn", desc: "下一页" },
+      { keys: "K · PgUp", desc: "上一页" },
       { keys: "Home / End", desc: "首页 / 末页" },
       { keys: "点底栏页码", desc: "输入页码跳转" },
     ],
@@ -16,7 +17,8 @@ const SHORTCUT_GROUPS: { title: string; items: { keys: string; desc: string }[] 
   {
     title: "缩放",
     items: [
-      { keys: "+ / −", desc: "放大 / 缩小" },
+      { keys: "Ctrl + 滚轮", desc: "平滑缩放" },
+      { keys: "+ / −", desc: "放大 / 缩小（最高 250%）" },
       { keys: "0", desc: "重置为模式默认" },
       { keys: "点百分比", desc: "重置为模式默认" },
     ],

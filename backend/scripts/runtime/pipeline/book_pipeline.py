@@ -20,8 +20,10 @@ from services.translation.public import resolve_page_range
 from services.translation.public import write_translation_debug_index
 from services.translation.public import write_translation_diagnostics
 from services.translation.public import GlossaryEntry
+from services.translation.public import allow_partial_export_from_options
 from services.translation.public import blocking_untranslated_items
 from services.translation.public import enforce_no_blocking_review_errors
+from services.translation.public import run_export_gate
 
 
 def run_book_pipeline(
@@ -117,15 +119,14 @@ def run_book_pipeline(
     translated_items_total = translation_summary["translated_items"]
     for page_summary in translation_summary["summaries"]:
         print(f"page {page_summary['page_idx'] + 1}: translated {page_summary['translated_items']}/{page_summary['total_items']}")
-    blocking_untranslated = blocking_untranslated_items(translation_summary["translated_pages_map"])
-    if blocking_untranslated:
-        preview = ", ".join(
-            f"p{int(item['page_idx']) + 1}:{item['item_id']}:{item['reason']}"
-            for item in blocking_untranslated[:8]
-        )
-        raise RuntimeError(
-            f"translation export gate blocked: unresolved_translation_count={len(blocking_untranslated)} preview={preview}"
-        )
+    allow_partial_export = allow_partial_export_from_options(translation_options)
+    export_gate = run_export_gate(
+        translation_summary,
+        job_id=str((invocation or {}).get("job_id", "") or output_dir.parent.name),
+        translations_dir=output_dir,
+        artifacts_dir=output_dir.parent / ARTIFACTS_DIR_NAME,
+        allow_partial_export=allow_partial_export,
+    )
     enforce_no_blocking_review_errors(translation_summary.get("translation_review"))
 
     render_prewarm_manifest_path = prewarm_manifest_path_from_artifacts_dir(output_dir.parent / ARTIFACTS_DIR_NAME)
@@ -210,6 +211,9 @@ def run_book_pipeline(
         ),
         "translation_timeout_attempts": diagnostics_summary.get("request_counts", {}).get("timeout_attempts", 0),
         "translation_retrying_items": diagnostics_summary.get("retry_summary", {}).get("retrying_request_labels", 0),
+        "translation_allow_partial_export": allow_partial_export,
+        "translation_partial_export": bool(export_gate.get("partial_export")),
+        "translation_partial_export_path": str(export_gate.get("partial_export_path", "") or ""),
         "invocation": translation_summary.get("invocation", invocation or {}),
     }
 

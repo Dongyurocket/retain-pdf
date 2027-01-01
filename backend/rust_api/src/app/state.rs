@@ -5,6 +5,7 @@ use anyhow::Result;
 use tokio::sync::{Mutex, RwLock, Semaphore};
 use tracing::warn;
 
+use super::instance_lock::generate_runtime_id;
 use super::state_recovery::reconcile_stale_running_jobs;
 use crate::config::AppConfig;
 use crate::db::Db;
@@ -16,14 +17,25 @@ pub struct AppState {
     pub downloads_lock: Arc<Mutex<()>>,
     pub canceled_jobs: Arc<RwLock<HashSet<String>>>,
     pub job_slots: Arc<Semaphore>,
+    pub runtime_id: String,
 }
 
 pub fn build_state(config: Arc<AppConfig>) -> Result<AppState> {
+    build_state_with_runtime_id(config, generate_runtime_id())
+}
+
+pub fn build_state_with_runtime_id(config: Arc<AppConfig>, runtime_id: String) -> Result<AppState> {
     let db = Arc::new(Db::new(
         config.jobs_db_path.clone(),
         config.data_root.clone(),
     ));
     db.init()?;
+    let cleared_deleting = db.clear_stale_deleting_documents()?;
+    if cleared_deleting > 0 {
+        warn!(
+            "startup cleanup cleared {cleared_deleting} stale deleting_documents lock(s)"
+        );
+    }
     let cleaned_legacy_workflows = db.cleanup_legacy_workflows()?;
     if cleaned_legacy_workflows > 0 {
         warn!(
@@ -31,6 +43,11 @@ pub fn build_state(config: Arc<AppConfig>) -> Result<AppState> {
         );
     }
     reconcile_stale_running_jobs(config.as_ref(), db.as_ref())?;
+    let runtime_id = if runtime_id.trim().is_empty() {
+        generate_runtime_id()
+    } else {
+        runtime_id.trim().to_string()
+    };
 
     Ok(AppState {
         config: config.clone(),
@@ -38,6 +55,7 @@ pub fn build_state(config: Arc<AppConfig>) -> Result<AppState> {
         downloads_lock: Arc::new(Mutex::new(())),
         canceled_jobs: Arc::new(RwLock::new(HashSet::new())),
         job_slots: Arc::new(Semaphore::new(config.max_running_jobs)),
+        runtime_id,
     })
 }
 
@@ -478,5 +496,100 @@ mod tests {
             )
             .expect("payload json");
         assert!(payload_json.contains("\"workflow\":\"book\""));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn build_state_does_not_terminate_unregistered_process_and_reports_unterminated() {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let fs = TestStateFs::new("win-unregistered-pid");
+        let db = fs.db();
+        db.init().expect("init db");
+
+        let mut child = Command::new("cmd")
+            .args(["/C", "ping -n 30 127.0.0.1 >nul"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .expect("spawn unrelated sleeping process");
+        let pid = child.id();
+        crate::job_runner::unregister_worker_creation_time_for_test(pid);
+
+        // Legacy running job with pid but NO persisted pid_created_at (unregistered).
+        let mut stale = sample_running_job("job-unregistered-pid", Some(pid));
+        stale.pid_created_at = None;
+        db.save_job(&stale).expect("save stale job");
+
+        let state = build_state(fs.config()).expect("build state");
+        // The unrelated sleeping process MUST NOT have been terminated!
+        assert!(
+            child.try_wait().expect("check child").is_none(),
+            "build_state must NEVER terminate an unregistered live process on Windows"
+        );
+
+        let job = state.db.get_job("job-unregistered-pid").expect("get job");
+        assert_eq!(job.status, JobStatusKind::Failed);
+        assert_eq!(
+            job.failure.as_ref().map(|f| f.category.as_str()),
+            Some("worker_orphaned_unterminated")
+        );
+        let err_text = job.error.as_deref().unwrap_or("");
+        assert!(
+            !err_text.contains("已终止该进程"),
+            "state_recovery must not report failed termination as terminated: {err_text}"
+        );
+        assert!(err_text.contains("未自动终止"));
+
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn build_state_restores_persisted_pid_created_at_and_terminates_verified_orphan() {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let fs = TestStateFs::new("win-verified-orphan-pid");
+        let db = fs.db();
+        db.init().expect("init db");
+
+        let mut child = Command::new("cmd")
+            .args(["/C", "ping -n 30 127.0.0.1 >nul"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .expect("spawn orphaned worker");
+        let pid = child.id();
+        let created_at =
+            crate::job_runner::query_process_creation_time(pid).expect("process creation time");
+        // Clear in-memory registry to simulate a fresh backend restart.
+        crate::job_runner::unregister_worker_creation_time_for_test(pid);
+
+        let mut stale = sample_running_job("job-verified-orphan", Some(pid));
+        stale.pid_created_at = Some(created_at);
+        db.save_job(&stale).expect("save stale job with creation time");
+
+        let state = build_state(fs.config()).expect("build state");
+        let _ = child.wait();
+        assert!(
+            !crate::job_runner::worker_process_exists(pid),
+            "verified orphaned worker with matching persisted pid_created_at must be terminated"
+        );
+        let job = state.db.get_job("job-verified-orphan").expect("get job");
+        assert_eq!(job.status, JobStatusKind::Failed);
+        assert_eq!(job.pid, None);
+        assert_eq!(job.pid_created_at, None);
+        assert_eq!(
+            job.failure.as_ref().map(|f| f.category.as_str()),
+            Some("worker_orphaned_after_restart")
+        );
+        assert!(job
+            .error
+            .as_deref()
+            .is_some_and(|detail| detail.contains("已终止该进程")));
+        crate::job_runner::unregister_worker_creation_time_for_test(pid);
     }
 }

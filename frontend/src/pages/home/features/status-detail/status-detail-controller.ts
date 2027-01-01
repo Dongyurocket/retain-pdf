@@ -83,6 +83,11 @@ export interface StatusDetailControllerDeps {
   jobActionResolver?: JobActionResolver;
 }
 
+export interface OpenStatusDetailOptions {
+  jobId?: string;
+  fallbackJob?: Record<string, unknown> | null;
+}
+
 export function createStatusDetailController({
   runtimePort,
   apiPrefix,
@@ -102,9 +107,168 @@ export function createStatusDetailController({
   dialogStore,
   jobActionResolver = resolveJobActions,
 }: StatusDetailControllerDeps) {
-  function getCurrentJobId() {
-    return runtimePort.currentJobId();
+  // 显式目标任务隔离态：打开历史书/非全局运行书 B 的二级详情时，
+  // 绝不读取或覆盖全局正在运行的书 A 的 runtimePort / statusCard。
+  let explicitTargetJobId = "";
+  let isolatedJobId = "";
+  let isolatedJobSnapshot: Record<string, unknown> | null = null;
+  let isolatedEventsPayload: EventsPayload | null = null;
+  let isolatedResumePlan: unknown = null;
+  let isolatedFinishedAtFallback = "";
+
+  function normalizeTargetJobId(raw: unknown): string {
+    const id = `${raw || ""}`.trim();
+    return id && !id.startsWith("doc:") ? id : "";
   }
+
+  function getCurrentJobId() {
+    return explicitTargetJobId || `${runtimePort.currentJobId() || ""}`.trim();
+  }
+
+  function isGlobalRuntimeJob(jobId = getCurrentJobId()) {
+    const normalized = normalizeTargetJobId(jobId);
+    if (!normalized) return false;
+    return runtimePort.isCurrentJob(normalized);
+  }
+
+  function setIsolatedFallback(jobId: string, fallbackJob?: Record<string, unknown> | null) {
+    const normalized = normalizeTargetJobId(jobId);
+    const sameIsolated = normalized && isolatedJobId === normalized;
+    if (!sameIsolated) {
+      isolatedJobId = normalized;
+      isolatedEventsPayload = null;
+      isolatedResumePlan = null;
+    }
+    if (fallbackJob && typeof fallbackJob === "object") {
+      const candidate: Record<string, unknown> = {
+        ...fallbackJob,
+        job_id: normalizeTargetJobId((fallbackJob as Record<string, unknown>).job_id) || normalized,
+      };
+      if (!sameIsolated || !isolatedJobSnapshot) {
+        isolatedJobSnapshot = candidate;
+      }
+      const timestamps = (candidate.timestamps as Record<string, unknown> | undefined) || {};
+      isolatedFinishedAtFallback = `${
+        candidate.finished_at
+        || candidate.updated_at
+        || timestamps.finished_at
+        || ""
+      }`.trim();
+    } else if (!sameIsolated) {
+      isolatedJobSnapshot = normalized ? { job_id: normalized } : null;
+      isolatedFinishedAtFallback = "";
+    }
+  }
+
+  function resetIsolatedState() {
+    isolatedJobId = "";
+    isolatedJobSnapshot = null;
+    isolatedEventsPayload = null;
+    isolatedResumePlan = null;
+    isolatedFinishedAtFallback = "";
+  }
+
+  const scopedRuntimePort = {
+    currentJobId() {
+      return getCurrentJobId();
+    },
+    isCurrentJob(jobId: string) {
+      return getCurrentJobId() === normalizeTargetJobId(jobId);
+    },
+    isGlobalJob(jobId: string) {
+      return isGlobalRuntimeJob(jobId);
+    },
+    currentJobSnapshot() {
+      const jobId = getCurrentJobId();
+      if (!jobId) return null;
+      if (isGlobalRuntimeJob(jobId)) {
+        return runtimePort.currentJobSnapshot();
+      }
+      return isolatedJobId === jobId ? isolatedJobSnapshot : { job_id: jobId };
+    },
+    currentRenderContext(jobId: string) {
+      const normalized = normalizeTargetJobId(jobId);
+      if (normalized && isGlobalRuntimeJob(normalized)) {
+        return runtimePort.currentRenderContext(normalized);
+      }
+      return {
+        jobId: normalized,
+        job: isolatedJobId === normalized ? (isolatedJobSnapshot || { job_id: normalized }) : { job_id: normalized },
+        events: isolatedJobId === normalized ? isolatedEventsPayload : null,
+      };
+    },
+    currentJobFinishedAt() {
+      const jobId = getCurrentJobId();
+      if (jobId && isGlobalRuntimeJob(jobId)) {
+        return runtimePort.currentJobFinishedAt();
+      }
+      return isolatedJobId === jobId ? isolatedFinishedAtFallback : "";
+    },
+    rerunContext() {
+      const jobId = getCurrentJobId();
+      if (jobId && isGlobalRuntimeJob(jobId)) {
+        return runtimePort.rerunContext();
+      }
+      return {
+        job: isolatedJobId === jobId ? isolatedJobSnapshot : (jobId ? { job_id: jobId } : null),
+        resumePlan: isolatedJobId === jobId ? isolatedResumePlan : null,
+      };
+    },
+    applyOverviewPayload({
+      payload,
+      eventsPayload = null,
+      diagnosticsPayload = null,
+      resumePlan = null,
+      fallbackJobId = "",
+    }: {
+      payload?: JobLike | JobPayload | Record<string, unknown> | null;
+      eventsPayload?: EventsPayload | null;
+      diagnosticsPayload?: unknown;
+      resumePlan?: unknown;
+      fallbackJobId?: string;
+    } = {}) {
+      const resolvedId = normalizeTargetJobId((payload as Record<string, unknown> | null)?.job_id)
+        || normalizeTargetJobId(fallbackJobId)
+        || getCurrentJobId();
+      if (resolvedId && isGlobalRuntimeJob(resolvedId)) {
+        return runtimePort.applyOverviewPayload({
+          payload,
+          eventsPayload,
+          diagnosticsPayload,
+          resumePlan,
+          fallbackJobId: resolvedId,
+        });
+      }
+      // 历史书/非全局任务：构建独立只读快照，绝不写入全局 currentJobPort / secondaryResourcePort。
+      const baseJob = payload && typeof payload === "object"
+        ? { ...(payload as Record<string, unknown>) }
+        : { ...(isolatedJobSnapshot || {}) };
+      const mergedJob: Record<string, unknown> = {
+        ...baseJob,
+        job_id: resolvedId,
+        ...(diagnosticsPayload ? { diagnostics: diagnosticsPayload } : {}),
+      };
+      isolatedJobId = resolvedId;
+      isolatedJobSnapshot = mergedJob;
+      isolatedEventsPayload = eventsPayload;
+      isolatedResumePlan = resumePlan;
+      const timestamps = (mergedJob.timestamps as Record<string, unknown> | undefined) || {};
+      isolatedFinishedAtFallback = `${
+        mergedJob.finished_at
+        || mergedJob.updated_at
+        || timestamps.finished_at
+        || isolatedFinishedAtFallback
+        || ""
+      }`.trim();
+      return {
+        jobId: resolvedId,
+        job: mergedJob,
+        events: eventsPayload,
+        diagnostics: diagnosticsPayload,
+        resumePlan,
+      };
+    },
+  };
 
   // ---- resume/rerun(resume-actions.js 保留;resumeViewPort 换 store 驱动,
   //      不再走 view.js 的 dialogComponent() DOM 查询) ----
@@ -118,7 +282,7 @@ export function createStatusDetailController({
 
   function syncRerunAction(statusText = "") {
     return syncRerunActionState({
-      ...runtimePort.rerunContext(),
+      ...scopedRuntimePort.rerunContext(),
       statusText,
       viewPort: resumeViewPort,
       resolveActions: jobActionResolver,
@@ -127,7 +291,7 @@ export function createStatusDetailController({
 
   async function rerunCurrentJob() {
     await rerunCurrentJobAction({
-      rerunContext: runtimePort.rerunContext(),
+      rerunContext: scopedRuntimePort.rerunContext(),
       rerunJob,
       setText,
       startPolling,
@@ -146,7 +310,7 @@ export function createStatusDetailController({
     if (!job) {
       return;
     }
-    const finishedAtFallback = runtimePort.currentJobFinishedAt();
+    const finishedAtFallback = scopedRuntimePort.currentJobFinishedAt();
     const snapshot = buildStatusDetailSnapshot(job, eventsPayload, {
       durationOptions: { finishedAtFallback },
     });
@@ -163,7 +327,7 @@ export function createStatusDetailController({
   }
 
   const overviewTab = createStatusDetailOverviewCoordinator({
-    runtimePort,
+    runtimePort: scopedRuntimePort,
     apiPrefix,
     fetchJobPayload,
     fetchJobEvents,
@@ -252,19 +416,50 @@ export function createStatusDetailController({
     }
   }
 
-  // ---- 对外统一入口(蓝图 §1:ResultActions.jsx 的 #status-detail-btn 直调
-  //      openStatusDetailDialog("overview"),不是事件分发) ----
-  function activateDetailTab(name = "overview") {
-    dialogStore.open({ activeTab: name });
-    if (name === "translation") {
-      void ensureTranslationData();
-      return;
+  function applyTargetJob(options?: OpenStatusDetailOptions | string) {
+    if (options === undefined) {
+      return false;
     }
-    void ensureOverviewData();
+    const requestedJobId = typeof options === "string"
+      ? normalizeTargetJobId(options)
+      : normalizeTargetJobId(options.jobId);
+    const fallbackJob = typeof options === "object" && options !== null
+      ? options.fallbackJob || null
+      : null;
+    const previousJobId = getCurrentJobId();
+    explicitTargetJobId = requestedJobId;
+    const nextJobId = getCurrentJobId();
+    const changed = previousJobId !== nextJobId;
+
+    if (nextJobId && !isGlobalRuntimeJob(nextJobId)) {
+      setIsolatedFallback(nextJobId, fallbackJob);
+    } else if (!nextJobId || isGlobalRuntimeJob(nextJobId)) {
+      resetIsolatedState();
+    }
+
+    if (changed) {
+      store.actions.resetOverview();
+      store.actions.resetTranslation();
+      dataPort.reset(nextJobId);
+    }
+    return changed;
   }
 
-  function openStatusDetailDialog(tabName = "overview") {
-    activateDetailTab(tabName);
+  // ---- 对外统一入口(蓝图 §1:ResultActions.jsx 的 #status-detail-btn 直调
+  //      openStatusDetailDialog("overview"),嵌入卡传 { jobId, fallbackJob }) ----
+  function activateDetailTab(name = "overview", options?: OpenStatusDetailOptions | string) {
+    const jobChanged = applyTargetJob(options);
+    dialogStore.open({ activeTab: name });
+    if (name === "translation") {
+      void ensureTranslationData({ force: jobChanged });
+      return;
+    }
+    void ensureOverviewData({ force: jobChanged });
+  }
+
+  function openStatusDetailDialog(tabName = "overview", options?: OpenStatusDetailOptions | string) {
+    const normalizedOptions = options === undefined ? { jobId: "" } : options;
+    activateDetailTab(tabName, normalizedOptions);
   }
 
   function buildDetailPageUrl(jobId: string) {
@@ -283,6 +478,7 @@ export function createStatusDetailController({
     replayCurrentItem,
     rerunCurrentJob,
     syncRerunAction,
+    getCurrentJobId,
   };
 }
 

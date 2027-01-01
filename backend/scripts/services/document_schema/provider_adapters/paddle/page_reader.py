@@ -16,6 +16,7 @@ def build_page_context(
     page_index: int,
     page_meta: dict,
     preprocessed_image: str,
+    page_count: int | None = None,
 ) -> PaddlePageContext:
     pruned = page_payload.get("prunedResult") or {}
     parsing_res_list = pruned.get("parsing_res_list") or []
@@ -24,6 +25,7 @@ def build_page_context(
     markdown_text = str(markdown.get("text", "") or "")
     markdown_images = dict(markdown.get("images", {}) or {})
     page_width = float(page_meta.get("width", pruned.get("width", 0)) or 0)
+    page_height = float(page_meta.get("height", pruned.get("height", 0)) or 0)
     repaired_parsing_res_list = list(parsing_res_list)
     repair_metadata = {}
     repair_summary = {
@@ -32,7 +34,12 @@ def build_page_context(
         "body_repair_block_count": 0,
     }
     source_index = page_meta.get("source_page_index", page_index)
-    repaired_classified_kinds = classify_page_blocks(repaired_parsing_res_list, page_index=source_index)
+    repaired_classified_kinds = classify_page_blocks(
+        repaired_parsing_res_list,
+        page_index=source_index,
+        page_count=page_count,
+        page_height=page_height,
+    )
     column_signals = analyze_page_column_signals(
         parsing_res_list=repaired_parsing_res_list,
         page_width=page_width,
@@ -60,12 +67,14 @@ def build_page_spec(
     page_index: int,
     page_meta: dict,
     preprocessed_image: str,
+    page_count: int | None = None,
 ) -> NormalizedPageSpec:
     page_context = build_page_context(
         page_payload=page_payload,
         page_index=page_index,
         page_meta=page_meta,
         preprocessed_image=preprocessed_image,
+        page_count=page_count,
     )
     blocks = [
         build_block_record(

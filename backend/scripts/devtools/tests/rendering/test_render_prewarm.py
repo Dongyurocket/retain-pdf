@@ -411,7 +411,9 @@ def test_render_plan_persists_sync_overlay_source_cleanup_for_next_render() -> N
             "services.rendering.workflow.executor.run_overlay_render",
             side_effect=_fake_overlay,
         ):
-            pages = execute_render_plan(
+            from services.rendering.workflow.executor import execute_render_plan_with_diagnostics
+
+            pages, diagnostics = execute_render_plan_with_diagnostics(
                 render_plan=render_plan,
                 output_pdf_path=output_pdf,
                 start_page=0,
@@ -422,7 +424,6 @@ def test_render_plan_persists_sync_overlay_source_cleanup_for_next_render() -> N
             )
 
         assert pages == 1
-        diagnostics = dict(getattr(execute_render_plan, "last_render_diagnostics", {}) or {})
         assert diagnostics["bbox_text_strip_candidate_source"] == "manifest"
         assert diagnostics["bbox_text_strip_candidate_pages"] > 0
 

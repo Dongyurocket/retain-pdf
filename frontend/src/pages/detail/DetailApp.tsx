@@ -47,10 +47,17 @@ import {
 } from "./external.js";
 
 const JOB_EVENTS_PAGE_SIZE = 200;
+const DETAIL_POLL_INTERVAL_MS = 5000;
+const TERMINAL_JOB_STATUSES = new Set(["succeeded", "failed", "canceled", "cancelled"]);
 
 function eventsStatusText(payload) {
   const count = Array.isArray(payload?.items) ? payload.items.length : 0;
   return count > 0 ? `全部事件 · ${count} 条` : "全部事件";
+}
+
+function isDetailJobTerminal(job: any): boolean {
+  const status = `${job?.status || ""}`.trim().toLowerCase();
+  return TERMINAL_JOB_STATUSES.has(status);
 }
 
 export function DetailApp({
@@ -73,6 +80,8 @@ export function DetailApp({
   const [eventsPayload, setEventsPayload] = useState(null);
   const [eventsStatus, setEventsStatus] = useState("尚未加载");
   const [openEventsText, setOpenEventsText] = useState("按需加载");
+  const [refreshing, setRefreshing] = useState(false);
+  const refreshInFlightRef = useRef(false);
 
   // 旧 view.js setDetailText 语义:value ?? "-"
   const setText = useCallback((id, value) => {
@@ -88,6 +97,73 @@ export function DetailApp({
     (id, fallback = "-") => (Object.hasOwn(texts, id) ? texts[id] : fallback),
     [texts],
   );
+
+  const loadDetailSnapshot = useCallback(async ({ loadMarkdown = false, invalidateEvents = false } = {}) => {
+    const state = pageStateRef.current;
+    const jobId = getJobId();
+    if (!jobId) {
+      setText("detail-head-note", "缺少 job_id，请通过 detail.html?job_id=... 打开。");
+      return null;
+    }
+    if (invalidateEvents) {
+      state.eventsPayload = null;
+      state.eventsLoadingPromise = null;
+      setEventsPayload(null);
+      setEventsStatus("尚未加载");
+      setOpenEventsText("按需加载");
+    }
+    setText("detail-job-id", jobId);
+    setText("detail-head-note", configPort.detailShareNote());
+
+    const {
+      diagnosticsPayload,
+      manifestPayload,
+      payloadRaw,
+      resumePlan,
+    } = await dataPort.loadOverview(jobId);
+    const nextJob = normalizeJobPayload(payloadRaw);
+    renderJobDetailOverview({
+      diagnosticsPayload,
+      job: nextJob,
+      manifestPayload,
+      resumePlan,
+      setActionLink,
+      setEventsStatus,
+      setText,
+      state,
+    });
+    setJob(nextJob);
+    setDiagnostics(diagnosticsPayload);
+    setManifest(manifestPayload);
+
+    if (loadMarkdown) {
+      await loadAndRenderMarkdownFlow({
+        fetchProtected: dataPort.fetchProtected,
+        job: nextJob,
+        jobId,
+        loadMarkdownPayload: dataPort.loadMarkdownPayload,
+        markdownImageUrls: state.markdownImageUrls,
+        setActionLink,
+        setText,
+        state,
+      });
+    }
+    return nextJob;
+  }, [configPort, dataPort, getJobId, setActionLink, setText]);
+
+  const handleManualRefresh = useCallback(async () => {
+    if (refreshInFlightRef.current) return;
+    refreshInFlightRef.current = true;
+    setRefreshing(true);
+    try {
+      await loadDetailSnapshot({ loadMarkdown: true, invalidateEvents: true });
+    } catch (error) {
+      setText("detail-head-note", error?.message || String(error));
+    } finally {
+      refreshInFlightRef.current = false;
+      setRefreshing(false);
+    }
+  }, [loadDetailSnapshot, setText]);
 
   // 页面加载编排:旧 index.js initializePage 的 hooks 重建
   const startedRef = useRef(false);
@@ -106,53 +182,39 @@ export function DetailApp({
       resumePort,
       setText,
     });
-    (async () => {
-      const jobId = getJobId();
-      if (!jobId) {
-        setText("detail-head-note", "缺少 job_id，请通过 detail.html?job_id=... 打开。");
-        return;
-      }
-      setText("detail-job-id", jobId);
-      setText("detail-head-note", configPort.detailShareNote());
-
-      const {
-        diagnosticsPayload,
-        manifestPayload,
-        payloadRaw,
-        resumePlan,
-      } = await dataPort.loadOverview(jobId);
-      const nextJob = normalizeJobPayload(payloadRaw);
-      renderJobDetailOverview({
-        diagnosticsPayload,
-        job: nextJob,
-        manifestPayload,
-        resumePlan,
-        setActionLink,
-        setEventsStatus,
-        setText,
-        state,
-      });
-      setJob(nextJob);
-      setDiagnostics(diagnosticsPayload);
-      setManifest(manifestPayload);
-
-      await loadAndRenderMarkdownFlow({
-        fetchProtected: dataPort.fetchProtected,
-        job: nextJob,
-        jobId,
-        loadMarkdownPayload: dataPort.loadMarkdownPayload,
-        markdownImageUrls: state.markdownImageUrls,
-        setActionLink,
-        setText,
-        state,
-      });
-    })().catch((error) => {
+    loadDetailSnapshot({ loadMarkdown: true, invalidateEvents: false }).catch((error) => {
       // 旧 createPageRuntime onError 语义:初始化异常写入头部提示
       setText("detail-head-note", error.message || String(error));
     });
     // 只在挂载时执行一次;端口在页面生命周期内不变
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // 非终态任务低频自动轮询（5s），进入终态自动停止并失效旧事件流缓存
+  useEffect(() => {
+    if (!job?.job_id || isDetailJobTerminal(job)) {
+      return undefined;
+    }
+    let cancelled = false;
+    const timer = window.setInterval(async () => {
+      if (cancelled || refreshInFlightRef.current) return;
+      refreshInFlightRef.current = true;
+      try {
+        const next = await loadDetailSnapshot({ loadMarkdown: false, invalidateEvents: true });
+        if (!cancelled && next && isDetailJobTerminal(next)) {
+          await loadDetailSnapshot({ loadMarkdown: true, invalidateEvents: true });
+        }
+      } catch {
+        // 轮询失败静默等待下一周期或手动刷新
+      } finally {
+        refreshInFlightRef.current = false;
+      }
+    }, DETAIL_POLL_INTERVAL_MS);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [job, loadDetailSnapshot]);
 
   // 旧 modal-bindings.js:Escape 关闭全部模态框。
   //
@@ -305,7 +367,13 @@ export function DetailApp({
   return (
     <>
       <main className="detail-page">
-        <DetailHeader t={t} links={links} onProtectedDownload={handleProtectedDownload} />
+        <DetailHeader
+          t={t}
+          links={links}
+          onProtectedDownload={handleProtectedDownload}
+          onRefresh={handleManualRefresh}
+          refreshing={refreshing}
+        />
         <section className="detail-grid">
           <JobSummaryCard title="运行信息">
             <MetaRow label="当前阶段" id="detail-runtime-current-stage" value={t("detail-runtime-current-stage")} />

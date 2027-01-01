@@ -113,23 +113,24 @@ function renderOptionField(provider, option, savedValue, optionInputRef, onReset
   );
 }
 
-export function OcrProviderPanels() {
+export function OcrProviderPanels({ active = true }: { active?: boolean } = {}) {
   const { credentials, view, handlers, tokenInputRef, optionInputRef } = useCredentialsController();
   const activeProvider = credentials.ocrProvider;
   const [discovered, setDiscovered] = useState<any[]>([]);
   const [draft, setDraft] = useState<Record<string, any>>({});
-  const capability = useCapabilities();
+  const capability = useCapabilities(active);
   // The optional asset only matters while scan_ocr is not ready; a Python ABI
   // mismatch cannot be repaired by downloading the bundle for another ABI.
-  const scanInstallEligible = capability.capabilities !== null && !capability.scanOcrInstalled
+  const scanInstallEligible = active && capability.capabilities !== null && !capability.scanOcrInstalled
     && capability.scanOcrReason !== "python_abi_mismatch";
   const scanReady = capability.capabilities ? capability.scanOcrInstalled : null;
   const scanOcrReason = capability.scanOcrReason;
   useEffect(() => {
+    if (!active) return undefined;
     let cancelled = false;
     fetchOcrProviders().then((items) => { if (!cancelled) setDiscovered(items); }).catch(() => {});
     return () => { cancelled = true; };
-  }, []);
+  }, [active]);
   // The immutable store deep-copies snapshots even for validation-only updates.
   // Compare saved content so editing a model/option does not erase its own draft.
   const savedOptionsKey = JSON.stringify(credentials.ocrOptions);
@@ -231,6 +232,18 @@ export function OcrProviderPanels() {
                       onInput={() => handlers?.resetOcrValidation?.(provider.id)}
                     />
                   </span>
+                  {provider.runtimeConfigKey ? (
+                    <button
+                      id={`browser-${provider.id}-token-clear-btn`}
+                      type="button"
+                      className="app-button secondary"
+                      data-clear-credential={provider.runtimeConfigKey}
+                      title="显式清空已保存令牌（含无法解密的旧密文）"
+                      onClick={() => void handlers?.clearCredential?.(provider.runtimeConfigKey)}
+                    >
+                      清空
+                    </button>
+                  ) : null}
                   <a className="credential-card-link" href={provider.docsUrl} target="_blank" rel="noopener noreferrer">
                     {provider.docsLabel}
                   </a>

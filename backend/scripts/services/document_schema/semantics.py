@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import os
 
+
+TRANSLATE_ACADEMIC_FOOTNOTES_ENV = "RETAIN_TRANSLATE_ACADEMIC_FOOTNOTES"
 CAPTION_TAGS = {"caption", "figure_caption", "image_caption", "table_caption", "table_footnote", "image_footnote"}
 FOOTNOTE_TAGS = {"footnote", "image_footnote", "table_footnote", "vision_footnote"}
 REFERENCE_HEADING_TAGS = {"reference_heading"}
@@ -83,6 +86,36 @@ def is_caption_like_block(payload: dict | None) -> bool:
         return True
     block_type = str(source.get("block_type", source.get("type", "")) or "").strip().lower()
     return block_type in CAPTION_BLOCK_TYPES
+
+
+def resolve_translate_academic_footnotes(explicit: bool | None = None) -> bool:
+    """Resolve whether ordinary page-bottom academic footnotes should be translated.
+
+    Defaults conservatively to ``False`` so existing contracts stay unchanged unless
+    explicitly enabled via parameter or ``RETAIN_TRANSLATE_ACADEMIC_FOOTNOTES=1``.
+    """
+    if explicit is not None:
+        return bool(explicit)
+    raw = str(os.environ.get(TRANSLATE_ACADEMIC_FOOTNOTES_ENV, "") or "").strip().lower()
+    return raw in {"1", "true", "yes", "on"}
+
+
+def is_ordinary_academic_footnote(payload: dict | None) -> bool:
+    """Return True for ordinary page-bottom academic footnotes (not image/table/vision footnotes)."""
+    source = payload or {}
+    sub = normalized_sub_type(source)
+    raw_type = str(
+        source.get("raw_block_type")
+        or (source.get("source") or {}).get("raw_type")
+        or source.get("block_type")
+        or source.get("type")
+        or ""
+    ).strip().lower()
+    if sub in {"image_footnote", "table_footnote"} or raw_type in {"image_footnote", "table_footnote", "vision_footnote"}:
+        return False
+    if sub == "footnote" or raw_type in {"footnote", "page_footnote"}:
+        return True
+    return layout_role(source) == "footnote" and not is_caption_like_block(source)
 
 
 def is_footnote_like_block(payload: dict | None) -> bool:

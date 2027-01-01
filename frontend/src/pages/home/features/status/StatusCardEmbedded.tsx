@@ -3,6 +3,7 @@
 // - 进度文案行右侧：仅当前选中阶段的「重新 OCR / 翻译 / 渲染」
 //   （动作与导航分离，不挤 pill、不顶乱布局）
 
+import { useState } from "react";
 import { StageFlow } from "./StageFlow.jsx";
 import { buildProgressRenderModel, type ProgressRenderModelInput } from "./progress-model.js";
 import { StatusCardIdsContext } from "./status-card-ids-context.js";
@@ -15,6 +16,7 @@ import type {
 import { APP_EVENTS } from "../../composition/external.js";
 import { FullRetry, StageRetryTools } from "./StageRetryTools.jsx";
 import { ArtifactExportPanel } from "../../../../shared/react/ArtifactExportPanel.jsx";
+import { ConfirmActionDialog } from "../../../../shared/react/ConfirmActionDialog.jsx";
 
 function resolvePercent(
   renderOptions: ProgressRenderModelInput | null | undefined,
@@ -122,19 +124,17 @@ function isRedundantDoneDetail(detail: string, value: string, title: string) {
 
 /**
  * 仅针对「当前选中阶段」返回一颗重试按钮配置。
- * - OCR：有 job 即可（不看失败）
- * - 翻译/渲染：can_retry 或 失败/成功
- * - 完成：不显示
+ * 对齐终态（succeeded / failed / canceled）与后端 canRetry 守卫：
+ * 当后端显式返回了 stageActions[stage] 时严格以 action.canRetry 为准。
  */
 function resolveSelectedRetry(options: {
   hasJob: boolean;
-  failed: boolean;
-  succeeded: boolean;
+  terminal: boolean;
   selectedFlow: string;
   stageActions: Record<string, StatusCardStageRetryAction>;
-}): { label: string; dispatchStage: string; title: string } | null {
-  const { hasJob, failed, succeeded, selectedFlow, stageActions } = options;
-  if (!hasJob) return null;
+}): { label: string; dispatchStage: string; title: string; disabled: boolean } | null {
+  const { hasJob, terminal, selectedFlow, stageActions } = options;
+  if (!hasJob || !terminal) return null;
   if (selectedFlow !== "ocr" && selectedFlow !== "translate" && selectedFlow !== "render") {
     return null;
   }
@@ -142,21 +142,20 @@ function resolveSelectedRetry(options: {
   const meta = STAGE_RETRY_META[flowKey];
   const action = resolveStageAction(stageActions, meta.actionKeys);
 
-  if (flowKey === "ocr") {
-    const enabled = Boolean(action?.canRetry) || failed || succeeded;
-    if (!enabled) return null;
+  if (action) {
+    if (!action.canRetry) return null;
     return {
-      label: action?.label || meta.label,
+      label: action.label || meta.label,
       dispatchStage: meta.dispatchStage,
-      title: action?.disabledReason || meta.label,
+      title: action.disabledReason || meta.label,
+      disabled: false,
     };
   }
-  const enabled = Boolean(action?.canRetry) || failed || succeeded;
-  if (!enabled) return null;
   return {
-    label: action?.label || meta.label,
+    label: meta.label,
     dispatchStage: meta.dispatchStage,
-    title: action?.disabledReason || meta.label,
+    title: meta.label,
+    disabled: false,
   };
 }
 
@@ -182,6 +181,7 @@ export function StatusCardEmbedded({
     idPrefix,
     fallbackItem,
   });
+  const [confirmCancelOpen, setConfirmCancelOpen] = useState(false);
 
   const {
     ids,
@@ -207,6 +207,8 @@ export function StatusCardEmbedded({
   const rawDetail = `${display?.detailText || snapshot?.detail || ""}`.trim();
   const failed = status === "failed";
   const succeeded = status === "succeeded";
+  const canceled = status === "canceled" || status === "cancelled";
+  const terminal = succeeded || failed || canceled;
   const doneStage = normalizeFlowKey(selectedForFlow) === "done"
     || normalizeFlowKey(stageKeyForFlow) === "done"
     || succeeded;
@@ -214,7 +216,7 @@ export function StatusCardEmbedded({
     ? ""
     : rawDetail;
   const showError = Boolean(display?.errorState?.showError && display?.errorState?.errorText);
-  const cancelEnabled = Boolean(snapshot?.cancelEnabled) && !succeeded && !failed;
+  const cancelEnabled = Boolean(snapshot?.cancelEnabled) && !terminal;
   const rounded = Math.round(percent);
   const rawProgressText = renderOptions
     ? (buildProgressRenderModel(renderOptions).text || "")
@@ -229,16 +231,24 @@ export function StatusCardEmbedded({
 
   const retry = resolveSelectedRetry({
     hasJob,
-    failed,
-    succeeded,
+    terminal,
     selectedFlow,
     stageActions,
   });
-  const forceRetry = selectedFlow === "ocr" && hasJob ? {
+  const ocrAction = resolveStageAction(stageActions, ["ocr"]);
+  const canForceRetry = Boolean(ocrAction ? ocrAction.canRetry : terminal);
+  const forceRetry = selectedFlow === "ocr" && hasJob && terminal ? {
     label: "彻底重跑",
     dispatchStage: "ocr",
-    title: "从 OCR 重新执行，并完全绕过 OCR 与翻译缓存",
+    disabled: !canForceRetry,
+    title: ocrAction?.disabledReason || "从 OCR 重新执行，并完全绕过 OCR 与翻译缓存",
   } : null;
+  const exportUpdatedAt = `${
+    (snapshot?.job as any)?.updated_at
+    || fallbackItem?.updated_at
+    || snapshot?.summary?.fields?.finishedAt
+    || ""
+  }`.trim();
 
   const rootClass = [
     "bd-job-status-card",
@@ -266,7 +276,7 @@ export function StatusCardEmbedded({
               className="bd-job-status-btn"
               aria-label="取消任务"
               disabled={!cancelEnabled || cancelDisabled}
-              onClick={() => cancelCurrentJob?.()}
+              onClick={() => setConfirmCancelOpen(true)}
             >
               取消
             </button>
@@ -318,7 +328,7 @@ export function StatusCardEmbedded({
                 )}
                 {retry ? <StageRetryTools stage={retry.dispatchStage} jobId={jobId} /> : null}
                 {forceRetry ? (
-                  <FullRetry jobId={jobId} embedded title={forceRetry.title} />
+                  <FullRetry jobId={jobId} embedded disabled={forceRetry.disabled} title={forceRetry.title} />
                 ) : null}
               </div>
               <div
@@ -364,8 +374,25 @@ export function StatusCardEmbedded({
           >
             {showError ? display.errorState.errorText : "\u00a0"}
           </div>
-          {showResultActions && hasJob && succeeded ? <ArtifactExportPanel jobId={jobId} /> : null}
+          {showResultActions && hasJob && succeeded ? (
+            <ArtifactExportPanel jobId={jobId} updatedAt={exportUpdatedAt} />
+          ) : null}
         </div>
+        <ConfirmActionDialog
+          open={confirmCancelOpen}
+          title="确认取消当前任务？"
+          description="取消后会立即终止正在运行的 OCR、翻译或渲染阶段。"
+          warning="已消耗的模型调用额度不会退回，后续可重新发起翻译。"
+          confirmLabel="确认取消"
+          cancelLabel="继续运行"
+          danger
+          busy={cancelDisabled}
+          onCancel={() => setConfirmCancelOpen(false)}
+          onConfirm={async () => {
+            setConfirmCancelOpen(false);
+            await cancelCurrentJob?.();
+          }}
+        />
       </div>
     </StatusCardIdsContext.Provider>
   );

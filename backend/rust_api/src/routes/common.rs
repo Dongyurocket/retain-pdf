@@ -19,6 +19,10 @@ pub fn ok_json<T>(value: T) -> Json<ApiResponse<T>> {
 
 /// Structured HTTP 410 Gone response for knowledge-base / Q&A endpoints retired
 /// in RetainPDF Lite in favor of PaperQuay.
+///
+/// Preserves existing top-level fields (`code`, `message`, `data`) while
+/// adding the standard `error` envelope so MCP and frontend `http.ts` can
+/// identify `feature_retired` uniformly.
 pub fn feature_retired_response(feature: &'static str, message: &'static str) -> Response {
     (
         StatusCode::GONE,
@@ -28,6 +32,13 @@ pub fn feature_retired_response(feature: &'static str, message: &'static str) ->
             "data": {
                 "feature": feature,
                 "replacement": "PaperQuay",
+            },
+            "error": {
+                "code": "feature_retired",
+                "details": {
+                    "feature": feature,
+                    "replacement": "PaperQuay",
+                }
             }
         })),
     )
@@ -243,11 +254,15 @@ pub fn build_library_route_deps(state: &AppState) -> LibraryRouteDeps<'_> {
 
 pub struct HealthRouteDeps<'a> {
     pub db: &'a Db,
+    pub data_root: &'a Path,
+    pub runtime_id: &'a str,
 }
 
 pub fn build_health_route_deps(state: &AppState) -> HealthRouteDeps<'_> {
     HealthRouteDeps {
         db: state.db.as_ref(),
+        data_root: &state.config.data_root,
+        runtime_id: &state.runtime_id,
     }
 }
 
@@ -357,5 +372,22 @@ mod tests {
 
         let base_url = request_base_url(&headers, 41000);
         assert_eq!(base_url, "http://example.com:443");
+    }
+
+    #[tokio::test]
+    async fn feature_retired_response_preserves_top_level_and_includes_error_envelope() {
+        let resp = feature_retired_response("ai_ask", "AI Q&A retired");
+        assert_eq!(resp.status(), StatusCode::GONE);
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .expect("read body");
+        let payload: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+        assert_eq!(payload["code"], "feature_retired");
+        assert_eq!(payload["message"], "AI Q&A retired");
+        assert_eq!(payload["data"]["feature"], "ai_ask");
+        assert_eq!(payload["data"]["replacement"], "PaperQuay");
+        assert_eq!(payload["error"]["code"], "feature_retired");
+        assert_eq!(payload["error"]["details"]["feature"], "ai_ask");
+        assert_eq!(payload["error"]["details"]["replacement"], "PaperQuay");
     }
 }

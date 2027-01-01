@@ -290,6 +290,37 @@
   vertical-align: middle;
 }
 
+.reader-ai-citations-head {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+  margin: 4px 0;
+}
+
+.reader-ai-citations-list {
+  display: grid;
+  gap: 6px;
+}
+
+.reader-ai-citation-refno {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent-weak);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.reader-ai-citation-meta {
+  font-size: 11px;
+  color: var(--muted);
+}
+
 .reader-ai-composer {
   display: grid;
   gap: 8px;

@@ -12,11 +12,13 @@ part of the normalized document itself, but it should not take on downstream
 translation or rendering policy decisions.
 """
 
+from dataclasses import dataclass
 import json
 import re
 from pathlib import Path
 
 from services.document_schema.providers import PROVIDER_MINERU
+from services.document_schema.semantics import resolve_translate_academic_footnotes
 from services.document_schema.version import DOCUMENT_SCHEMA_NAME
 from services.document_schema.version import DOCUMENT_SCHEMA_VERSION
 
@@ -121,27 +123,166 @@ def _merge_segments_text(segments: list[dict]) -> str:
     return " ".join(segment["text"] for segment in segments if segment.get("text")).strip()
 
 
+@dataclass(frozen=True)
+class _MinerUTextRoleRule:
+    layout_role: str = "unknown"
+    semantic_role: str = "unknown"
+    structure_role: str = ""
+    translate: bool = False
+    translate_reason: str = ""
+
+
+_MINERU_TEXT_ROLE_BY_SUBTYPE: dict[str, _MinerUTextRoleRule] = {
+    "title": _MinerUTextRoleRule(
+        layout_role="title",
+        semantic_role="unknown",
+        structure_role="title",
+        translate=True,
+        translate_reason="provider_title_candidate",
+    ),
+    "body": _MinerUTextRoleRule(
+        layout_role="paragraph",
+        semantic_role="body",
+        structure_role="body",
+        translate=True,
+        translate_reason="provider_body_whitelist:body",
+    ),
+    "image_caption": _MinerUTextRoleRule(
+        layout_role="caption",
+        semantic_role="unknown",
+        structure_role="image_caption",
+        translate=True,
+        translate_reason="provider_caption_whitelist:image_caption",
+    ),
+    "table_caption": _MinerUTextRoleRule(
+        layout_role="caption",
+        semantic_role="unknown",
+        structure_role="table_caption",
+        translate=True,
+        translate_reason="provider_caption_whitelist:table_caption",
+    ),
+    "image_footnote": _MinerUTextRoleRule(
+        layout_role="footnote",
+        semantic_role="unknown",
+        structure_role="footnote",
+        translate=True,
+        translate_reason="provider_footnote_whitelist:image_footnote",
+    ),
+    "table_footnote": _MinerUTextRoleRule(
+        layout_role="footnote",
+        semantic_role="unknown",
+        structure_role="footnote",
+        translate=True,
+        translate_reason="provider_footnote_whitelist:table_footnote",
+    ),
+    "footnote": _MinerUTextRoleRule(
+        layout_role="footnote",
+        semantic_role="metadata",
+        structure_role="footnote",
+        translate=False,
+        translate_reason="provider_non_body:footnote",
+    ),
+    "reference_entry": _MinerUTextRoleRule(
+        layout_role="unknown",
+        semantic_role="reference",
+        structure_role="reference_entry",
+        translate=False,
+        translate_reason="provider_non_body:reference_entry",
+    ),
+    "header": _MinerUTextRoleRule(
+        layout_role="header",
+        semantic_role="metadata",
+        structure_role="metadata",
+        translate=False,
+        translate_reason="provider_non_body:header",
+    ),
+    "footer": _MinerUTextRoleRule(
+        layout_role="footer",
+        semantic_role="metadata",
+        structure_role="metadata",
+        translate=False,
+        translate_reason="provider_non_body:footer",
+    ),
+    "page_number": _MinerUTextRoleRule(
+        layout_role="page_number",
+        semantic_role="metadata",
+        structure_role="metadata",
+        translate=False,
+        translate_reason="provider_non_body:page_number",
+    ),
+    "metadata": _MinerUTextRoleRule(
+        layout_role="unknown",
+        semantic_role="metadata",
+        structure_role="metadata",
+        translate=False,
+        translate_reason="provider_non_body:metadata",
+    ),
+}
+
+
+def _mineru_text_role_rule(
+    *,
+    raw_type: str,
+    block_type: str,
+    sub_type: str,
+    translate_academic_footnotes: bool = False,
+) -> _MinerUTextRoleRule:
+    if block_type != "text":
+        return _MinerUTextRoleRule(
+            translate=False,
+            translate_reason=f"provider_non_text:{block_type or 'unknown'}",
+        )
+    if sub_type == "footnote" and translate_academic_footnotes:
+        return _MinerUTextRoleRule(
+            layout_role="footnote",
+            semantic_role="body",
+            structure_role="footnote",
+            translate=True,
+            translate_reason="provider_academic_footnote_enabled",
+        )
+    rule = _MINERU_TEXT_ROLE_BY_SUBTYPE.get(sub_type)
+    if rule is not None:
+        return rule
+    return _MinerUTextRoleRule(
+        translate=False,
+        translate_reason=f"provider_non_body:{sub_type or raw_type.strip().lower() or 'unknown'}",
+    )
+
+
 def _map_block_kind(raw_type: str, raw_sub_type: str, has_text: bool) -> tuple[str, str]:
+    normalized_raw = raw_type.strip().lower()
     normalized_sub = raw_sub_type.strip().lower()
-    if raw_type == "title":
+    if normalized_raw == "ref_text" or normalized_sub == "ref_text":
+        return "text", "reference_entry"
+    if normalized_raw == "title":
         return "text", "title"
-    if raw_type == "interline_equation":
+    if normalized_raw == "interline_equation":
         return "formula", "display_formula"
-    if raw_type in {"image", "image_body"}:
+    if normalized_raw in {"image", "image_body"}:
         return "image", "figure"
-    if raw_type in {"table", "table_body"}:
+    if normalized_raw in {"table", "table_body"}:
         return "table", "table_body"
-    if raw_type in {"code", "code_body"} or normalized_sub == "algorithm":
+    if normalized_raw in {"code", "code_body"} or normalized_sub == "algorithm":
         return "code", "code_block"
-    if raw_type == "page_header":
+    if normalized_raw == "page_header":
         return "text", "header"
-    if raw_type == "page_footer":
+    if normalized_raw == "page_footer":
         return "text", "footer"
-    if raw_type == "page_number":
+    if normalized_raw == "page_number":
         return "text", "page_number"
-    if raw_type in {"image_footnote", "table_footnote"}:
+    if normalized_raw == "page_aside_text":
+        return "text", "metadata"
+    if normalized_raw == "image_caption":
+        return "text", "image_caption"
+    if normalized_raw == "table_caption":
+        return "text", "table_caption"
+    if normalized_raw == "image_footnote":
+        return "text", "image_footnote"
+    if normalized_raw == "table_footnote":
+        return "text", "table_footnote"
+    if normalized_raw in {"footnote", "page_footnote"}:
         return "text", "footnote"
-    if raw_type in {"text", "list"}:
+    if normalized_raw in {"text", "list"}:
         return "text", "body"
     if has_text:
         return "text", "metadata"
@@ -193,6 +334,7 @@ def _build_block_record(
     page_block_index: int,
     raw_path_parts: list[str | int],
     parent_block_id: str | None,
+    translate_academic_footnotes: bool = False,
 ) -> dict:
     raw_type = str(block.get("type", "") or "")
     raw_sub_type = str(block.get("sub_type", "") or "")
@@ -200,14 +342,28 @@ def _build_block_record(
     lines = _block_lines(block)
     text = _merge_segments_text(segments)
     block_type, sub_type = _map_block_kind(raw_type, raw_sub_type, has_text=bool(text))
+    role_rule = _mineru_text_role_rule(
+        raw_type=raw_type,
+        block_type=block_type,
+        sub_type=sub_type,
+        translate_academic_footnotes=translate_academic_footnotes,
+    )
     block_id = f"p{page_idx + 1:03d}-b{page_block_index:04d}"
     tags, derived = _caption_derived(raw_type)
+    policy = {
+        "translate": role_rule.translate,
+        "translate_reason": role_rule.translate_reason,
+    }
     return {
         "block_id": block_id,
         "page_index": page_idx,
         "order": page_block_index,
         "type": block_type,
         "sub_type": sub_type,
+        "layout_role": role_rule.layout_role,
+        "semantic_role": role_rule.semantic_role,
+        "structure_role": role_rule.structure_role,
+        "policy": policy,
         "bbox": block.get("bbox", []),
         "text": text,
         "lines": lines,
@@ -219,6 +375,10 @@ def _build_block_record(
             "raw_angle": block.get("angle"),
             "raw_sub_type": raw_sub_type,
             "parent_block_id": parent_block_id or "",
+            "structure_role": role_rule.structure_role,
+            "layout_role": role_rule.layout_role,
+            "semantic_role": role_rule.semantic_role,
+            "policy_translate": bool(policy["translate"]),
         },
         "source": {
             "provider": PROVIDER_MINERU,
@@ -231,7 +391,12 @@ def _build_block_record(
         },
     }
 
-def _build_page_record(page: dict, *, page_idx: int) -> dict:
+def _build_page_record(
+    page: dict,
+    *,
+    page_idx: int,
+    translate_academic_footnotes: bool = False,
+) -> dict:
     page_size = page.get("page_size", []) or []
     width = page_size[0] if len(page_size) >= 1 else 0
     height = page_size[1] if len(page_size) >= 2 else 0
@@ -246,6 +411,7 @@ def _build_page_record(page: dict, *, page_idx: int) -> dict:
             page_block_index=page_block_index,
             raw_path_parts=raw_path_parts,
             parent_block_id=parent_block_id,
+            translate_academic_footnotes=translate_academic_footnotes,
         )
         blocks_out.append(record)
         current_block_id = record["block_id"]
@@ -271,9 +437,15 @@ def build_normalized_document(
     document_id: str,
     layout_json_path: Path,
     provider_version: str = "",
+    translate_academic_footnotes: bool | None = None,
 ) -> dict:
+    allow_academic_footnotes = resolve_translate_academic_footnotes(translate_academic_footnotes)
     pages_out = [
-        _build_page_record(page, page_idx=page_idx)
+        _build_page_record(
+            page,
+            page_idx=page_idx,
+            translate_academic_footnotes=allow_academic_footnotes,
+        )
         for page_idx, page in enumerate(_iter_layout_pages(layout_payload))
     ]
 
@@ -300,12 +472,14 @@ def build_normalized_document_from_layout_payload(
     document_id: str,
     layout_json_path: Path,
     provider_version: str = "",
+    translate_academic_footnotes: bool | None = None,
 ) -> dict:
     return build_normalized_document(
         layout_payload=layout_payload,
         document_id=document_id,
         layout_json_path=layout_json_path,
         provider_version=provider_version,
+        translate_academic_footnotes=translate_academic_footnotes,
     )
 
 
@@ -314,6 +488,7 @@ def build_normalized_document_from_layout_path(
     layout_json_path: Path,
     document_id: str,
     provider_version: str = "",
+    translate_academic_footnotes: bool | None = None,
 ) -> dict:
     payload = json.loads(layout_json_path.read_text(encoding="utf-8"))
     return build_normalized_document_from_layout_payload(
@@ -321,6 +496,7 @@ def build_normalized_document_from_layout_path(
         document_id=document_id,
         layout_json_path=layout_json_path,
         provider_version=provider_version,
+        translate_academic_footnotes=translate_academic_footnotes,
     )
 
 

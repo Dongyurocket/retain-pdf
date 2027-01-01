@@ -52,6 +52,23 @@
 - `formula` / `display_formula` bbox 会作为保护区保留，视觉遮盖仍由 Typst 背景块兜底。
 - 如果某类 PDF 删除风险更高，可以显式设置 `typst_fill` 只做覆盖。
 
+## 引擎参数消费边界（`rpr_fit` vs `typst`）
+
+虽然所有 `render.*` 字段均在 Rust API 层统一校验并写入 Stage Spec 与 `render_config.json`，但不同排版引擎消费的参数子集存在明确差异：
+
+- `rpr_fit` **消费**的参数：
+  - `render.engine`、`render.rpr_font_weight`、`render.typst_font_family`（仅支持思源宋体 / `Source Han Serif SC` / `Noto Serif CJK SC`；指定其他字体或 `render_mode=dual` 或自定义 `page_ranges` 时 worker 自动回退 `typst`）
+  - `render.body_font_size_factor`、`render.body_leading_factor`、`render.font_unify_mode`
+  - `render.toc_mode`、`render.symbol_replace`、`render.pdf_compress_dpi`、`render.translated_pdf_name`
+- `rpr_fit` **不消费**的 Typst 专属微调参数（由 `rpr_fit` 独立排版/遮盖管线接管，显式传入会被校验保留在 `render_config.json` 中但不会影响 `rpr_fit` 输出）：
+  - `render.source_cleanup_strategy`（`rpr_fit` 使用独立遮盖层，不走 Typst 底本清源策略）
+  - `render.render_mode` 中的 Typst 重排微调值（`typst` / `typst_visual`；`dual` 将自动回退 `typst`）
+  - `render.compile_workers`（仅控制 Typst 并发编译）
+  - `render.inner_bbox_shrink_x`
+  - `render.inner_bbox_shrink_y`
+  - `render.inner_bbox_dense_shrink_x`
+  - `render.inner_bbox_dense_shrink_y`
+
 ## Stage Spec 映射
 
 `engine` 和三个可选字段 `toc_mode`、`symbol_replace`、`rpr_font_weight` 随 `provider.spec.json.render`、`book.spec.json.render` 和 `render.spec.json.params` 传递。可选字段缺省/`null` 保持 worker 环境不变；显式值在独立 worker 边界、源预处理之前映射为 `RETAIN_TOC_MODE`、`RETAIN_SYMBOL_REPLACE`、`RETAIN_RPR_PDF_FONT_WEIGHT`。共享 API 进程不修改这些环境变量。

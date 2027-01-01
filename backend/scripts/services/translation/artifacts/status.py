@@ -23,6 +23,12 @@ KEEP_ORIGIN_POLICY_LABELS = {
     "no_trans",
     "skip_model_keep_origin",
 }
+BLOCKING_PARTIAL_DEGRADATION_REASONS = frozenset(
+    {
+        "partial_chunk_origin_fallback",
+        "direct_typst_long_text_split_partial",
+    }
+)
 # Only applied when the caller explicitly opted into partial export. The strict
 # gate never renders this marker and keeps treating the same items as blocking.
 PARTIAL_EXPORT_MARKER = "〔未翻译〕"
@@ -42,33 +48,81 @@ def has_translation_artifact(item: dict) -> bool:
     return bool(translation_artifact_text(item))
 
 
-def has_repaired_translation_artifact(item: dict, diagnostics: dict | None = None) -> bool:
-    if not has_translation_artifact(item):
-        return False
-    diagnostics = dict(diagnostics or item.get("translation_diagnostics") or {})
-    if diagnostics.get("garbled_reconstructed") is True:
+def has_unresolved_dead_letter(item: dict, diagnostics: dict | None = None) -> bool:
+    effective = _effective_diagnostics(item, diagnostics)
+    if effective.get("unresolved_dead_letter") is True:
         return True
-    if str(item.get("classification_label", "") or "").strip() == "llm_reconstructed_garbled":
-        return True
-    if diagnostics.get("agent_repaired") is True:
+    if effective.get("dead_letter") is True and effective.get("unresolved_dead_letter") is not False:
         return True
     return False
 
 
+def has_retained_failed_origin_chunks(item: dict, diagnostics: dict | None = None) -> bool:
+    effective = _effective_diagnostics(item, diagnostics)
+    if effective.get("retained_failed_origin_chunks") is True:
+        return True
+    if effective.get("retained_failed_origin_chunks") is False:
+        return False
+    try:
+        if int(effective.get("degraded_chunk_count") or 0) > 0:
+            return True
+    except (TypeError, ValueError):
+        pass
+    degradation_reason = str(
+        effective.get("degradation_reason", "")
+        or item.get("degradation_reason", "")
+        or ""
+    ).strip()
+    return degradation_reason in BLOCKING_PARTIAL_DEGRADATION_REASONS
+
+
+def has_repaired_translation_artifact(item: dict, diagnostics: dict | None = None) -> bool:
+    if item.get("partial_export_marker") is True:
+        return False
+    effective = _effective_diagnostics(item, diagnostics)
+    if effective.get("partial_export_kept_origin") is True:
+        return False
+    if has_unresolved_dead_letter(item, effective) or has_retained_failed_origin_chunks(item, effective):
+        return False
+    if not has_translation_artifact(item):
+        return False
+    if effective.get("garbled_reconstructed") is True:
+        return True
+    if str(item.get("classification_label", "") or "").strip() == "llm_reconstructed_garbled":
+        return True
+    if effective.get("agent_repaired") is True:
+        return True
+    return False
+
+
+def _effective_diagnostics(item: dict, diagnostics: dict | None = None) -> dict:
+    merged = dict(item.get("translation_diagnostics") or {})
+    if diagnostics:
+        merged.update(diagnostics)
+    return merged
+
+
 def is_allowed_untranslated(item: dict, diagnostics: dict | None = None, route_path: list | None = None) -> bool:
+    effective_diagnostics = _effective_diagnostics(item, diagnostics)
+    if has_unresolved_dead_letter(item, effective_diagnostics):
+        return False
+    if has_retained_failed_origin_chunks(item, effective_diagnostics):
+        return False
     if _policy_state_allows_keep_origin(item):
         return True
-    diagnostics = dict(diagnostics or {})
     if str(item.get("block_kind", "") or "").strip().lower() == "formula":
         return True
-    route_names = {str(route or "").strip() for route in (route_path if route_path is not None else diagnostics.get("route_path") or [])}
+    route_names = {
+        str(route or "").strip()
+        for route in (route_path if route_path is not None else effective_diagnostics.get("route_path") or [])
+    }
     if route_names & ALLOWED_UNTRANSLATED_ROUTE_NAMES:
         return True
     reasons = {
         str(item.get("skip_reason", "") or "").strip(),
         str(item.get("classification_label", "") or "").strip(),
-        str(diagnostics.get("degradation_reason", "") or "").strip(),
-        str(diagnostics.get("fallback_to", "") or "").strip(),
+        str(effective_diagnostics.get("degradation_reason", "") or "").strip(),
+        str(effective_diagnostics.get("fallback_to", "") or "").strip(),
     }
     return bool(reasons & ALLOWED_UNTRANSLATED_REASONS)
 
@@ -79,13 +133,22 @@ def item_final_status(item: dict, diagnostics: dict | None = None) -> str:
 
 
 def is_blocking_untranslated(item: dict, diagnostics: dict | None = None, route_path: list | None = None) -> bool:
-    if has_repaired_translation_artifact(item, diagnostics):
+    effective_diagnostics = _effective_diagnostics(item, diagnostics)
+    if has_unresolved_dead_letter(item, effective_diagnostics):
+        return True
+    if has_retained_failed_origin_chunks(item, effective_diagnostics):
+        return not is_allowed_untranslated(item, effective_diagnostics, route_path)
+    if has_repaired_translation_artifact(item, effective_diagnostics):
         return False
-    final_status = item_final_status(item, diagnostics)
+    final_status = item_final_status(item, effective_diagnostics)
     if final_status in {FinalStatus.KEPT_ORIGIN.value, FinalStatus.FAILED.value}:
-        return not is_allowed_untranslated(item, diagnostics, route_path)
-    if final_status == FinalStatus.TRANSLATED.value and not has_translation_artifact(item):
-        return not is_allowed_untranslated(item, diagnostics, route_path)
+        return not is_allowed_untranslated(item, effective_diagnostics, route_path)
+    if final_status == FinalStatus.PARTIALLY_TRANSLATED.value:
+        return False
+    if final_status == FinalStatus.TRANSLATED.value and (
+        not has_translation_artifact(item) or item.get("partial_export_marker") is True
+    ):
+        return not is_allowed_untranslated(item, effective_diagnostics, route_path)
     return False
 
 
@@ -97,20 +160,30 @@ def blocking_untranslated_items(translated_pages_map: dict[int, list[dict]]) -> 
             if (
                 str(item.get("final_status", "") or "").strip() == FinalStatus.TRANSLATED.value
                 and has_translation_artifact(item)
+                and item.get("partial_export_marker") is not True
+                and not has_unresolved_dead_letter(item, diagnostics)
+                and not has_retained_failed_origin_chunks(item, diagnostics)
             ):
                 diagnostics["final_status"] = FinalStatus.TRANSLATED.value
             if not is_blocking_untranslated(item, diagnostics):
                 continue
+            reason = str(
+                diagnostics.get("degradation_reason", "")
+                or diagnostics.get("fallback_to", "")
+                or (
+                    "final_untranslated_recovery_failed"
+                    if has_unresolved_dead_letter(item, diagnostics)
+                    else "partial_chunk_origin_fallback"
+                    if has_retained_failed_origin_chunks(item, diagnostics)
+                    else "untranslated"
+                )
+            )
             blocked.append(
                 {
                     "item_id": str(item.get("item_id", "") or ""),
                     "page_idx": int(item.get("page_idx", page_idx) or page_idx),
                     "final_status": item_final_status(item, diagnostics),
-                    "reason": str(
-                        diagnostics.get("degradation_reason", "")
-                        or diagnostics.get("fallback_to", "")
-                        or "untranslated"
-                    ),
+                    "reason": reason,
                 }
             )
     return blocked
@@ -318,6 +391,7 @@ def enforce_no_blocking_untranslated(translated_pages_map: dict[int, list[dict]]
 __all__ = [
     "ALLOWED_UNTRANSLATED_REASONS",
     "ALLOWED_UNTRANSLATED_ROUTE_NAMES",
+    "BLOCKING_PARTIAL_DEGRADATION_REASONS",
     "KEEP_ORIGIN_POLICY_LABELS",
     "PARTIAL_EXPORT_MARKER",
     "blocking_review_error_items",
@@ -325,8 +399,10 @@ __all__ = [
     "blocking_untranslated_preview",
     "enforce_no_blocking_review_errors",
     "enforce_no_blocking_untranslated",
-    "has_translation_artifact",
     "has_repaired_translation_artifact",
+    "has_retained_failed_origin_chunks",
+    "has_translation_artifact",
+    "has_unresolved_dead_letter",
     "is_allowed_untranslated",
     "is_blocking_untranslated",
     "item_final_status",

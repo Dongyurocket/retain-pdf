@@ -52,20 +52,22 @@ def build_render_plan(
         translated_pages_map=auto_pages_map,
     )
     if auto_pages_map is not None:
+        resolved_end = (max(auto_pages_map) if auto_pages_map else 0) if end_page < 0 else end_page
         selected_pages = select_translated_pages(
             auto_pages_map,
             start_page=max(0, start_page),
-            end_page=max(auto_pages_map) if end_page < 0 else end_page,
+            end_page=resolved_end,
         )
     else:
         selected_pages = load_translated_pages(
             render_inputs.translations_dir,
             manifest_path=render_inputs.translation_manifest_path,
         )
+        resolved_end = (max(selected_pages) if selected_pages else 0) if end_page < 0 else end_page
         selected_pages = select_translated_pages(
             selected_pages,
             start_page=max(0, start_page),
-            end_page=max(selected_pages) if end_page < 0 else end_page,
+            end_page=resolved_end,
         )
     return RenderPlan(
         render_inputs=render_inputs,

@@ -3,9 +3,13 @@ from __future__ import annotations
 from difflib import SequenceMatcher
 import re
 
+from services.translation.core.item_reader import item_block_kind
 from services.translation.core.item_reader import item_is_bodylike
 from services.translation.core.item_reader import item_is_reference_like
+from services.translation.core.item_reader import item_is_textual
+from services.translation.core.item_reader import item_layout_role
 from services.translation.core.item_reader import item_normalized_sub_type
+from services.translation.core.item_reader import item_policy_translate
 from services.translation.core.item_reader import item_raw_block_type
 from services.translation.llm.validation.placeholder_tokens import FORMULA_TOKEN_RE
 from services.translation.llm.validation.placeholder_tokens import strip_placeholders
@@ -243,6 +247,31 @@ def _looks_like_term_preserving_mixed_output(item: dict, translated_text: str) -
     )
 
 
+_NON_TRANSLATABLE_SUBTYPES = {
+    "header",
+    "footer",
+    "page_number",
+    "metadata",
+    "formula_number",
+    "reference_entry",
+}
+_NON_TRANSLATABLE_LAYOUT_ROLES = {"header", "footer", "page_number"}
+
+
+def is_translatable_text_role(item: dict) -> bool:
+    if item_policy_translate(item) is False:
+        return False
+    if _is_reference_like_item(item):
+        return False
+    if item_normalized_sub_type(item) in _NON_TRANSLATABLE_SUBTYPES:
+        return False
+    if item_layout_role(item) in _NON_TRANSLATABLE_LAYOUT_ROLES:
+        return False
+    if item_block_kind(item) == "text":
+        return True
+    return item_is_textual(item)
+
+
 def looks_like_predominantly_english_output(item: dict, translated_text: str) -> bool:
     source_text = unit_source_text(item).strip()
     translated = str(translated_text or "").strip()
@@ -250,20 +279,28 @@ def looks_like_predominantly_english_output(item: dict, translated_text: str) ->
         return False
     if _is_reference_like_item(item):
         return False
-    if is_direct_math_mode(item) and (_zh_char_count(translated) > 0 or not looks_like_english_prose(source_text)):
-        return False
     if not should_force_translate_body_text(item):
         return False
     if not looks_like_english_prose(source_text):
         return False
     if _looks_like_author_name_list(source_text):
         return False
-    english_words = _english_word_count(translated)
+    direct_math = is_direct_math_mode(item)
+    english_words = (
+        english_word_count(_strip_math_and_placeholders(translated))
+        if direct_math
+        else _english_word_count(translated)
+    )
     zh_chars = _zh_char_count(translated)
     if _looks_like_term_preserving_mixed_output(item, translated):
         return False
     if _has_long_english_residue_span(translated):
         return True
+    if direct_math and zh_chars >= 6 and english_words < max(8, zh_chars):
+        return False
+    if english_words >= 8 and (zh_chars == 0 or (zh_chars < 6 and english_words >= max(8, zh_chars * 2))):
+        if not (_is_formula_dense_body_item(item) and zh_chars > 0):
+            return True
     if english_words < 12:
         return False
     if zh_chars == 0:
@@ -335,22 +372,19 @@ def should_force_translate_body_text(item: dict) -> bool:
         return False
     if looks_like_short_fragment(source_text):
         return False
-    if item_raw_block_type(item) != "text":
-        return False
-    if not item_is_bodylike(item):
+    if not is_translatable_text_role(item):
         return False
     words = EN_WORD_RE.findall(strip_placeholders(source_text))
     if item.get("continuation_group"):
         return len(words) >= 6 and looks_like_english_prose(source_text)
-    if item_raw_block_type(item) == "text" and (
-        is_direct_math_mode(item) or bool(item.get("formula_map") or item.get("translation_unit_formula_map"))
-    ):
+    if is_direct_math_mode(item) or bool(item.get("formula_map") or item.get("translation_unit_formula_map")):
         return len(words) >= 5 and looks_like_english_prose(source_text)
     return looks_like_english_prose(source_text) and len(words) >= 8
 
 
 __all__ = [
     "is_direct_math_mode",
+    "is_translatable_text_role",
     "item_math_mode",
     "looks_like_english_prose",
     "looks_like_garbled_fragment",

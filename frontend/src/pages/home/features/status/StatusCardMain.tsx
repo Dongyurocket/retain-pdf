@@ -1,5 +1,6 @@
 // 主流程 StatusCard 展示：status-card-shell + hero（DOM 契约 id 保留）。
 
+import { useState } from "react";
 import { StageFlow } from "./StageFlow.jsx";
 import { SubstageFlow } from "./SubstageFlow.jsx";
 import { ProgressBlock } from "./ProgressBlock.jsx";
@@ -8,6 +9,7 @@ import { StageRetry } from "./StageRetry.jsx";
 import { FullRetry } from "./StageRetryTools.jsx";
 import { StatusCardIdsContext } from "./status-card-ids-context.js";
 import { useStatusCardModel, type StatusCardPrimaryActions } from "./use-status-card-model.js";
+import { ConfirmActionDialog } from "../../../../shared/react/ConfirmActionDialog.jsx";
 
 type StatusCardMainProps = {
   visible?: boolean;
@@ -23,6 +25,7 @@ export function StatusCardMain({
   className = "",
 }: StatusCardMainProps) {
   const model = useStatusCardModel({ embedded: false });
+  const [confirmCancelOpen, setConfirmCancelOpen] = useState(false);
   const {
     services,
     ids,
@@ -78,7 +81,7 @@ export function StatusCardMain({
                 aria-label="取消任务"
                 title="取消任务"
                 disabled={!snapshot.cancelEnabled || cancelDisabled}
-                onClick={() => cancelCurrentJob?.()}
+                onClick={() => setConfirmCancelOpen(true)}
               >
                 <span>取消</span>
               </button>
@@ -105,7 +108,7 @@ export function StatusCardMain({
               selectedStageKey={selectedForFlow}
               onSelectStage={selection.selectStage}
             />
-            {snapshot.jobId && ["succeeded", "failed", "cancelled"].includes(snapshot.status) ? (
+            {snapshot.jobId && ["succeeded", "failed", "canceled", "cancelled"].includes(snapshot.status) ? (
               <FullRetry jobId={snapshot.jobId} disabled={!snapshot.stageRetryActions?.ocr?.canRetry} title={snapshot.stageRetryActions?.ocr?.disabledReason} />
             ) : null}
 
@@ -171,6 +174,21 @@ export function StatusCardMain({
             <div id="job-finished-at">{snapshot.summary?.fields?.finishedAt ?? "-"}</div>
           </div>
         ) : null}
+        <ConfirmActionDialog
+          open={confirmCancelOpen}
+          title="确认取消当前任务？"
+          description="取消后会立即终止正在运行的 OCR、翻译或渲染阶段。"
+          warning="已消耗的模型调用额度不会退回，后续可重新发起翻译。"
+          confirmLabel="确认取消"
+          cancelLabel="继续运行"
+          danger
+          busy={cancelDisabled}
+          onCancel={() => setConfirmCancelOpen(false)}
+          onConfirm={async () => {
+            setConfirmCancelOpen(false);
+            await cancelCurrentJob?.();
+          }}
+        />
       </div>
     </StatusCardIdsContext.Provider>
   );

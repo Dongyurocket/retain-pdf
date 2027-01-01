@@ -71,15 +71,17 @@ function createDesktopWindows(app, options = {}) {
   }
 
   function persistCloseToTrayHintShown() {
-    if (typeof loadDesktopConfig !== "function" || typeof saveDesktopConfig !== "function") {
+    if (typeof saveDesktopConfig !== "function") {
       closeToTrayHintShown = true;
       return;
     }
-    const current = loadDesktopConfig();
-    saveDesktopConfig({
-      ...current,
-      closeToTrayHintShown: true,
-    });
+    try {
+      saveDesktopConfig({
+        closeToTrayHintShown: true,
+      });
+    } catch (error) {
+      logDesktopError(`[desktop] failed to persist closeToTrayHintShown: ${error?.message || error}`);
+    }
     closeToTrayHintShown = true;
   }
 

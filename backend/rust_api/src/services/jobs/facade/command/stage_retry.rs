@@ -73,6 +73,17 @@ impl<'a> JobsFacade<'a> {
         }
 
         let source_job = load_job_or_404(self.command.db, source_job_id)?;
+        if let Some(document_id) = self
+            .command
+            .db
+            .is_document_deleting_for_job(source_job_id)?
+        {
+            return Err(AppError::conflict_because_with(
+                "document_deleting",
+                format!("document is currently being deleted: {document_id}"),
+                serde_json::json!({ "document_id": document_id }),
+            ));
+        }
         let plan = stage_plan(&source_job, request.stage.clone());
         if !plan.can_retry {
             return Err(AppError::bad_request(plan.disabled_reason));
@@ -81,6 +92,10 @@ impl<'a> JobsFacade<'a> {
         let request_input = if request.create_new_job {
             build_retry_request(&source_job, &request.stage, request.force_full_reprocess)?
         } else if matches!(request.stage, RetryStageKind::Render) {
+            let _cleanup_guard =
+                crate::services::derived_artifacts::intermediates::protect_job_from_cleanup(
+                    source_job_id,
+                );
             let mut job = prepare_in_place_render_job(source_job, self.command.control.data_root)?;
             if let Err(error) =
                 apply_retry_overrides_to_resolved_spec(&mut job.request_payload, &request.overrides)
@@ -101,10 +116,60 @@ impl<'a> JobsFacade<'a> {
                 return Err(error);
             }
             job.request_payload.runtime.job_id = job.job_id.clone();
+            let job_root =
+                crate::storage_paths::resolve_job_root(&job, self.command.control.data_root)
+                    .unwrap_or_else(|| self.command.control.output_root.join(&job.job_id));
+            let render_config_path = job_root.join("artifacts").join("render_config.json");
+            let render_config_backup_path =
+                job_root.join("artifacts").join("render_config.previous.json");
+            let render_config_meta_path =
+                job_root.join("artifacts").join("render_config.previous.meta.json");
+            if let Err(err) = crate::job_events::backup_render_config_for_rerun(
+                &render_config_path,
+                &render_config_backup_path,
+                &render_config_meta_path,
+                job.execution_generation,
+            ) {
+                rollback_previous_output_pdf(&job, self.command.control.data_root);
+                return Err(AppError::internal(format!(
+                    "backup render_config.json failed: {err}"
+                )));
+            }
+            if let Err(error) =
+                crate::services::job_snapshot_factory::write_render_config_snapshot_at_job_root(
+                    &mut job,
+                    &job_root,
+                )
+            {
+                if let Err(restore_err) = crate::job_events::restore_render_config_backup_files(
+                    &render_config_path,
+                    &render_config_backup_path,
+                    &render_config_meta_path,
+                ) {
+                    tracing::warn!(
+                        job_id = %job.job_id,
+                        error = %restore_err,
+                        "failed to restore render_config.json after snapshot write failure; preserving backup"
+                    );
+                }
+                rollback_previous_output_pdf(&job, self.command.control.data_root);
+                return Err(error);
+            }
             job.sync_runtime_state();
             let job = match start_job_execution(&self.command.submit.launcher, job.clone()) {
                 Ok(job) => job,
                 Err(error) => {
+                    if let Err(restore_err) = crate::job_events::restore_render_config_backup_files(
+                        &render_config_path,
+                        &render_config_backup_path,
+                        &render_config_meta_path,
+                    ) {
+                        tracing::warn!(
+                            job_id = %job.job_id,
+                            error = %restore_err,
+                            "failed to restore render_config.json after start_job_execution failure; preserving backup"
+                        );
+                    }
                     rollback_previous_output_pdf(&job, self.command.control.data_root);
                     return Err(error);
                 }

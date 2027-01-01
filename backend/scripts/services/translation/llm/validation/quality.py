@@ -11,6 +11,7 @@ from services.translation.llm.result_payload import KEEP_ORIGIN_LABEL
 from services.translation.llm.result_payload import is_internal_placeholder_degraded
 from services.translation.llm.result_payload import normalize_decision
 from services.translation.llm.validation.english_residue import is_direct_math_mode
+from services.translation.llm.validation.english_residue import is_translatable_text_role
 from services.translation.llm.validation.english_residue import looks_like_mixed_english_residue_output
 from services.translation.llm.validation.english_residue import looks_like_predominantly_english_output
 from services.translation.llm.validation.english_residue import looks_like_untranslated_english_output
@@ -81,8 +82,7 @@ def should_reject_keep_origin(item: dict, decision: str, payload: dict[str, str]
         return False
     if payload and is_internal_placeholder_degraded(payload):
         return False
-    block_type = item_raw_block_type(item)
-    if block_type not in {"", "text"}:
+    if not is_translatable_text_role(item):
         return False
     return should_force_translate_body_text(item)
 

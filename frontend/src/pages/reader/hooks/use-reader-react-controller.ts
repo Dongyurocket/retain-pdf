@@ -1,6 +1,6 @@
 // Composes full react-pdf reader logic (session → shell → panes → tools → HUD).
 
-import { useCallback, useEffect, useMemo, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, type RefObject } from "react";
 import { useReaderSession } from "./use-reader-session.js";
 import {
   useReaderKeyboard,
@@ -70,7 +70,13 @@ export function useReaderReactController(): ReaderReactController {
   const session = useReaderSession();
   const tools = useReaderTools();
   const { shellRef, shellEl, shellWidth, compareColWidth, bindShell } = useReaderShell();
-  const { userZoom, onZoomChange } = useReaderZoom(session.mode, shellRef);
+  const lockFromShellRef = useRef<(() => { page: number; fraction: number }) | null>(null);
+  const primaryPaneForAnchor: "source" | "translated" = session.mode === "translated" ? "translated" : "source";
+  const { userZoom, onZoomChange } = useReaderZoom(session.mode, shellRef, {
+    lockFromShell: () => lockFromShellRef.current?.() ?? { page: 1, fraction: 0 },
+    primaryPane: primaryPaneForAnchor,
+    shellEl,
+  });
 
   const panes = useReaderPaneModel(
     {
@@ -86,6 +92,7 @@ export function useReaderReactController(): ReaderReactController {
   );
 
   const {
+    lockFromShell,
     beginModeSwitch,
     goToPage: goToPageWithTotal,
     repinIfRestoring,
@@ -94,6 +101,13 @@ export function useReaderReactController(): ReaderReactController {
     mode: session.mode,
     enabled: !session.boot.loading,
   });
+  lockFromShellRef.current = lockFromShell;
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const cleanTitle = `${session.title || ""}`.trim();
+    document.title = cleanTitle ? `${cleanTitle} · RetainPDF Lite` : "PDF 对照阅读 · RetainPDF Lite";
+  }, [session.title]);
 
   useEffect(() => {
     repinIfRestoring();
@@ -204,6 +218,7 @@ export function useReaderReactController(): ReaderReactController {
     currentPage,
     numPages: panes.hudNumPages,
     goToPage,
+    shellRef,
     enabled: showHud,
     onEscape: handleEscape,
   });

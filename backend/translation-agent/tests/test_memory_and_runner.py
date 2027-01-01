@@ -180,9 +180,9 @@ def test_style_signals_are_info_and_do_not_change_the_status() -> None:
 
 # ---- 一页 ----
 def test_a_term_that_is_not_used_is_a_warning_without_a_retry() -> None:
-    """术语没照用只记警告、不重翻（实测重翻代价大，定错的译法还会被逼着照抄），交给一致性检查和审校。"""
+    """审定术语没照用只记警告、不重翻；锁定术语违背则升格为可重试 error。"""
     glossary = Glossary()
-    glossary.add("bounding box", "边界框", reason="用户给的")
+    glossary.add("bounding box", "边界框", status="approved", reason="审定术语")
     page = _p("1", "", ("b1", "Each bounding box has four numbers."), ("b2", "Boxes overlap."))
     context = build_context(page, glossary)
     page.context = context
@@ -195,6 +195,22 @@ def test_a_term_that_is_not_used_is_a_warning_without_a_retry() -> None:
     meta = results["b1"].meta
     assert meta["used_terms"] == [[context["terms"][0]["id"], glossary.version]] and meta["context_hash"] == context["hash"]
     assert meta["role"] == "translator" and meta["model"] == "fake" and meta["attempt"] == 1
+
+
+def test_a_locked_term_violation_is_error_and_triggers_retry() -> None:
+    glossary = Glossary()
+    glossary.add("bounding box", "边界框", status="locked", reason="用户锁定")
+    page = _p("1", "", ("b1", "Each bounding box has four numbers."))
+    page.context = build_context(page, glossary)
+    model = Model(
+        _answer({"b1": "每个包围盒有四个数。"}),
+        _answer({"b1": "每个边界框有四个数。"}),
+    )
+    results, _ = TranslationAgent(model="fake", transport=model).translate_page(page)
+    assert len(model.payloads) == 2
+    assert results["b1"].status == "ok"
+    assert results["b1"].translation == "每个边界框有四个数。"
+    assert results["b1"].attempts == 2
 
 
 def test_a_formula_written_as_plain_text_is_kept_but_unpaired_dollars_fall_back() -> None:

@@ -1,6 +1,7 @@
 const fs = require("fs");
 const path = require("path");
 const { normalizeDesktopRuntimeSettings } = require("./runtime-settings");
+const { checkBackendIdle } = require("./backend-http");
 
 const DEFAULT_OCR_PROVIDER = "paddle";
 const DEFAULT_MODEL = "deepseek-flash";
@@ -25,6 +26,117 @@ const CREDENTIAL_FIELDS = [
     envName: "RETAIN_TRANSLATION_API_KEY",
   },
 ];
+const DEFAULT_ENV_NAMES = [
+  "RETAIN_DEFAULT_OCR_PROVIDER",
+  "RETAIN_DEFAULT_TRANSLATION_MODEL",
+  "RETAIN_DEFAULT_TRANSLATION_BASE_URL",
+  "RETAIN_DEFAULT_RENDER_ENGINE",
+];
+const NON_SECRET_TOKEN_COUNT_KEYS = new Set([
+  "max_tokens",
+  "maxtokens",
+  "max_completion_tokens",
+  "maxcompletiontokens",
+  "token_budget",
+  "tokenbudget",
+  "prompt_tokens",
+  "completion_tokens",
+  "total_tokens",
+  "tokenizer",
+]);
+
+const FORBIDDEN_OBJECT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function isSensitiveNestedKey(key) {
+  const normalized = `${key || ""}`.trim().toLowerCase();
+  if (!normalized || NON_SECRET_TOKEN_COUNT_KEYS.has(normalized)) {
+    return false;
+  }
+  if (
+    normalized === "authorization"
+    || normalized === "proxy-authorization"
+    || normalized === "proxy_authorization"
+    || normalized === "credential"
+    || normalized === "credentials"
+    || normalized === "x-api-key"
+    || normalized === "x_api_key"
+    || normalized === "api-key"
+    || normalized === "api_key"
+    || normalized === "apikey"
+    || normalized === "token"
+    || normalized === "secret"
+    || normalized === "password"
+    || normalized === "passwd"
+    || normalized === "cookie"
+    || normalized === "set-cookie"
+  ) {
+    return true;
+  }
+  return /(?:^|[_-])(api[_-]?key|token|secret|password|passwd|credential|credentials|authorization|auth[_-]?header|bearer)$/.test(normalized)
+    || /(?:apikey|token|secret|password|credential)$/i.test(normalized);
+}
+
+function looksLikeSecretHeaderValue(value) {
+  return typeof value === "string" && /^\s*(?:Bearer|Basic|Token)\s+\S+/i.test(value);
+}
+
+function sanitizeNestedConfigValue(value, insideHeaders = false) {
+  if (Array.isArray(value)) {
+    let stripped = false;
+    const next = value.map((item) => {
+      const res = sanitizeNestedConfigValue(item, insideHeaders);
+      if (res.stripped) stripped = true;
+      return res.value;
+    });
+    return { value: next, stripped };
+  }
+  if (typeof value !== "object" || value === null) {
+    return { value, stripped: false };
+  }
+  let stripped = false;
+  const result = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (FORBIDDEN_OBJECT_KEYS.has(key)) {
+      stripped = true;
+      continue;
+    }
+    const lowerKey = key.trim().toLowerCase();
+    const isHeadersBag = insideHeaders
+      || lowerKey === "extra_headers"
+      || lowerKey === "extraheaders"
+      || lowerKey === "headers";
+    if (isSensitiveNestedKey(key) || (insideHeaders && looksLikeSecretHeaderValue(entry))) {
+      if (entry !== "" && entry !== null && entry !== undefined) {
+        stripped = true;
+      }
+      continue;
+    }
+    const nested = sanitizeNestedConfigValue(entry, isHeadersBag);
+    if (nested.stripped) stripped = true;
+    result[key] = nested.value;
+  }
+  return { value: result, stripped };
+}
+
+function sanitizeNestedConfigObject(value) {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return {};
+  }
+  return sanitizeNestedConfigValue(value).value;
+}
+
+function hasSensitiveNestedFields(raw = {}) {
+  if (typeof raw !== "object" || raw === null) {
+    return false;
+  }
+  return (
+    sanitizeNestedConfigValue(raw.ocrOptions).stripped
+    || sanitizeNestedConfigValue(raw.translationOptions).stripped
+    || sanitizeNestedConfigValue(raw.developerConfig).stripped
+    || sanitizeNestedConfigValue(raw.renderConfig).stripped
+  );
+}
+
 // The Rust API re-resolves redacted `request_json` credentials from these
 // environment variables, so the desktop config remains the single source of
 // truth for retries after a restart.
@@ -56,6 +168,54 @@ function createDesktopConfigStore(app, options = {}) {
   const desktopApiKey = options.desktopApiKey || "";
   const { storage: safeStorage, electronRuntime } = resolveSafeStorage(options);
   let credentialStorageWarning = "";
+  let undecryptableCiphertexts = {};
+  // 后端实际生效的配置快照：仅在托管后端成功启动/重启后更新。
+  // 复用外部后端（无 runningConfigSnapshot）时由独立持久的 pendingRestartRequired
+  // 保持待重启标记，避免第二次原样保存时被误清零。
+  let runningConfigSnapshot = null;
+  let pendingRestartRequired = false;
+
+  function markBackendRunningConfig(configOrSnapshot, env = process.env) {
+    pendingRestartRequired = false;
+    if (Array.isArray(configOrSnapshot)) {
+      runningConfigSnapshot = [...configOrSnapshot];
+      return runningConfigSnapshot;
+    }
+    runningConfigSnapshot = snapshotCredentialEnv(env, configOrSnapshot);
+    return runningConfigSnapshot;
+  }
+
+  function clearBackendRunningConfig({ resetPendingRestart = true } = {}) {
+    runningConfigSnapshot = null;
+    if (resetPendingRestart) {
+      pendingRestartRequired = false;
+    }
+  }
+
+  function getRunningConfigSnapshot() {
+    return Array.isArray(runningConfigSnapshot) ? [...runningConfigSnapshot] : null;
+  }
+
+  function isPendingRestartRequired() {
+    return pendingRestartRequired;
+  }
+
+  function setPendingRestartRequired(value) {
+    pendingRestartRequired = Boolean(value);
+    return pendingRestartRequired;
+  }
+
+  function clearPendingRestartRequired() {
+    pendingRestartRequired = false;
+  }
+
+  function isBackendRestartRequired(config, env = process.env) {
+    if (Array.isArray(runningConfigSnapshot)) {
+      const currentSnapshot = snapshotCredentialEnv(env, config);
+      return !snapshotsEqual(runningConfigSnapshot, currentSnapshot);
+    }
+    return pendingRestartRequired;
+  }
 
   // 端口已动态化：实际端口由 main 进程在启动时解析，经此回调注入前端 apiBase。
   // 回调未就绪（尚未解析完成）时回退到默认口，与前端 runtime.ts 的兑底值保持一致。
@@ -134,6 +294,7 @@ function createDesktopConfigStore(app, options = {}) {
     const decoded = { ...config };
     let needsMigration = false;
     let undecryptable = false;
+    const failedCiphertexts = {};
     for (const field of CREDENTIAL_FIELDS) {
       const stored = credentialValue(config, field);
       if (stored && !stored.startsWith(ENCRYPTED_CREDENTIAL_PREFIX)) {
@@ -143,9 +304,12 @@ function createDesktopConfigStore(app, options = {}) {
       setCredentialValue(decoded, field, plain);
       if (stored && !plain) {
         undecryptable = true;
+        if (stored.startsWith(ENCRYPTED_CREDENTIAL_PREFIX)) {
+          failedCiphertexts[field.key] = stored;
+        }
       }
     }
-    return { config: decoded, needsMigration, undecryptable };
+    return { config: decoded, needsMigration, undecryptable, failedCiphertexts };
   }
 
   function encryptCredential(value, field) {
@@ -168,10 +332,23 @@ function createDesktopConfigStore(app, options = {}) {
     return `${ENCRYPTED_CREDENTIAL_PREFIX}${Buffer.from(encrypted).toString("base64")}`;
   }
 
-  function encryptCredentials(config) {
-    const encoded = { ...config };
+  function encryptCredentials(config, preservedCiphertexts = {}) {
+    // 持久化边界统一递归清理全部 4 类配置对象中的嵌套敏感字段，
+    // 严禁任何 credential / token / api_key / Authorization / secret / password 明文落盘。
+    const encoded = {
+      ...config,
+      ocrOptions: normalizeOcrOptions(config.ocrOptions),
+      translationOptions: sanitizeNestedConfigObject(config.translationOptions),
+      developerConfig: sanitizeNestedConfigObject(config.developerConfig),
+      renderConfig: sanitizeNestedConfigObject(config.renderConfig),
+    };
     for (const field of CREDENTIAL_FIELDS) {
-      setCredentialValue(encoded, field, encryptCredential(credentialValue(encoded, field), field));
+      const value = credentialValue(encoded, field);
+      if (!value && preservedCiphertexts[field.key]) {
+        setCredentialValue(encoded, field, preservedCiphertexts[field.key]);
+        continue;
+      }
+      setCredentialValue(encoded, field, encryptCredential(value, field));
     }
     return encoded;
   }
@@ -205,29 +382,43 @@ function createDesktopConfigStore(app, options = {}) {
     publishDefaultEnv(config);
   }
 
-  function writeConfigFile(config) {
+  function writeConfigFile(config, preservedCiphertexts = {}) {
     const configPath = resolveDesktopConfigPath();
     fs.mkdirSync(path.dirname(configPath), { recursive: true });
-    fs.writeFileSync(
-      configPath,
-      `${JSON.stringify(encryptCredentials(config), null, 2)}\n`,
-      "utf8",
-    );
+    const serialized = `${JSON.stringify(encryptCredentials(config, preservedCiphertexts), null, 2)}\n`;
+    const tmpPath = `${configPath}.${process.pid}.${Date.now()}.tmp`;
+    try {
+      fs.writeFileSync(tmpPath, serialized, "utf8");
+      fs.renameSync(tmpPath, configPath);
+    } catch (error) {
+      try {
+        if (fs.existsSync(tmpPath)) {
+          fs.unlinkSync(tmpPath);
+        }
+      } catch {
+        // Ignore temp file cleanup error.
+      }
+      throw error;
+    }
   }
 
   function loadDesktopConfig() {
     credentialStorageWarning = "";
+    undecryptableCiphertexts = {};
     const configPath = resolveDesktopConfigPath();
     if (!fs.existsSync(configPath)) {
       return createDefaultDesktopConfig();
     }
     try {
       const raw = fs.readFileSync(configPath, "utf8");
-      const parsed = normalizeDesktopConfig(JSON.parse(raw));
-      const { config, needsMigration, undecryptable } = decryptCredentials(parsed);
+      const rawParsed = JSON.parse(raw);
+      const nestedSecretsDirty = hasSensitiveNestedFields(rawParsed);
+      const parsed = normalizeDesktopConfig(rawParsed);
+      const { config, needsMigration, undecryptable, failedCiphertexts } = decryptCredentials(parsed);
+      undecryptableCiphertexts = failedCiphertexts;
       publishCredentialEnv(config);
-      if (needsMigration && !undecryptable) {
-        if (!encryptionAvailable()) {
+      if ((needsMigration || nestedSecretsDirty) && !undecryptable) {
+        if (needsMigration && !encryptionAvailable()) {
           credentialStorageWarning =
             "系统安全存储不可用，配置中的 Token 仍以明文保存在本机；请重新输入 Token 或配置操作系统钥匙串。";
           console.error("[desktop] safeStorage unavailable; refusing to rewrite plaintext credentials");
@@ -249,17 +440,63 @@ function createDesktopConfigStore(app, options = {}) {
   }
 
   function saveDesktopConfig(payload = {}) {
+    const currentConfig = loadDesktopConfig();
+    const beforeSnapshot = snapshotCredentialEnv(process.env, currentConfig);
+    const priorWarning = credentialStorageWarning;
+    const priorUndecryptable = { ...undecryptableCiphertexts };
     credentialStorageWarning = "";
-    const nextConfig = mergeDesktopConfig(loadDesktopConfig(), payload);
+
+    const nextConfig = mergeDesktopConfig(currentConfig, payload);
+    const runtime = payload.runtimeConfig && typeof payload.runtimeConfig === "object" ? payload.runtimeConfig : {};
+    const explicitClearList = [
+      ...(Array.isArray(payload.clearUndecryptableCredentials) ? payload.clearUndecryptableCredentials : []),
+      ...(Array.isArray(payload.clearCredentials) ? payload.clearCredentials : []),
+    ];
+    for (const field of CREDENTIAL_FIELDS) {
+      if (explicitClearList.includes(field.key) || payload[field.key] === null || runtime[field.key] === null) {
+        setCredentialValue(nextConfig, field, "");
+      }
+    }
+
+    // Preserve on-disk safe:v1: ciphertext for any credential that failed decryption
+    // unless the user supplied a new non-empty value or explicitly cleared it.
+    const preservedCiphertexts = {};
+    for (const field of CREDENTIAL_FIELDS) {
+      const savedCipher = priorUndecryptable[field.key];
+      if (!savedCipher) {
+        continue;
+      }
+      const nextValue = credentialValue(nextConfig, field).trim();
+      const explicitlyCleared = explicitClearList.includes(field.key)
+        || payload[field.key] === null
+        || runtime[field.key] === null;
+      if (!nextValue && !explicitlyCleared) {
+        preservedCiphertexts[field.key] = savedCipher;
+      }
+    }
+
     // Throws when a plaintext credential would have to be written without
     // safeStorage; callers surface the message instead of silently degrading.
-    writeConfigFile(nextConfig);
-    const runtime = payload.runtimeConfig && typeof payload.runtimeConfig === "object" ? payload.runtimeConfig : {};
-    const clearedFields = CREDENTIAL_FIELDS.filter((field) => field.envName &&
-      (Object.prototype.hasOwnProperty.call(payload, field.key)
+    writeConfigFile(nextConfig, preservedCiphertexts);
+
+    undecryptableCiphertexts = preservedCiphertexts;
+    if (Object.keys(preservedCiphertexts).length > 0 && priorWarning && !credentialStorageWarning) {
+      credentialStorageWarning = priorWarning;
+    }
+
+    const clearedFields = CREDENTIAL_FIELDS.filter((field) => field.envName
+      && !preservedCiphertexts[field.key]
+      && (explicitClearList.includes(field.key)
+        || Object.prototype.hasOwnProperty.call(payload, field.key)
         || Object.prototype.hasOwnProperty.call(runtime, field.key)))
       .map((field) => field.key);
     publishCredentialEnv(nextConfig, clearedFields);
+    const afterSnapshot = snapshotCredentialEnv(process.env, nextConfig);
+    if (Array.isArray(runningConfigSnapshot)) {
+      pendingRestartRequired = !snapshotsEqual(runningConfigSnapshot, afterSnapshot);
+    } else if (!snapshotsEqual(beforeSnapshot, afterSnapshot)) {
+      pendingRestartRequired = true;
+    }
     return nextConfig;
   }
 
@@ -285,8 +522,10 @@ function createDesktopConfigStore(app, options = {}) {
       browserConfig: buildBrowserConfig(config),
       developerConfig: config.developerConfig || {},
       runtimeConfig: buildDesktopRuntimeConfig(config),
+      backendRestartRequired: isBackendRestartRequired(config),
       credentialStorageWarning,
       credentialStorageEncrypted: encryptionAvailable(),
+      undecryptableCredentials: Object.keys(undecryptableCiphertexts),
     };
   }
 
@@ -294,10 +533,17 @@ function createDesktopConfigStore(app, options = {}) {
     buildBrowserConfig,
     buildDesktopConfigResponse,
     buildDesktopRuntimeConfig,
+    clearBackendRunningConfig,
+    clearPendingRestartRequired,
     createDefaultDesktopConfig,
+    getRunningConfigSnapshot,
+    isBackendRestartRequired,
+    isPendingRestartRequired,
     loadDesktopConfig,
+    markBackendRunningConfig,
     resolveDesktopConfigPath,
     saveDesktopConfig,
+    setPendingRestartRequired,
   };
 }
 
@@ -335,6 +581,8 @@ function normalizeOcrOptions(value) {
       if (!/^[a-z][a-z0-9_-]*$/.test(providerId)) continue;
       normalized[providerId] = Object.fromEntries(Object.entries(options).filter(([key, entry]) =>
         !["command", "raw_provider", "__proto__", "constructor", "prototype"].includes(key)
+        && !isSensitiveNestedKey(key)
+        && !looksLikeSecretHeaderValue(entry)
         && (typeof entry === "string" || typeof entry === "boolean"
           || (typeof entry === "number" && Number.isFinite(entry)))));
     }
@@ -368,14 +616,9 @@ function normalizeDesktopConfig(raw = {}) {
     model: normalizeTrimmedString(raw.model, defaults.model),
     baseUrl: normalizeTrimmedString(raw.baseUrl, defaults.baseUrl),
     url: normalizeTrimmedString(raw.url, defaults.url),
-    translationOptions: typeof raw.translationOptions === "object" && raw.translationOptions !== null && !Array.isArray(raw.translationOptions)
-      ? { ...raw.translationOptions }
-      : {},
-    developerConfig: typeof raw.developerConfig === "object" && raw.developerConfig !== null
-      ? { ...raw.developerConfig }
-      : {},
-    renderConfig: typeof raw.renderConfig === "object" && raw.renderConfig !== null && !Array.isArray(raw.renderConfig)
-      ? { ...raw.renderConfig } : {},
+    translationOptions: sanitizeNestedConfigObject(raw.translationOptions),
+    developerConfig: sanitizeNestedConfigObject(raw.developerConfig),
+    renderConfig: sanitizeNestedConfigObject(raw.renderConfig),
     closeToTrayHintShown: !!raw.closeToTrayHintShown,
   };
 }
@@ -424,25 +667,105 @@ function mergeDesktopConfig(currentConfig, payload = {}) {
   return normalizeDesktopConfig(merged);
 }
 
-const credentialEnvNames = CREDENTIAL_FIELDS.map((field) => field.envName).filter(Boolean);
-function snapshotCredentialEnv(env = process.env) {
-  return credentialEnvNames.map((name) => env[name] || "");
+const restartSensitiveEnvNames = [
+  ...CREDENTIAL_FIELDS.map((field) => field.envName).filter(Boolean),
+  ...DEFAULT_ENV_NAMES,
+];
+
+function snapshotCredentialEnv(env = process.env, config = null) {
+  const envSnapshot = restartSensitiveEnvNames.map((name) => env[name] || "");
+  if (config && typeof config === "object") {
+    const runtime = normalizeDesktopRuntimeSettings(config.desktopRuntimeConfig);
+    envSnapshot.push(
+      String(runtime.trustEnvProxy),
+      String(runtime.deepseekStream),
+      String(runtime.allowPrivateProviderUrls),
+      String(runtime.maxRunningJobs),
+      String(runtime.derivedCacheRetentionDays),
+      String(runtime.translationCacheTtlDays),
+    );
+  }
+  return envSnapshot;
 }
 
-async function syncCredentialBackend({ before, after, external, running, health, restart }) {
+function snapshotsEqual(left, right) {
+  return (
+    Array.isArray(left)
+    && Array.isArray(right)
+    && left.length === right.length
+    && left.every((value, index) => value === right[index])
+  );
+}
+
+async function syncCredentialBackend({
+  before,
+  after,
+  runningSnapshot = null,
+  pendingRestartRequired = false,
+  onPendingRestartChange = null,
+  configStore = null,
+  external,
+  running,
+  health,
+  restart,
+}) {
   const deferred = { backendRestarted: false, backendRestartRequired: true };
-  if (before.every((value, index) => value === after[index])) {
+  const effectiveRunningSnapshot = Array.isArray(runningSnapshot)
+    ? runningSnapshot
+    : (configStore && typeof configStore.getRunningConfigSnapshot === "function"
+      ? configStore.getRunningConfigSnapshot()
+      : null);
+  const effectivePendingRestart = Boolean(
+    pendingRestartRequired
+    || (configStore && typeof configStore.isPendingRestartRequired === "function"
+      ? configStore.isPendingRestartRequired()
+      : false),
+  );
+  const updatePendingRestart = (value) => {
+    if (typeof onPendingRestartChange === "function") {
+      onPendingRestartChange(value);
+    }
+    if (configStore && typeof configStore.setPendingRestartRequired === "function") {
+      configStore.setPendingRestartRequired(value);
+    }
+  };
+
+  // 优先对比后端实际生效的 runningSnapshot；若缺失（如复用外部后端），
+  // 必须结合独立待重启标志 pendingRestartRequired，防止再次原样保存时误清零。
+  const hasRunningSnapshot = Array.isArray(effectiveRunningSnapshot);
+  const effectiveBaseline = hasRunningSnapshot ? effectiveRunningSnapshot : before;
+  const configDrifted = !snapshotsEqual(effectiveBaseline, after);
+  const needsRestart = hasRunningSnapshot
+    ? configDrifted
+    : (effectivePendingRestart || configDrifted);
+
+  if (!needsRestart) {
+    updatePendingRestart(false);
     return { backendRestarted: false, backendRestartRequired: false };
   }
-  if (external || !running) return deferred;
+  if (external || !running) {
+    updatePendingRestart(true);
+    return deferred;
+  }
   try {
-    const state = await health();
-    if (state?.data?.running_jobs !== 0 || state?.data?.queue_depth !== 0) return deferred;
+    const idleCheck = await checkBackendIdle(health);
+    if (!idleCheck.idle) {
+      updatePendingRestart(true);
+      return deferred;
+    }
     await restart();
+    updatePendingRestart(false);
     return { backendRestarted: true, backendRestartRequired: false };
   } catch {
+    updatePendingRestart(true);
     return deferred;
   }
 }
 
-module.exports = { createDesktopConfigStore, snapshotCredentialEnv, syncCredentialBackend };
+module.exports = {
+  createDesktopConfigStore,
+  sanitizeNestedConfigObject,
+  snapshotCredentialEnv,
+  snapshotsEqual,
+  syncCredentialBackend,
+};

@@ -4,12 +4,16 @@ from dataclasses import replace
 from pathlib import Path
 import time
 
+import fitz
+
 from foundation.config import layout
 from services.rendering.source_cleanup.types import BBoxTextStripCandidates
 from services.rendering.source_cleanup.types import BBoxTextStripResult
 from services.rendering.source_cleanup.contracts import SourceCleanupRequest
 from services.rendering.source_cleanup.contracts import SourceCleanupResult
 from services.rendering.source_cleanup.pdf.document import strip_bbox_text_rects_from_pdf_copy
+from services.rendering.source_cleanup.planning.geometry import ocr_bbox_to_pdf_rect
+from services.rendering.source_cleanup.planning.items import item_strip_bbox_for_page
 from services.rendering.source_cleanup.planning.planner import plan_source_cleanup
 
 
@@ -44,7 +48,15 @@ def execute_source_cleanup(request: SourceCleanupRequest) -> SourceCleanupResult
         skip_formula_pages=request.options.skip_formula_pages,
         max_elapsed_seconds=request.options.max_elapsed_seconds,
     )
-    result = replace(result, candidates=_candidates_with_runtime_metadata(candidates, result))
+    result = replace(
+        result,
+        candidates=_candidates_with_runtime_metadata(
+            candidates,
+            result,
+            source_pdf_path=request.source_pdf_path,
+            translated_pages=request.translated_pages,
+        ),
+    )
     return SourceCleanupResult(bbox_text_strip=result)
 
 
@@ -118,15 +130,66 @@ def build_bbox_text_stripped_pdf_copy(
         candidate_source=candidates.candidate_source,
         max_elapsed_seconds=max_elapsed_seconds,
     )
-    return replace(result, candidates=_candidates_with_runtime_metadata(candidates, result))
+    return replace(
+        result,
+        candidates=_candidates_with_runtime_metadata(
+            candidates,
+            result,
+            source_pdf_path=source_pdf_path,
+            translated_pages=translated_pages,
+        ),
+    )
+
+
+def _cid_fallback_item_ids(
+    *,
+    source_pdf_path: Path,
+    translated_pages: dict[int, list[dict]],
+    cid_rects_by_page: dict[int, tuple[tuple[float, float, float, float], ...]],
+) -> frozenset[str]:
+    if not cid_rects_by_page or not translated_pages:
+        return frozenset()
+    matched_ids: set[str] = set()
+    try:
+        with fitz.open(source_pdf_path) as doc:
+            for page_idx, raw_rects in cid_rects_by_page.items():
+                if page_idx < 0 or page_idx >= len(doc) or not raw_rects:
+                    continue
+                page = doc[page_idx]
+                fallback_rects = [fitz.Rect(rect) for rect in raw_rects]
+                for item in translated_pages.get(page_idx) or []:
+                    item_id = str(item.get("item_id") or "").strip()
+                    if not item_id:
+                        continue
+                    pdf_rect = ocr_bbox_to_pdf_rect(page, item_strip_bbox_for_page(item, page))
+                    if pdf_rect is None:
+                        continue
+                    if any(pdf_rect.intersects(rect) for rect in fallback_rects):
+                        matched_ids.add(item_id)
+    except Exception:
+        return frozenset()
+    return frozenset(matched_ids)
 
 
 def _candidates_with_runtime_metadata(
     candidates: BBoxTextStripCandidates,
     result: BBoxTextStripResult,
+    *,
+    source_pdf_path: Path | None = None,
+    translated_pages: dict[int, list[dict]] | None = None,
 ) -> BBoxTextStripCandidates:
+    cid_item_ids = (
+        _cid_fallback_item_ids(
+            source_pdf_path=source_pdf_path,
+            translated_pages=translated_pages or {},
+            cid_rects_by_page=result.cid_cover_fallback_rects_by_page,
+        )
+        if source_pdf_path is not None and result.cid_cover_fallback_rects_by_page
+        else frozenset()
+    )
     return replace(
         candidates,
+        uncovered_unsafe_vector_item_ids=candidates.uncovered_unsafe_vector_item_ids | cid_item_ids,
         pages_skipped_form_xobject=result.pages_skipped_form_xobject,
         pages_strip_no_effect=result.pages_strip_no_effect,
         skipped_form_xobject_page_indices=result.skipped_form_xobject_page_indices,

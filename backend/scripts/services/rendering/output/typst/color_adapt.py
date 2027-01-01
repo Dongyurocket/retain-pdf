@@ -110,7 +110,10 @@ def text_color_for_fill(fill: tuple[float, float, float]) -> tuple[float, float,
 
 
 def should_probe_title_visual_color(fill: tuple[float, float, float]) -> bool:
-    return relative_brightness(fill) < LIGHT_BACKGROUND_VISUAL_TITLE_BRIGHTNESS_MIN
+    # Allow visual foreground color probing on light/white backgrounds as well
+    # when text spans are absent (e.g. scanned or outlined colored headings).
+    del fill
+    return True
 
 
 def _color_distance_sq(
@@ -406,9 +409,9 @@ def apply_adaptive_overlay_colors(
         text_color = text_color_for_fill(fill)
         if rect is not None and title_like:
             title_color = (
-                text_color_sampler.title_text_color(rect)
+                text_color_sampler.title_text_color(rect, background=fill)
                 if text_color_sampler is not None
-                else title_text_color_from_text_spans(page, rect)
+                else title_text_color_from_text_spans(page, rect, background=fill)
             )
             if title_color is None:
                 if not _item_needs_local_color_sampling(next_item) and not _item_uses_explicit_white_fill(next_item):
@@ -417,7 +420,7 @@ def apply_adaptive_overlay_colors(
                     text_color = text_color_for_fill(fill)
                 title_color = (
                     title_text_color_from_visual_components(page, rect, fill)
-                    if should_probe_title_visual_color(fill)
+                    if rect is not None and should_probe_title_visual_color(fill)
                     else None
                 )
             if title_color is not None:

@@ -4,7 +4,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tower::util::ServiceExt;
 
-use crate::api_tests::jobs_common::{minimal_pdf_bytes, read_json, test_state};
+use crate::api_tests::jobs_common::{minimal_pdf_bytes, read_json, test_state, ScopedEnvVars};
 use crate::app::build_app;
 use crate::models::{CreateJobInput, JobArtifacts, JobSnapshot, JobStatusKind};
 
@@ -45,6 +45,7 @@ fn seed_ocr_checkpoint_files(state: &crate::AppState, job: &JobSnapshot) {
 
 #[tokio::test]
 async fn rerun_replays_same_key_rejects_reuse_and_reports_active_derived_job() {
+    let _env = ScopedEnvVars::set_many(&[("RETAIN_TRANSLATION_API_KEY", "sk-idempotency-test")]);
     let state = test_state("idempotency-rerun-contract");
     let mut source = source_job_with_artifacts(
         "job-idempotency-source",

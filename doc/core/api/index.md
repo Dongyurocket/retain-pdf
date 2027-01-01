@@ -41,6 +41,7 @@
 - `40100`：鉴权失败
 - `40400`：资源不存在
 - `40900`：状态冲突
+- `410`（`feature_retired`）：RetainPDF Lite 已退役的内置知识库 / AI 问答接口（已迁移至 PaperQuay），返回顶层 `code: "feature_retired"`、`data: { feature, replacement: "PaperQuay" }` 与标准 `error: { code: "feature_retired", details: { feature, replacement: "PaperQuay" } }`
 - `42900`：模型或外部服务限流
 - `50200`：模型或外部服务失败
 - `50000`：内部错误
@@ -49,23 +50,20 @@
 
 ## 2. 推荐前端接入路径
 
-图书馆页面优先使用“书籍语义”接口：
+RetainPDF Lite 聚焦 PDF 保留排版翻译核心链路，源文档与任务列表通过以下接口访问：
 
-- `GET /api/v1/library/books`
-- `GET /api/v1/library/books/{job_id}`
-- `DELETE /api/v1/library/books/{job_id}`
-- `POST /api/v1/library/books/delete`
-- `GET /api/v1/library/books/{job_id}/cover`
-- `GET /api/v1/library/books/{job_id}/thumbnail`
+- `GET /api/v1/documents`、`GET /api/v1/documents/{document_id}`、`DELETE /api/v1/documents/{document_id}`、`POST /api/v1/documents/{document_id}/translate`
+- `GET /api/v1/documents/{document_id}/source.pdf`、`GET /api/v1/documents/{document_id}/cover`、`GET /api/v1/documents/{document_id}/thumbnail`
 
-任务创建和执行仍走 job API：
+任务创建和执行走 job API：
 
 1. `POST /api/v1/uploads`
 2. `POST /api/v1/jobs`
 3. `GET /api/v1/jobs/{job_id}`
 4. `GET /api/v1/jobs/{job_id}/events`
 5. 根据 `actions` / `artifacts` / `artifacts_display` 下载产物
-6. 阅读器和首页问答使用 `POST /api/v1/ai/ask`，携带 `document_id` 或 `job_id` 限定文档；旧 `/jobs/{job_id}/reader/ai/chat` 仅作兼容。
+
+> **RetainPDF Lite 已退役接口（HTTP `410 Gone`）**：旧图书馆书籍语义接口（`/api/v1/library/books*`）、内置 AI 问答接口（`POST /api/v1/ai/ask`、`POST /api/v1/jobs/{job_id}/reader/ai/chat`、`/api/v1/ai/conversations*`）、服务端收藏（`/api/v1/favorites*`）、合集（`/api/v1/collections*`）、全文检索（`/api/v1/search`）与独立资产上传（`/api/v1/assets*`）均已退役并由 **PaperQuay** 承接；调用上述路径统一返回 `410 Gone`（`code: "feature_retired"`, `error.code: "feature_retired"`, `replacement: "PaperQuay"`）。
 
 ### 能力与运行资产
 
@@ -111,83 +109,21 @@
 - `POST /api/v1/runtime-assets/download`：触发后台补齐，正常鉴权，可选请求体 `{"asset_ids": ["rpr_fit"]}`；省略请求体时补齐缺失的核心资产。
 - 资产项含 `id`、`title`、`version`、`optional`、`downloadable`、`source`、`state`、`bytes_done`、`bytes_total`、`error`（`state` 为 `bundled` / `ready` / `missing` / `downloading` / `failed`）。核心资产（`fonts`、`typst`）需 `RETAIN_PDF_RUNTIME_ASSETS=download`；可选资产（`rpr_fit`、`scan_ocr`）需 `RETAIN_PDF_OPTIONAL_ASSETS=on_demand`（桌面端默认启用）且显式请求。下载由服务端固定清单与校验控制，不接收客户端 URL 或路径。
 
-## 3. 图书馆接口
+## 3. 旧图书馆书籍接口（RetainPDF Lite 已退役 — `410 Gone`）
 
-列表：
+以下旧路由在 RetainPDF Lite 中已全部退役，统一返回 HTTP `410 Gone`（`code: "feature_retired"`, `error.code: "feature_retired"`, `replacement: "PaperQuay"`）：
 
-`GET /api/v1/library/books?limit=20&offset=0&q=physics`
-
-查询参数：
-
-- `limit` / `offset`：分页。
-- `q`：可选，全库搜索书名、源文件名、job_id、源 URL 和状态文本。
-
-返回 `data.items[]`：
-
-```json
-{
-  "id": "job-id",
-  "job_id": "job-id",
-  "title": "book title",
-  "display_name": "book title",
-  "source_file_name": "source.pdf",
-  "authors": null,
-  "page_count": 533,
-  "status": "succeeded",
-  "stage": "finished",
-  "stage_detail": "done",
-  "progress": {
-    "current": 533,
-    "total": 533,
-    "percent": 100.0
-  },
-  "cover_url": "/api/v1/library/books/job-id/cover",
-  "thumbnail_url": "/api/v1/library/books/job-id/thumbnail",
-  "output_pdf_ready": true,
-  "markdown_ready": true,
-  "bundle_ready": true,
-  "created_at": "2026-05-16T00:00:00Z",
-  "updated_at": "2026-05-16T00:10:00Z"
-}
-```
-
-详情：
-
-`GET /api/v1/library/books/{job_id}`
-
-返回重点字段：
-
-- `id`
-- `job_id`
-- `title`
-- `authors`
-- `source_file_name`
-- `page_count`
-- `source_language`
-- `target_language`
-- `file_size_bytes`
-- `status`
-- `stage`
-- `progress`
-- `cover_url`
-- `thumbnail_url`
-- `artifacts`
-
-删除：
-
+- `GET /api/v1/library/books`
+- `GET /api/v1/library/books/{job_id}`
 - `DELETE /api/v1/library/books/{job_id}`
-- `DELETE /api/v1/library/books/{job_id}?force=true`
 - `POST /api/v1/library/books/delete`
+- `GET /api/v1/library/books/{job_id}/cover`
+- `GET /api/v1/library/books/{job_id}/thumbnail`
 
-删除行为：
-
-- 删除主 job 记录
-- 删除关联 `artifacts` / `job_artifact_entries` / `events`
-- 删除 `DATA_ROOT/jobs/{job_id}`
-- 删除 `DATA_ROOT/downloads/{job_id}.zip`
-- 如果存在 `{job_id}-ocr` 子任务，一并删除
-- 默认不删除 `uploads` 源文件
-- `queued` / `running` 默认拒绝删除，除非传 `force=true`
+替代方案：
+- 任务查询与产物访问请使用 `/api/v1/jobs`、`/api/v1/jobs/{job_id}`、`/api/v1/jobs/{job_id}/cover`、`/api/v1/jobs/{job_id}/thumbnail`；
+- 源文档记录与删除请使用 `/api/v1/documents` 与 `DELETE /api/v1/documents/{document_id}?force=true`（强删会先取消并等待关联任务及 `{job_id}-ocr` 子任务退出，再删除 DB 行与磁盘目录）；
+- 完整论文库管理与知识库能力由 **PaperQuay** 提供。
 
 ## 4. 上传接口
 
@@ -421,22 +357,14 @@ PDF 元数据：
 
 某一侧 PDF 尚未就绪时，该侧返回 `null`。
 
-### 服务端收藏与摘录
+### 服务端收藏与 AI 问答（RetainPDF Lite 已退役 — `410 Gone`）
 
-- `POST /api/v1/favorites`：传 `document_id` 或 `job_id`，以及零基 `page_idx`、`block_id` 和 `quote_text`；无 block 匹配时保留页码与选区快照。
-- `GET /api/v1/favorites?document_id=...`：查询文档收藏；省略参数查询全部收藏。
-- `PATCH /api/v1/favorites/{favorite_id}`：仅更新 `{ "note": "..." }`，空字符串清空备注，保留 ID、引文与锚点。
-- `DELETE /api/v1/favorites/{favorite_id}`：删除收藏。
+以下接口在 RetainPDF Lite 中均已退役并由 **PaperQuay** 承接，请求统一返回 HTTP `410 Gone`（`code: "feature_retired"`, `error.code: "feature_retired"`, `replacement: "PaperQuay"`）：
 
-只提供 `document_id` 时锚定其 active job；source-only 文档尚无任务时仍可按文档和页码收藏。首页和阅读器共同读写服务端收藏，本地批注另行保留。
+- 服务端收藏：`POST/GET /api/v1/favorites`、`PATCH/DELETE /api/v1/favorites/{favorite_id}`（前端阅读器本地批注/收藏仅存本地）
+- AI 问答：`POST /api/v1/ai/ask`、`POST /api/v1/jobs/{job_id}/reader/ai/chat`、`POST/GET/PATCH/DELETE /api/v1/ai/conversations*`
 
-### AI 问答
-
-`POST /api/v1/ai/ask` 经 Rust 代理至 retainpdf-ai `/v1/ask`。请求支持 `question`、`document_id` / `job_id`、`conversation_id`、`stream`、`llm_api_key`、`llm_base_url`、`llm_url`、`llm_model`、`force_compress`。
-
-`llm_url` 是直接使用的 Full URL；显式提供 `llm_base_url` 且 Full URL 为空时，会清除该请求继承的服务端 Full URL。`force_compress=true` 在回答前尝试压缩历史记忆，仍需非空问题；流式返回可含 `compress`，`done` 回传 `conversation_id` 和 `persisted`。非流式使用 JSON 包装，流式为 SSE。
-
-前端 `fetchReaderAiChat` 及 data-port 旧出口已标记 deprecated，无生产消费者；旧 HTTP 路由仍保留兼容。详见 [Reader AI API](./reader-ai-chat.md) 和 [图书馆数据层 API](../frontend/frontend-library-api.md)。
+`GET /api/v1/capabilities` 中 `ai_service` 固定返回 `{ "configured": false, "has_llm_api_key": false, "retired": true }`。
 
 ## 9. OCR-only 接口
 

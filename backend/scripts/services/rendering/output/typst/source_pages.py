@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from typing import Callable
 
@@ -9,6 +8,9 @@ from services.rendering.layout.model.models import RenderBlock
 from services.rendering.layout.payload.blocks import build_render_blocks
 from services.rendering.output.typst import block_config as typst_config
 from services.rendering.output.typst.fit_helpers import render_block_fit_helpers
+from services.rendering.output.typst.shared import escape_typst_string
+from services.rendering.output.typst.shared import resolve_typst_asset_relpath
+from services.rendering.output.typst.shared import typst_font_family_expr
 from services.pipeline_shared.events import emit_render_page_progress
 
 
@@ -16,8 +18,9 @@ BuildTypstBlockFn = Callable[[str, RenderBlock], str]
 
 
 def typst_book_prelude(font_family: str) -> list[str]:
+    font_expr = typst_font_family_expr(font_family)
     lines = [
-        f'#set text(font: "{font_family}", size: {fonts.DEFAULT_FONT_SIZE}pt)',
+        f"#set text(font: {font_expr}, size: {fonts.DEFAULT_FONT_SIZE}pt)",
     ]
     lines.extend(typst_config.typst_package_imports())
     lines.extend(render_block_fit_helpers())
@@ -56,9 +59,10 @@ def append_background_page_source(
     block_builder: BuildTypstBlockFn,
 ) -> None:
     render_blocks = build_render_blocks(translated_items, page_width=page_width, page_height=page_height)
+    safe_source_rel = escape_typst_string(str(source_rel).replace("\\", "/"))
     lines.append(f"#set page(width: {page_width}pt, height: {page_height}pt, margin: 0pt, fill: none)")
     lines.append(
-        f'#place(top + left, dx: 0pt, dy: 0pt, image("{source_rel}", page: {source_page_idx + 1}, width: {page_width}pt))'
+        f'#place(top + left, dx: 0pt, dy: 0pt, image("{safe_source_rel}", page: {source_page_idx + 1}, width: {page_width}pt))'
     )
     for index, block in enumerate(render_blocks):
         block_id = f"bgp{page_index}_{block.block_id}_{index}"
@@ -102,7 +106,7 @@ def build_book_background_source_lines(
     font_family: str,
     block_builder: BuildTypstBlockFn,
 ) -> list[str]:
-    source_rel = os.path.relpath(source_pdf_path, work_dir)
+    source_rel = resolve_typst_asset_relpath(source_pdf_path, work_dir)
     lines = typst_book_prelude(font_family)
     page_count = len(page_specs)
     for page_index, (source_page_idx, page_width, page_height, translated_items) in enumerate(page_specs):

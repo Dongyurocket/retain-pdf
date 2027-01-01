@@ -88,7 +88,8 @@ pub(super) async fn is_cancel_requested_any(
 }
 
 /// Unified cancel check across both the in-memory cancel registry and persisted DB status
-/// for `job_id` and any related parent/extra job IDs.
+/// for `job_id` and any related parent/extra job IDs. Treats a disappeared DB row as
+/// canceled so workers cannot continue after a force-delete cleared the cancel registry.
 pub(super) async fn is_job_canceled(
     db: &Db,
     canceled_jobs: &RwLock<HashSet<String>>,
@@ -98,17 +99,15 @@ pub(super) async fn is_job_canceled(
     if is_cancel_requested_any(canceled_jobs, job_id, extra_cancel_job_ids).await {
         return true;
     }
-    if db
-        .get_job(job_id)
-        .ok()
-        .is_some_and(|saved| saved.status == JobStatusKind::Canceled)
-    {
-        return true;
+    match db.get_job_optional(job_id) {
+        Ok(None) => return true,
+        Ok(Some(saved)) if saved.status == JobStatusKind::Canceled => return true,
+        _ => {}
     }
-    extra_cancel_job_ids.iter().any(|id| {
-        db.get_job(id)
-            .ok()
-            .is_some_and(|saved| saved.status == JobStatusKind::Canceled)
+    extra_cancel_job_ids.iter().any(|id| match db.get_job_optional(id) {
+        Ok(None) => true,
+        Ok(Some(saved)) => saved.status == JobStatusKind::Canceled,
+        Err(_) => false,
     })
 }
 
@@ -127,6 +126,7 @@ pub(super) fn mark_job_canceled(
     job.stage_detail =
         Some(stage_detail.unwrap_or_else(|| job_stage_detail(JobStage::Canceled)).to_string());
     job.pid = None;
+    job.pid_created_at = None;
     job.updated_at = now.clone();
     if job.finished_at.is_none() {
         job.finished_at = Some(now);

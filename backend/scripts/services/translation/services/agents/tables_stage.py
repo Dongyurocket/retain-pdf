@@ -1,6 +1,7 @@
 """Opt-in table translation adapter for table structures already present in document.v1."""
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -17,7 +18,24 @@ TABLES_FILE_NAME = "tables.v1.json"
 TABLES_SCHEMA = "tables.v1"
 TABLE_MODES = frozenset({"off", "agent"})
 _CJK_RE = re.compile(r"[\u3400-\u9fff]")
+_KANA_RE = re.compile(r"[\u3040-\u30ff]")
 _LATIN_RE = re.compile(r"[A-Za-z]")
+_SCRIPT_TAG_RE = re.compile(r"</?(?:sup|sub)>", re.IGNORECASE)
+
+
+def _has_translatable_table_cell_text(text: str) -> bool:
+    plain = _SCRIPT_TAG_RE.sub("", str(text or "")).strip()
+    if not plain:
+        return False
+    # Japanese text mixes Kana with Kanji and should still be translated into Chinese.
+    if _KANA_RE.search(plain):
+        return True
+    if _CJK_RE.search(plain):
+        return False
+    if _LATIN_RE.search(plain):
+        return True
+    non_cjk_letters = [ch for ch in plain if ch.isalpha() and not _CJK_RE.match(ch)]
+    return len(non_cjk_letters) >= 2
 
 
 def normalize_tables_mode(value: Any) -> str:
@@ -122,7 +140,7 @@ def build_table_model(block: dict) -> dict[str, Any] | None:
                 rowspan = colspan = 1
             text = str(raw.get("text") or "").strip()
             header = raw["tag"] == "th"
-            candidate = bool(_LATIN_RE.search(text)) and not _CJK_RE.search(text)
+            candidate = _has_translatable_table_cell_text(text)
             cells.append({
                 "id": f"r{row_index}c{column}",
                 "row": row_index,
@@ -161,21 +179,93 @@ def _is_table(block: dict) -> bool:
     return str(block.get("type") or "").lower() == "table" or str(block.get("block_class") or "").lower() == "table"
 
 
+def _block_text(block: dict) -> str:
+    direct = str(block.get("text") or "").strip()
+    if direct:
+        return direct
+    content = block.get("content") if isinstance(block.get("content"), dict) else {}
+    return str(content.get("text") or "").strip()
+
+
+def _table_role(block: dict) -> str:
+    sub_type = str(block.get("sub_type") or "").strip().lower()
+    block_type = str(block.get("type") or "").strip().lower()
+    structure_role = str(block.get("structure_role") or "").strip().lower()
+    raw_type = str(((block.get("source") or {}).get("raw_type") if isinstance(block.get("source"), dict) else "") or "").strip().lower()
+    tags = {str(tag or "").strip().lower() for tag in (block.get("tags") or [])}
+    candidates = {sub_type, block_type, structure_role, raw_type, *tags}
+    if "table_caption" in candidates:
+        return "table_caption"
+    if "table_footnote" in candidates:
+        return "table_footnote"
+    if "table_body" in candidates or "table" in candidates:
+        return "table_body"
+    return ""
+
+
+def _embedded_table_texts(value: Any) -> list[str]:
+    if isinstance(value, str):
+        stripped = value.strip()
+        return [stripped] if stripped else []
+    if isinstance(value, list):
+        out: list[str] = []
+        for entry in value:
+            if isinstance(entry, str) and entry.strip():
+                out.append(entry.strip())
+            elif isinstance(entry, dict):
+                text = str(entry.get("text") or entry.get("content") or "").strip()
+                if text:
+                    out.append(text)
+        return out
+    return []
+
+
 def _table_context(blocks: list[dict], index: int):
     from retainpdf_table_agent import TableContext
 
+    table_block = blocks[index] if 0 <= index < len(blocks) else {}
     captions: list[str] = []
     footnotes: list[str] = []
+
+    content = table_block.get("content") if isinstance(table_block.get("content"), dict) else {}
+    metadata = table_block.get("metadata") if isinstance(table_block.get("metadata"), dict) else {}
+    for container in (table_block, content, metadata):
+        captions.extend(_embedded_table_texts(container.get("table_caption")))
+        footnotes.extend(_embedded_table_texts(container.get("table_footnote")))
+
+    table_block_id = str(table_block.get("block_id") or "").strip()
+    table_parent_id = str(metadata.get("parent_block_id") or "").strip()
+    family_id = table_parent_id or table_block_id
+
+    def _same_table_family(candidate: dict) -> bool:
+        if not family_id:
+            return False
+        cand_meta = candidate.get("metadata") if isinstance(candidate.get("metadata"), dict) else {}
+        cand_parent = str(cand_meta.get("parent_block_id") or "").strip()
+        cand_id = str(candidate.get("block_id") or "").strip()
+        return cand_parent == family_id or (bool(table_parent_id) and cand_id == table_parent_id)
+
     for block in reversed(blocks[max(0, index - 3):index]):
-        if str(block.get("sub_type") or "") == "table_caption":
-            captions.append(str(block.get("text") or ""))
+        role = _table_role(block)
+        if role == "table_caption":
+            text = _block_text(block)
+            if text and text not in captions:
+                captions.append(text)
             break
+        if role == "table_body" or _same_table_family(block):
+            continue
     for block in blocks[index + 1:index + 5]:
-        role = str(block.get("sub_type") or "")
+        role = _table_role(block)
         if role == "table_footnote":
-            footnotes.append(str(block.get("text") or ""))
+            text = _block_text(block)
+            if text and text not in footnotes:
+                footnotes.append(text)
         elif role == "table_caption" and not captions:
-            captions.append(str(block.get("text") or ""))
+            text = _block_text(block)
+            if text:
+                captions.append(text)
+        elif role == "table_body" or _same_table_family(block):
+            continue
         else:
             break
     return TableContext(caption=" ".join(" ".join(captions).split()), footnotes=" ".join(" ".join(footnotes).split()))
@@ -216,6 +306,7 @@ def translate_tables(
     glossary_entries: list[GlossaryEntry] | None = None,
     chat_fn: Callable[..., Any] | None = None,
     mode: Any = "off",
+    force_full_reprocess: bool = False,
 ) -> dict[str, Any]:
     """Translate parseable table cells, preserving each original table on any failure."""
     if normalize_tables_mode(mode) != "agent":
@@ -232,21 +323,29 @@ def translate_tables(
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     output_path = output_dir / TABLES_FILE_NAME
-    old = _read_json(output_path)
+    old = {} if force_full_reprocess else _read_json(output_path)
     previous = {
         str(entry.get("cache_key")): entry
         for entry in old.get("tables", [])
         if isinstance(entry, dict) and entry.get("cache_key")
         and not str((entry.get("result") or {}).get("reason") or "").startswith("request_failed")
     }
+    glossary_pairs = _glossary_pairs(glossary_entries)
     memory = TableTermMemory()
-    memory.add_glossary(_glossary_pairs(glossary_entries))
+    memory.add_glossary(glossary_pairs)
     body_memory = _read_json(output_dir / "job-memory.json")
     for record in (body_memory.get("terms") or {}).values():
         if isinstance(record, dict) and record.get("prompt_eligible"):
             memory.add(str(record.get("key") or ""), str(record.get("value") or ""), origin="body")
     chat = chat_fn or table_chat_fn(model=model, base_url=base_url, api_key=api_key)
     engine = f"{model}@{base_url}"
+    canonical_glossary_pairs = sorted(set(glossary_pairs))
+    glossary_digest = (
+        hashlib.sha256(json.dumps(canonical_glossary_pairs, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
+        if canonical_glossary_pairs
+        else ""
+    )
+    cache_engine = f"{engine}#glossary={glossary_digest}" if glossary_digest else engine
     entries: list[dict[str, Any]] = []
     summary: Counter[str] = Counter()
 
@@ -263,7 +362,7 @@ def translate_tables(
                     result = TableResult(block_id=str(block.get("block_id") or ""), status=STATUS_KEPT,
                                          reason="missing_table_structure")
                 else:
-                    key = cache_key(table, context, engine=engine)
+                    key = cache_key(table, context, engine=cache_engine)
                     cached = previous.get(key)
                     if cached is not None:
                         result = TableResult.from_dict(cached.get("result") or {})

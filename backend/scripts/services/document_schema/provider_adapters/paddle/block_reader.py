@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from services.document_schema.provider_adapters.common import NormalizedBlockSpec
+from services.document_schema.semantics import resolve_translate_academic_footnotes
 from services.document_schema.provider_adapters.common import normalize_bbox
 from services.document_schema.provider_adapters.paddle.content_extract import build_lines
 from services.document_schema.provider_adapters.paddle.content_extract import build_segments
@@ -128,6 +129,14 @@ def _paddle_text_role_rule(*, raw_label: str, block_type: str, sub_type: str) ->
             translate_reason=f"provider_non_text:{block_type or 'unknown'}",
         )
     label = raw_label.strip().lower()
+    if label == "footnote" and sub_type == "footnote" and resolve_translate_academic_footnotes():
+        return PaddleTextRoleRule(
+            layout_role="footnote",
+            semantic_role="body",
+            structure_role="footnote",
+            translate=True,
+            translate_reason="provider_academic_footnote_enabled",
+        )
     base = _TEXT_ROLE_BY_SUBTYPE.get(sub_type, PaddleTextRoleRule())
     override = _TEXT_ROLE_BY_RAW_LABEL.get(label)
     if label == "vision_footnote" and sub_type == "footnote":
@@ -264,7 +273,7 @@ def build_block_spec(
     )
     layout_role = role_rule.layout_role
     semantic_role = role_rule.semantic_role
-    structure_role = role_rule.structure_role
+    structure_role = str(kind_metadata.get("structure_role", "") or "").strip().lower() or role_rule.structure_role
     text_flow = classify_text_flow_for_role(
         text=block_context["text"],
         lines=lines,

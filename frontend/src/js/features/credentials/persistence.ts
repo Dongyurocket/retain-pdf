@@ -17,18 +17,18 @@ export async function persistBrowserCredentialsFromDialog({
   saveBrowserStoredConfig,
   values,
 }: any) {
-  // 直接持久化表单结果，避免再从 state/DOM 回读时拿到旧值
+  // 直接持久化表单结果，仅在持久化成功后更新当前运行态，避免失败时留脏运行态。
   const next = { ...loadBrowserStoredConfig(), ...buildBrowserCredentialConfig({
     values,
     currentOcrProvider,
     defaultModelApiKey,
   }) };
-  applyCredentialInputs(next);
   await saveBrowserStoredConfig?.(next);
   await saveTaskOptions?.(buildTaskOptionsFromDialogValues({
     values,
     defaultModelBaseUrl,
   }));
+  applyCredentialInputs(next);
   return next;
 }
 
@@ -49,7 +49,11 @@ export async function persistDesktopCredentialsFromDialog({
   // 与浏览器一致：只存用户在设置里填的 Key，不从 runtime 静默回填
   void defaultModelApiKey;
   const modelApiKey = `${values.modelApiKey || ""}`.trim();
-  await saveDesktopConfig?.(
+  const taskOptions = buildTaskOptionsFromDialogValues({
+    values,
+    defaultModelBaseUrl,
+  });
+  const result = await saveDesktopConfig?.(
     {
       ocrProvider: provider,
       paddleToken,
@@ -60,14 +64,16 @@ export async function persistDesktopCredentialsFromDialog({
       baseUrl: values.modelBaseUrl,
       url: values.modelUrl,
       translationOptions: buildBrowserCredentialConfig({ values, currentOcrProvider }).translationOptions,
+      developerConfig: taskOptions,
       markConfigured: setupModePort.currentSetupMode(),
     },
     async () => {
       await checkApiConnectivity?.();
     },
   );
-  await saveTaskOptions?.(buildTaskOptionsFromDialogValues({
-    values,
-    defaultModelBaseUrl,
-  }));
+  // 若 saveDesktopConfig 已将 developerConfig 合并进单次原子 IPC，不再触发第二次串行写入。
+  if (!result?.taskOptionsSaved) {
+    await saveTaskOptions?.(taskOptions);
+  }
+  return result || {};
 }

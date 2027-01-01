@@ -175,27 +175,59 @@ export function RenderOptionFields({ value, onChange, active = true, compact = f
   </div>;
 }
 
-export function RenderOptionsPanel({ active = true }) {
+export function RenderOptionsPanel({ active = true, onDirtyChange, resetToken = 0 }: {
+  active?: boolean;
+  onDirtyChange?: (dirty: boolean) => void;
+  resetToken?: number;
+}) {
   const services = useHomeServices();
   const feature = services.features.workflowFeature;
   const read = () => normalizeRenderConfig(feature?.developerConfigWithDefaults?.().renderConfig, true);
   const [value, setValue] = useState(read);
+  const [baseline, setBaseline] = useState(read);
   const [status, setStatus] = useState("");
+  const [statusTone, setStatusTone] = useState<"status" | "success" | "warning" | "error">("status");
   const [pending, setPending] = useState(false);
   const capability = useCapabilities(active);
   const { rprAvailable, rprStatus, rprReason, rprCode, nodeOk, rprAsset, refresh } = capability;
   const nodeNeedsUpgrade = nodeOk === false || ["node_too_old", "node_not_found", "node_not_runnable"].includes(rprCode ?? "");
-  useEffect(() => { if (active) { setValue(read()); setStatus(""); } }, [active]);
+  useEffect(() => {
+    if (active || resetToken > 0) {
+      const next = read();
+      setValue(next);
+      setBaseline(next);
+      setStatus("");
+      setStatusTone("status");
+      onDirtyChange?.(false);
+    }
+  }, [active, resetToken]);
+  useEffect(() => {
+    const dirty = JSON.stringify(value) !== JSON.stringify(baseline);
+    onDirtyChange?.(dirty);
+  }, [value, baseline, onDirtyChange]);
   const nonDefault = Object.entries(RENDER_DEFAULTS).filter(([key, defaultValue]) => value[key] !== defaultValue).length;
   async function save(event) {
     event.preventDefault();
-    if (value.engine === "rpr_fit" && !rprAvailable) { setStatus(rprReason); return; }
+    if (value.engine === "rpr_fit" && !rprAvailable) {
+      setStatus(rprReason);
+      setStatusTone("error");
+      return;
+    }
     setPending(true);
     try {
-      await feature?.saveConfiguration({ renderConfig: normalizeRenderConfig(value, true) });
+      const normalized = normalizeRenderConfig(value, true);
+      await feature?.saveConfiguration({ renderConfig: normalized });
+      setValue(normalized);
+      setBaseline(normalized);
       setStatus("渲染设置已保存，后续任务立即使用。");
-    } catch (error) { setStatus(error.message); }
-    finally { setPending(false); }
+      setStatusTone("success");
+      onDirtyChange?.(false);
+    } catch (error) {
+      setStatus(error.message || "保存渲染设置失败");
+      setStatusTone("error");
+    } finally {
+      setPending(false);
+    }
   }
   return <form onSubmit={save} className="capability-options-form" data-render-options-panel>
     <RenderOptionFields value={value} onChange={(patch) => setValue((previous) => ({ ...previous, ...patch }))} active={active} capability={capability} />
@@ -210,9 +242,9 @@ export function RenderOptionsPanel({ active = true }) {
     />
     <div className="capability-actions-bar">
       <span className="setting-section-badge" data-render-nondefault>{nonDefault ? `自定义 ${nonDefault} 项` : "默认参数"}</span>
-      <button type="button" className="app-button secondary" onClick={() => { setValue({ ...RENDER_DEFAULTS }); setStatus("已恢复默认值，保存后生效。"); }}>恢复默认</button>
+      <button type="button" className="app-button secondary" onClick={() => { setValue({ ...RENDER_DEFAULTS }); setStatus("已恢复默认值，保存后生效。"); setStatusTone("status"); }}>恢复默认</button>
       <button type="submit" className="app-button" disabled={pending}>{pending ? "保存中…" : "保存渲染设置"}</button>
     </div>
-    {status ? <SettingAlert tone={status.includes("已保存") ? "success" : "status"}>{status}</SettingAlert> : null}
+    {status ? <SettingAlert tone={statusTone}>{status}</SettingAlert> : null}
   </form>;
 }

@@ -19,7 +19,7 @@ async fn job_detail_and_events_routes_redact_secrets() {
         input,
         vec!["python".to_string()],
     );
-    job.status = JobStatusKind::Failed;
+    job.status = JobStatusKind::Running;
     job.error = Some("upstream said sk-route-secret".to_string());
     job.log_tail = vec!["mineru-route-secret appeared in log".to_string()];
     state.db.save_job(&job).expect("save job");

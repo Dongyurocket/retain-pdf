@@ -21,8 +21,13 @@ _PADDLE_METADATA_BULLET_RE = re.compile(
 )
 _ASCII_WORD_RE = re.compile(r"[A-Za-z0-9]+(?:[-'][A-Za-z0-9]+)?")
 _ANCILLARY_TAIL_HEADINGS = {
-    "references", "reference", "bibliography", "works cited", "literature cited",
+    "references", "reference", "references and notes", "bibliography", "works cited", "literature cited",
+    "参考文献", "引用文献", "参考书目", "文献目录",
 }
+_STRICT_INTERIOR_METADATA_RE = re.compile(
+    r"^(?:doi:|cite this article as:|submit your manuscript here|orcid)",
+    re.I,
+)
 _REFERENCE_CAPTION_PREFIX_RE = re.compile(r"^(?:table\s+(?:\d+|[ivxlcdm]+)\b|таблица\s*\d+\b|表\s*\d+)", re.I)
 _TABLE_WORD_RE = re.compile(r"\btables?\b", re.I)
 _TABLE_PREFIX_RE = re.compile(r"^(?:table|tab\.)(?![a-z])", re.I)
@@ -38,7 +43,13 @@ _LEADING_METADATA_RE = re.compile(
 )
 
 
-def classify_page_blocks(parsing_res_list: list[dict], *, page_index: int | None = 0) -> list[tuple[str, str, list[str], dict]]:
+def classify_page_blocks(
+    parsing_res_list: list[dict],
+    *,
+    page_index: int | None = 0,
+    page_count: int | None = None,
+    page_height: float = 0.0,
+) -> list[tuple[str, str, list[str], dict]]:
     body_flow_start_order = _body_flow_start_order(parsing_res_list) if page_index == 0 else -1
 
     def resolver(block: dict, previous_anchor: tuple[str, int] | None) -> tuple[str, str, list[str], dict]:
@@ -47,6 +58,9 @@ def classify_page_blocks(parsing_res_list: list[dict], *, page_index: int | None
             previous_anchor,
             order=int(block["__rp_order__"]) if block.get("__rp_order__") is not None else -1,
             body_flow_start_order=body_flow_start_order,
+            page_index=page_index,
+            page_count=page_count,
+            page_height=page_height,
         )
 
     enriched_blocks = [
@@ -70,16 +84,30 @@ def _resolve_block_kind(
     *,
     order: int,
     body_flow_start_order: int,
+    page_index: int | None = 0,
+    page_count: int | None = None,
+    page_height: float = 0.0,
 ) -> tuple[str, str, list[str], dict]:
     raw_label = str(block.get("block_label", "") or "")
     text = str(block.get("block_content", "") or "").strip()
     label = raw_label.strip().lower()
     if label == "text" and body_flow_start_order >= 0 and 0 <= order < body_flow_start_order:
         return "text", "metadata", ["metadata", "skip_translation"], {"front_matter_text": True}
-    if label == "text" and _looks_like_metadata_text(text):
+    if label == "text" and _looks_like_metadata_text(
+        text,
+        page_index=page_index,
+        page_count=page_count,
+        bbox=block.get("block_bbox"),
+        page_height=page_height,
+    ):
         return "text", "metadata", ["metadata", "skip_translation"], {"metadata_text_cue": True}
     if label == "paragraph_title" and _looks_like_ancillary_tail_heading(text):
-        return "text", "metadata", ["metadata", "skip_translation"], {"ancillary_tail_heading": True}
+        return (
+            "text",
+            "metadata",
+            ["metadata", "reference_heading", "skip_translation"],
+            {"ancillary_tail_heading": True, "structure_role": "reference_heading"},
+        )
     if label == "figure_title":
         return resolve_figure_title(text=text, previous_anchor=previous_anchor)
     if label == "vision_footnote":
@@ -162,10 +190,50 @@ def _body_flow_start_order(parsing_res_list: list[dict]) -> int:
     return -1
 
 
-def _looks_like_metadata_text(text: str) -> bool:
+def _is_metadata_eligible_position(
+    *,
+    page_index: int | None,
+    page_count: int | None,
+    bbox: list[float] | tuple[float, ...] | None,
+    page_height: float,
+) -> bool:
+    if page_index is None or page_index <= 0:
+        return True
+    if page_count is not None and page_count > 0 and page_index >= page_count - 1:
+        return True
+    if isinstance(bbox, (list, tuple)) and len(bbox) == 4 and page_height > 0:
+        try:
+            y0 = float(bbox[1])
+            y1 = float(bbox[3])
+        except (TypeError, ValueError):
+            y0 = y1 = -1.0
+        if y0 >= 0 and y1 >= 0:
+            if y1 <= page_height * 0.18 or y0 >= page_height * 0.80:
+                return True
+    return False
+
+
+def _looks_like_metadata_text(
+    text: str,
+    *,
+    page_index: int | None = None,
+    page_count: int | None = None,
+    bbox: list[float] | tuple[float, ...] | None = None,
+    page_height: float = 0.0,
+) -> bool:
     compact = " ".join((text or "").split()).strip()
     if not compact:
         return False
+    position_eligible = _is_metadata_eligible_position(
+        page_index=page_index,
+        page_count=page_count,
+        bbox=bbox,
+        page_height=page_height,
+    )
+    if not position_eligible:
+        # Interior page body bands should not lose normal prose that mentions "open access",
+        # "funded by", or "copyright"; only allow unambiguous leading machine-metadata lines.
+        return _ascii_word_count(compact) <= 40 and bool(_STRICT_INTERIOR_METADATA_RE.match(compact))
     if _is_short_metadata_bullet(compact):
         return True
     count = _ascii_word_count(compact)
@@ -175,7 +243,8 @@ def _looks_like_metadata_text(text: str) -> bool:
 
 
 def _looks_like_ancillary_tail_heading(text: str) -> bool:
-    compact = " ".join((text or "").split()).strip().lower()
+    compact = " ".join((text or "").split()).strip().lower().replace("&", " and ")
+    compact = re.sub(r"^\s*[\[(（【]?\s*\d+\s*[.)、:：）】]?\s*", "", compact).strip()
     return compact in _ANCILLARY_TAIL_HEADINGS
 
 

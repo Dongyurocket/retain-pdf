@@ -1,13 +1,50 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
 use crate::models::domain::{now_iso, UploadRecord};
 use crate::models::api::{BlockSearchHit, DocumentRecord, FavoriteRecord, FtsBlockRow};
 use crate::storage_paths::resolve_data_path;
 
 use super::Db;
+
+/// Short-transaction deletion eligibility guard for a document.
+/// Held in memory while force-delete cancels and waits on worker processes
+/// (without holding any SQLite write transaction), blocking new jobs,
+/// derived runs, OCR child jobs, and in-place reruns for the same document.
+pub struct DocumentDeleteGuard {
+    db: Db,
+    document_id: String,
+    token: String,
+}
+
+impl DocumentDeleteGuard {
+    pub fn document_id(&self) -> &str {
+        &self.document_id
+    }
+
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+}
+
+impl Drop for DocumentDeleteGuard {
+    fn drop(&mut self) {
+        if let Ok(conn) = self.db.connect() {
+            let _ = conn.execute(
+                "DELETE FROM deleting_documents WHERE document_id = ?1 AND token = ?2",
+                params![self.document_id, self.token],
+            );
+        }
+    }
+}
+
+pub enum BeginDocumentDelete {
+    Acquired(DocumentDeleteGuard, DocumentRecord),
+    NotFound,
+    AlreadyDeleting,
+}
 
 impl Db {
     /// 上传即建档:同一内容哈希只有一个 document,重复上传仅刷新时间与文件名。
@@ -45,6 +82,98 @@ impl Db {
         let record = query_document(&conn, document_id)?
             .with_context(|| format!("document not found: {document_id}"))?;
         Ok(record)
+    }
+
+    pub fn get_document_id_for_job(&self, job_id: &str) -> Result<Option<String>> {
+        let conn = self.connect()?;
+        let document_id: Option<String> = conn
+            .query_row(
+                r#"
+                SELECT COALESCE(
+                    NULLIF(j.document_id, ''),
+                    (SELECT NULLIF(u.content_hash, '') FROM uploads u WHERE u.upload_id = j.upload_id)
+                )
+                FROM jobs j WHERE j.job_id = ?1
+                "#,
+                params![job_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(document_id)
+    }
+
+    pub fn begin_document_delete(&self, document_id: &str) -> Result<BeginDocumentDelete> {
+        let mut conn = self.connect()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some(document) = query_document(&tx, document_id)? else {
+            return Ok(BeginDocumentDelete::NotFound);
+        };
+        let already: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM deleting_documents WHERE document_id = ?1",
+                params![document_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if already.is_some() {
+            return Ok(BeginDocumentDelete::AlreadyDeleting);
+        }
+        let token = format!("{:016x}{:016x}", fastrand::u64(..), fastrand::u64(..));
+        tx.execute(
+            "INSERT INTO deleting_documents (document_id, token, started_at) VALUES (?1, ?2, ?3)",
+            params![document_id, token, now_iso()],
+        )?;
+        tx.commit()?;
+        Ok(BeginDocumentDelete::Acquired(
+            DocumentDeleteGuard {
+                db: self.clone(),
+                document_id: document_id.to_string(),
+                token,
+            },
+            document,
+        ))
+    }
+
+    pub fn verify_document_delete_guard(&self, guard: &DocumentDeleteGuard) -> Result<bool> {
+        let conn = self.connect()?;
+        let exists: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM deleting_documents WHERE document_id = ?1 AND token = ?2",
+                params![guard.document_id, guard.token],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(exists.is_some())
+    }
+
+    pub fn is_document_deleting(&self, document_id: &str) -> Result<bool> {
+        let conn = self.connect()?;
+        let exists: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM deleting_documents WHERE document_id = ?1",
+                params![document_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(exists.is_some())
+    }
+
+    pub fn is_document_deleting_for_job(&self, job_id: &str) -> Result<Option<String>> {
+        let Some(document_id) = self.get_document_id_for_job(job_id)? else {
+            return Ok(None);
+        };
+        if self.is_document_deleting(&document_id)? {
+            Ok(Some(document_id))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub fn clear_stale_deleting_documents(&self) -> Result<usize> {
+        let conn = self.connect()?;
+        let cleared = conn.execute("DELETE FROM deleting_documents", [])?;
+        Ok(cleared)
     }
 
     /// 任意 job_id(含历史 run 与 -ocr 子任务)→ 所属 document。
@@ -299,10 +428,14 @@ impl Db {
         Ok(count as u64)
     }
 
-    /// 删除文档行(FK 级联清 favorites/document_tags/collection_documents,
+    /// 删除文档行(清理残余 favorites + FK 级联清 document_tags/collection_documents,
     /// ai_conversations.document_id 置 NULL)+ 派生的 blocks_fts 行。
     pub fn delete_document(&self, document_id: &str) -> Result<bool> {
         let conn = self.connect()?;
+        conn.execute(
+            "DELETE FROM favorites WHERE document_id = ?1",
+            params![document_id],
+        )?;
         conn.execute(
             "DELETE FROM blocks_fts WHERE document_id = ?1",
             params![document_id],

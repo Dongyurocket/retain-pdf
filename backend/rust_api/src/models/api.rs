@@ -15,7 +15,8 @@ pub use super::library::{
 };
 pub use super::public_contract::{public_request_payload, PublicResolvedJobSpec};
 pub use super::redaction::{
-    redact_json_value, redact_optional_text, redact_text, sensitive_values,
+    is_sensitive_option_key, redact_json_value, redact_optional_text, redact_text,
+    sensitive_values, strip_sensitive_keys_in_value, strip_sensitive_option_keys,
 };
 pub use super::view::{
     build_artifact_links, build_artifact_manifest, build_job_actions,

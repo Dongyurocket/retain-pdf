@@ -46,6 +46,7 @@ pub async fn stream_file(
         .header(header::CONTENT_TYPE, content_type)
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CONTENT_LENGTH, content_length.to_string())
+        .header(header::CACHE_CONTROL, "no-store")
         .body(body)
         .map_err(|e| AppError::internal(e.to_string()))?;
     if let Some(content_range) = content_range {
@@ -188,6 +189,13 @@ mod tests {
             .and_then(|value| value.to_str().ok());
         assert_eq!(content_type, Some("text/plain"));
         assert_eq!(
+            response
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|value| value.to_str().ok()),
+            Some("no-store")
+        );
+        assert_eq!(
             content_disposition,
             Some("attachment; filename=\"result.txt\"")
         );
@@ -238,6 +246,13 @@ mod tests {
                 .get(header::CONTENT_LENGTH)
                 .and_then(|value| value.to_str().ok()),
             Some("4")
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|value| value.to_str().ok()),
+            Some("no-store")
         );
         let body = to_bytes(response.into_body(), usize::MAX)
             .await

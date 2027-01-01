@@ -1,25 +1,19 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Callable
 
 import fitz
 
-from foundation.config import fonts
 from services.rendering.output.pdf_writer import save_fast_pdf
 from services.rendering.output.pdf_writer import save_optimized_pdf
 from services.rendering.layout.payload.prepare import prepare_render_payloads_by_page
 from services.rendering.document.page_map import RenderPageMap
 from services.rendering.document.metadata import copy_toc
 from services.rendering.document.metadata import copy_toc_for_page_map
-from services.rendering.output.typst.compiler import compile_typst_book_background_pdf
-from services.rendering.output.typst.sanitize import sanitize_page_specs_for_typst_book_background
 from services.rendering.output.typst.shared import default_typst_temp_root
 from services.rendering.output.typst.shared import prepare_typst_work_dir
 from services.rendering.policy import apply_render_page_policy_fields
 from services.rendering.policy import apply_render_pages_policy_fields
-
-TypstRepairRequestFn = Callable[..., str]
 
 
 def resolve_typst_temp_root(output_pdf_path: Path, temp_root: Path | None) -> Path:
@@ -81,51 +75,6 @@ def prepare_translated_pages_for_render(
         effective_inner_bbox_lookup=effective_inner_bbox_lookup,
     )
     return apply_render_pages_policy_fields(prepared_pages)
-
-
-def compile_background_pdf_resilient(
-    source_pdf_path: Path,
-    page_specs: list[tuple[int, float, float, list[dict]]],
-    *,
-    api_key: str = "",
-    model: str = "",
-    base_url: str = "",
-    font_family: str = fonts.TYPST_DEFAULT_FONT_FAMILY,
-    font_paths: list[Path] | None = None,
-    work_dir: Path,
-    request_chat_content_fn: TypstRepairRequestFn | None = None,
-) -> Path:
-    try:
-        return compile_typst_book_background_pdf(
-            source_pdf_path=source_pdf_path,
-            page_specs=page_specs,
-            stem="book-background-overlay",
-            font_family=font_family,
-            font_paths=font_paths,
-            work_dir=work_dir,
-            request_chat_content_fn=request_chat_content_fn,
-        )
-    except RuntimeError as exc:
-        print("typst background book compile failed; sanitizing pages", flush=True)
-        print(str(exc), flush=True)
-        sanitized_page_specs = sanitize_page_specs_for_typst_book_background(
-            page_specs,
-            stem="book-background-overlay",
-            api_key=api_key,
-            model=model,
-            base_url=base_url,
-            font_family=font_family,
-            font_paths=font_paths,
-            work_dir=work_dir,
-        )
-        return compile_typst_book_background_pdf(
-            source_pdf_path=source_pdf_path,
-            page_specs=sanitized_page_specs,
-            stem="book-background-overlay-sanitized",
-            font_family=font_family,
-            font_paths=font_paths,
-            work_dir=work_dir,
-        )
 
 
 def build_dual_doc_pages(

@@ -58,6 +58,47 @@ class RectIndex:
                 return True
         return False
 
+    def overlap_ratio(self, rect: RectTuple) -> float:
+        """Return fraction of ``rect`` area covered by rects in this index (clamped to [0, 1])."""
+        area = _rect_area(rect)
+        if area <= 0.0 or self.bounds is None or not _rect_intersects(rect, self.bounds):
+            return 0.0
+        limit = bisect_right(self.y0_sorted, rect[3])
+        clipped: list[RectTuple] = []
+        for index in range(limit):
+            candidate = self.rects[index]
+            if candidate[3] < rect[1]:
+                continue
+            if _rect_intersects(rect, candidate):
+                inter = _rect_intersection(rect, candidate)
+                if _rect_area(inter) > 0.0:
+                    clipped.append(inter)
+        if not clipped:
+            return 0.0
+        if len(clipped) == 1:
+            return min(1.0, _rect_area(clipped[0]) / area)
+        # Exact union area via vertical strip sweep across unique x coordinates.
+        xs = sorted({x for r in clipped for x in (r[0], r[2])})
+        covered = 0.0
+        for idx in range(len(xs) - 1):
+            x0, x1 = xs[idx], xs[idx + 1]
+            if x1 <= x0:
+                continue
+            intervals = sorted((r[1], r[3]) for r in clipped if r[0] <= x0 and r[2] >= x1)
+            if not intervals:
+                continue
+            cur_y0, cur_y1 = intervals[0]
+            y_span = 0.0
+            for y0, y1 in intervals[1:]:
+                if y0 <= cur_y1:
+                    cur_y1 = max(cur_y1, y1)
+                else:
+                    y_span += cur_y1 - cur_y0
+                    cur_y0, cur_y1 = y0, y1
+            y_span += cur_y1 - cur_y0
+            covered += (x1 - x0) * y_span
+        return min(1.0, covered / area)
+
     def contains_point_or_intersects(self, x: float, y: float, rect: RectTuple) -> bool:
         if self.bounds is None:
             return False

@@ -1,7 +1,7 @@
 // 详情右栏 Tab 切换壳：图标 + 短文案；选中黑底白字。
 // 样式见 library-shell.css（.book-detail-right-tab.is-active）。
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Tabs as TabsPrimitive } from "radix-ui";
 import { cn } from "@/lib/utils";
 
@@ -62,12 +62,14 @@ export function BookDetailRightTabs({
   onTabChange,
 }: any) {
   const [activeTab, setActiveTab] = useState(defaultTab || "overview");
+  const defaultTabRef = useRef(defaultTab || "overview");
+  defaultTabRef.current = defaultTab || "overview";
 
   useEffect(() => {
     if (open) {
-      setActiveTab(defaultTab || "overview");
+      setActiveTab(defaultTabRef.current || "overview");
     }
-  }, [open, resetKey, defaultTab]);
+  }, [open, resetKey]);
 
   function handleTabChange(next) {
     setActiveTab(next);

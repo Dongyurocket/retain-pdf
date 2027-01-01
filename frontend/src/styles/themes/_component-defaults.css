@@ -19,6 +19,9 @@
   --btn-primary-bg: var(--accent);
   --btn-primary-fg: var(--paper);
   --panel-radius: 24px;
+  /* 独立代码/日志载荷背景，避免 night 皮肤下 var(--ink)/var(--paper) 反转刺眼 */
+  --code-bg: #1c1f24;
+  --code-fg: #e8e6e3;
   /* 弹窗背板：浅色纸感（night 下随 --bg 自动变深色毛玻璃），全站唯一真值 */
   --dialog-scrim: color-mix(in srgb, var(--bg) 62%, transparent);
   --stage-veil: 88%;

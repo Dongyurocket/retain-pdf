@@ -8,6 +8,7 @@ from services.rendering.source_cleanup.pdf.pdf_math import PdfMatrix
 from services.rendering.source_cleanup.pdf.pdf_math import matrix_from_operands
 from services.rendering.source_cleanup.pdf.pdf_math import mul_matrix
 from services.rendering.source_cleanup.pdf.pdf_math import to_float
+from services.rendering.source_cleanup.pdf.text_ops import FontMetricsInfo
 from services.rendering.source_cleanup.pdf.text_ops import TEXT_DEFAULT_RENDER_MODE
 from services.rendering.source_cleanup.pdf.text_ops import TextOperandMetrics
 from services.rendering.source_cleanup.pdf.text_ops import TextState
@@ -24,6 +25,7 @@ class ContentStreamState:
     line_matrix: PdfMatrix = IDENTITY_MATRIX
     leading: float = 0.0
     text_state: TextState | None = None
+    font_metrics_map: dict[str, FontMetricsInfo] | None = None
 
     def __post_init__(self) -> None:
         if self.text_state is None:
@@ -117,7 +119,15 @@ class ContentStreamState:
 
     def set_font(self, operands: object) -> None:
         if len(operands) >= 2:
-            self.text_state.set_font_size(to_float(operands[1], self.text_state.font_size))
+            font_name = str(operands[0])
+            metrics = (self.font_metrics_map or {}).get(font_name)
+            if metrics is None and font_name.startswith("/"):
+                metrics = (self.font_metrics_map or {}).get(font_name[1:])
+            self.text_state.set_font(
+                font_name,
+                to_float(operands[1], self.text_state.font_size),
+                font_metrics=metrics,
+            )
 
     def set_char_spacing(self, operands: object) -> None:
         if operands:

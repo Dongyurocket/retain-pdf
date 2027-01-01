@@ -75,7 +75,8 @@ TEXT_EMPHASIS_SUBSCRIPT_RE = re.compile(
 MATHIT_TEXT_EMPHASIS_SUBSCRIPT_RE = re.compile(
     r"_\s*\{\s*\\textbf\s*\{\s*\\mathit\s*\{\s*([^{}]+?)\s*\}\s*\}\s*\}"
 )
-TEXT_STYLE_COMMAND_RE = re.compile(r"\\textbf\b|\\textit\b|\\emph\b|\\em\b")
+TEXT_STYLE_COMMAND_RE = re.compile(r"\\textbf\b(?!\s*\{)|\\textit\b|\\emph\b|\\em\b")
+PROTECTED_OPERATOR_SPACING_MACROS = frozenset({"text", "mathrm", "label"})
 TRAILING_LIST_PUNCTUATION_RE = re.compile(r"\s+([,;:])\s*$")
 SINGLE_OUTER_GROUP_RE = re.compile(r"^\{\s*([^{}]+?)\s*\}$")
 SPACED_CLOSING_PUNCTUATION_RE = re.compile(r"\.\s+([\)\],;])")
@@ -126,12 +127,21 @@ def _repair_common_ocr_formula_noise(expr: str) -> str:
 
 
 def _unwrap_style_wrappers(expr: str) -> str:
-    command_names = {"bf": "mathbf", "rm": "mathrm", "it": "mathit", "sf": "mathsf", "tt": "mathtt", "pmb": "boldsymbol", "em": "mathit"}
+    command_names = {
+        "textbf": "mathbf",
+        "bf": "mathbf",
+        "rm": "mathrm",
+        "it": "mathit",
+        "sf": "mathsf",
+        "tt": "mathtt",
+        "pmb": "boldsymbol",
+        "em": "mathit",
+    }
     prev = None
     while expr != prev:
         prev = expr
-        expr = STYLE_GROUP_PREFIX_RE.sub(lambda m: m.group(2).strip() if m.group(1) in {"textbf", "textit", "emph"} else "\\" + command_names[m.group(1)] + "{" + m.group(2).strip() + "}", expr)
-        expr = STYLE_DIRECT_GROUP_RE.sub(lambda m: m.group(2).strip() if m.group(1) in {"textbf", "textit", "emph"} else "\\" + command_names[m.group(1)] + "{" + m.group(2).strip() + "}", expr)
+        expr = STYLE_GROUP_PREFIX_RE.sub(lambda m: m.group(2).strip() if m.group(1) in {"textit", "emph"} else "\\" + command_names[m.group(1)] + "{" + m.group(2).strip() + "}", expr)
+        expr = STYLE_DIRECT_GROUP_RE.sub(lambda m: m.group(2).strip() if m.group(1) in {"textit", "emph"} else "\\" + command_names[m.group(1)] + "{" + m.group(2).strip() + "}", expr)
         expr = STYLE_UNBRACED_EM_RE.sub(lambda m: f"\\mathit{{{m.group(1)}}}", expr)
     return expr
 
@@ -178,12 +188,79 @@ def _unwrap_named_macros(expr: str, macro_names: set[str]) -> str:
     return "".join(out)
 
 
+def _replace_named_macro(expr: str, source_name: str, target_name: str) -> str:
+    out: list[str] = []
+    i = 0
+    while i < len(expr):
+        if expr[i] == "\\":
+            j = i + 1
+            while j < len(expr) and expr[j].isalpha():
+                j += 1
+            macro_name = expr[i + 1 : j]
+            if macro_name == source_name:
+                k = j
+                while k < len(expr) and expr[k].isspace():
+                    k += 1
+                if k < len(expr) and expr[k] == "{":
+                    try:
+                        inner, end = _find_balanced_group(expr, k)
+                    except ValueError:
+                        out.append(expr[i])
+                        i += 1
+                        continue
+                    out.append(f"\\{target_name}{{{inner}}}")
+                    i = end
+                    continue
+        out.append(expr[i])
+        i += 1
+    return "".join(out)
+
+
+def _apply_operator_spacing_outside_protected_macros(expr: str) -> str:
+    def _space_math_segment(segment: str) -> str:
+        spaced = OPERATOR_SPACING_RE.sub(r" \1 ", segment)
+        spaced = SUBTRACTION_SPACING_RE.sub(r"\g<left> - \g<right>", spaced)
+        return spaced
+
+    out: list[str] = []
+    seg_start = 0
+    i = 0
+    while i < len(expr):
+        if expr[i] == "\\":
+            j = i + 1
+            while j < len(expr) and expr[j].isalpha():
+                j += 1
+            macro_name = expr[i + 1 : j]
+            if macro_name in PROTECTED_OPERATOR_SPACING_MACROS:
+                k = j
+                while k < len(expr) and expr[k].isspace():
+                    k += 1
+                if k < len(expr) and expr[k] == "{":
+                    try:
+                        _inner, end = _find_balanced_group(expr, k)
+                    except ValueError:
+                        i += 1
+                        continue
+                    if i > seg_start:
+                        out.append(_space_math_segment(expr[seg_start:i]))
+                    out.append(expr[i:end])
+                    seg_start = end
+                    i = end
+                    continue
+            i = max(i + 1, j)
+            continue
+        i += 1
+    if seg_start < len(expr):
+        out.append(_space_math_segment(expr[seg_start:]))
+    return "".join(out)
+
+
 def _unwrap_legacy_layout_wrappers(expr: str) -> str:
+    expr = _replace_named_macro(expr, "mbox", "text")
     return _unwrap_named_macros(
         expr,
         {
             "smash",
-            "mbox",
             "hbox",
             "vbox",
             "fbox",
@@ -196,12 +273,20 @@ def _unwrap_legacy_layout_wrappers(expr: str) -> str:
 
 
 def _unwrap_inline_text_wrappers(expr: str) -> str:
-    return _unwrap_named_macros(expr, {"textbf", "textit", "emph", "em"})
+    return _unwrap_named_macros(expr, {"textit", "emph", "em"})
 
 
 def _unwrap_nested_style_macros(expr: str) -> str:
     style_command_re = NESTED_STYLE_COMMAND_RE
-    command_names = {"bf": "mathbf", "rm": "mathrm", "it": "mathit", "sf": "mathsf", "tt": "mathtt", "pmb": "boldsymbol"}
+    command_names = {
+        "textbf": "mathbf",
+        "bf": "mathbf",
+        "rm": "mathrm",
+        "it": "mathit",
+        "sf": "mathsf",
+        "tt": "mathtt",
+        "pmb": "boldsymbol",
+    }
     out: list[str] = []
     index = 0
     while index < len(expr):
@@ -317,8 +402,7 @@ def _normalize_formula_for_latex_math_impl(
     expr = _compact_letter_hyphen_runs(expr)
     expr = SPACED_CLOSING_PUNCTUATION_RE.sub(r".\1", expr)
     expr = DIGIT_DECIMAL_SPACING_RE.sub(".", expr)
-    expr = OPERATOR_SPACING_RE.sub(r" \1 ", expr)
-    expr = SUBTRACTION_SPACING_RE.sub(r"\g<left> - \g<right>", expr)
+    expr = _apply_operator_spacing_outside_protected_macros(expr)
     expr = _compact_script_groups(expr)
     expr = SPACED_SCRIPT_OPERATOR_RE.sub(r"\1", expr)
     expr = TRAILING_SCRIPT_OPERATOR_RE.sub(r"^\1", expr)

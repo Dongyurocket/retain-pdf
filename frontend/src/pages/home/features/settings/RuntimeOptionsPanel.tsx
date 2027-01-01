@@ -6,6 +6,8 @@ import {
 } from "../../composition/external.js";
 import { NumberField, SelectField, SettingAlert, SettingSection, ToggleField } from "./OptionFields.jsx";
 import { useRuntimeAssets } from "./use-runtime-assets.js";
+import { ConfirmActionDialog } from "../../../../shared/react/ConfirmActionDialog.jsx";
+import { useHomeServices } from "../../home-services-context.js";
 
 const STATE_LABELS = { bundled: "应用内置", ready: "已就绪", missing: "未安装", downloading: "下载中", failed: "下载失败" };
 const STATE_CLASSES = { bundled: "is-ready", ready: "is-ready", missing: "is-missing", downloading: "is-downloading", failed: "is-error" };
@@ -16,34 +18,104 @@ export function formatAssetTitle(asset: { id: string; title: string }) {
   return (asset.title || asset.id).replaceAll("_", " ");
 }
 
-export function DesktopRuntimeOptions() {
-  const [value, setValue] = useState(() => normalizeDesktopRuntimeSettings(persistedDesktopSnapshot()?.desktopRuntimeConfig));
+export function DesktopRuntimeOptions({
+  onDirtyChange,
+  resetToken = 0,
+}: {
+  onDirtyChange?: (dirty: boolean) => void;
+  resetToken?: number;
+} = {}) {
+  let hasRunningJob = false;
+  try {
+    const services = useHomeServices();
+    hasRunningJob = Boolean(services?.features?.jobRuntimeFeature?.isActivePolling?.());
+  } catch {
+    hasRunningJob = false;
+  }
+  const initialSnapshot = normalizeDesktopRuntimeSettings(persistedDesktopSnapshot()?.desktopRuntimeConfig);
+  const [value, setValue] = useState(initialSnapshot);
+  const [baseline, setBaseline] = useState(initialSnapshot);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
+  const [statusTone, setStatusTone] = useState<"status" | "success" | "warning" | "error">("status");
+  const [confirmRestartOpen, setConfirmRestartOpen] = useState(false);
+
   useEffect(() => {
     let disposed = false;
     loadPersistedConfig().then((config) => {
-      if (!disposed) setValue(normalizeDesktopRuntimeSettings(config.desktopRuntimeConfig));
-    }).catch((error) => { if (!disposed) setStatus(error.message); });
+      if (!disposed) {
+        const next = normalizeDesktopRuntimeSettings(config.desktopRuntimeConfig);
+        setValue(next);
+        setBaseline(next);
+        onDirtyChange?.(false);
+      }
+    }).catch((error) => {
+      if (!disposed) {
+        setStatus(error.message);
+        setStatusTone("error");
+      }
+    });
     return () => { disposed = true; };
   }, []);
+
+  useEffect(() => {
+    if (resetToken > 0) {
+      const persisted = persistedDesktopSnapshot()?.desktopRuntimeConfig;
+      const next = persisted ? normalizeDesktopRuntimeSettings(persisted) : baseline;
+      setValue(next);
+      setBaseline(next);
+      setStatus("");
+      setStatusTone("status");
+      onDirtyChange?.(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resetToken]);
+
+  useEffect(() => {
+    onDirtyChange?.(JSON.stringify(value) !== JSON.stringify(baseline));
+  }, [value, baseline, onDirtyChange]);
+
   const change = (patch) => setValue((previous) => ({ ...previous, ...patch }));
   async function save(restart = false) {
     if (!Number.isInteger(value.maxRunningJobs) || value.maxRunningJobs < 1 || value.maxRunningJobs > 8) {
       setStatus("最大并发任务数必须为 1–8 的整数。");
+      setStatusTone("error");
       return;
     }
     setBusy(true);
     try {
-      await savePersistedDesktopConfig({ desktopRuntimeConfig: normalizeDesktopRuntimeSettings(value) });
-      setStatus("已保存，重启本地服务生效。");
+      const normalized = normalizeDesktopRuntimeSettings(value);
+      const saved = await savePersistedDesktopConfig({ desktopRuntimeConfig: normalized });
+      setValue(normalized);
+      setBaseline(normalized);
+      onDirtyChange?.(false);
       if (restart) {
-        setStatus("正在重启本地服务…");
-        await restartDesktopBackend();
-        setStatus("本地后端服务已重启，设置已生效。");
+        if (saved?.backendRestarted) {
+          setStatus("已保存，本地后端服务已自动重启，设置已生效。");
+          setStatusTone("success");
+        } else {
+          setStatus("正在重启本地服务…");
+          setStatusTone("status");
+          await restartDesktopBackend();
+          setStatus("本地后端服务已重启，设置已生效。");
+          setStatusTone("success");
+        }
+      } else if (saved?.backendRestarted) {
+        setStatus("已保存，本地后端已自动重启并生效。");
+        setStatusTone("success");
+      } else if (saved?.backendRestartRequired) {
+        setStatus("已保存，当前有任务正在运行，需重启本地服务生效。");
+        setStatusTone("warning");
+      } else {
+        setStatus("已保存，重启本地服务生效。");
+        setStatusTone("success");
       }
-    } catch (error) { setStatus(error.message); }
-    finally { setBusy(false); }
+    } catch (error) {
+      setStatus(error.message || "保存运行设置失败");
+      setStatusTone("error");
+    } finally {
+      setBusy(false);
+    }
   }
   return <SettingSection title="桌面本地运行环境" className="runtime-settings-section" data-desktop-runtime-options="">
     <p className="credential-dialog-note">仅作用于桌面本地服务。重启会中断当前正在执行的任务，请等待任务完成后操作。</p>
@@ -75,14 +147,34 @@ export function DesktopRuntimeOptions() {
       onChange={(next) => change({ translationCacheTtlDays: Number(next) })} />
     </div>
     <div className="capability-actions-bar runtime-actions">
-      <button type="button" className="app-button secondary" disabled={busy} onClick={() => save()}>保存运行设置</button>
-      <button type="button" className="app-button" disabled={busy} onClick={() => save(true)}>保存并重启本地后端服务</button>
+      <button type="button" className="app-button secondary" disabled={busy} onClick={() => void save(false)}>保存运行设置</button>
+      <button type="button" className="app-button" disabled={busy} onClick={() => setConfirmRestartOpen(true)}>保存并重启本地后端服务</button>
     </div>
-    {status ? <SettingAlert tone={status.includes("已保存") || status.includes("已生效") ? "success" : "status"}>{status}</SettingAlert> : null}
+    {status ? <SettingAlert tone={statusTone}>{status}</SettingAlert> : null}
+    <ConfirmActionDialog
+      open={confirmRestartOpen}
+      title="确认重启本地后端服务？"
+      description="将保存当前运行环境配置并立即重启本地 Rust/Python 后端服务。"
+      warning={hasRunningJob
+        ? "检测到当前有任务正在运行，重启会中断该任务！"
+        : "重启期间短时间内无法发起新任务，请确认无正在进行的翻译任务。"}
+      confirmLabel="确认保存并重启"
+      danger
+      busy={busy}
+      onCancel={() => setConfirmRestartOpen(false)}
+      onConfirm={async () => {
+        setConfirmRestartOpen(false);
+        await save(true);
+      }}
+    />
   </SettingSection>;
 }
 
-export function RuntimeOptionsPanel({ active = true }) {
+export function RuntimeOptionsPanel({ active = true, onDirtyChange, resetToken = 0 }: {
+  active?: boolean;
+  onDirtyChange?: (dirty: boolean) => void;
+  resetToken?: number;
+}) {
   const runtime = useRuntimeAssets(active);
   const { data, busy } = runtime;
   const hasMissing = Boolean(data?.assets.some((asset) => ["missing", "failed"].includes(asset.state)));
@@ -115,6 +207,6 @@ export function RuntimeOptionsPanel({ active = true }) {
       {adminInstallRequired ? <p className="credential-dialog-note">当前服务未启用在线下载，请由服务端管理员安装缺失资产。</p> : null}
       {runtime.error ? <SettingAlert tone="error">{runtime.error}</SettingAlert> : null}
     </SettingSection>
-    {isDesktopRuntime() ? <DesktopRuntimeOptions /> : null}
+    {isDesktopRuntime() ? <DesktopRuntimeOptions onDirtyChange={onDirtyChange} resetToken={resetToken} /> : null}
   </div>;
 }

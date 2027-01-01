@@ -2,7 +2,8 @@ use anyhow::{anyhow, Result};
 
 use crate::db::Db;
 use crate::job_events::{
-    persist_runtime_job_with_resources, record_custom_runtime_event_with_resources,
+    persist_new_ocr_child_job_with_resources, persist_runtime_job_with_resources,
+    persist_runtime_job_with_resources_guarded, record_custom_runtime_event_with_resources,
 };
 use crate::models::domain::{now_iso, JobRuntimeState, JobSnapshot, JobStatusKind, WorkflowKind};
 use crate::storage_paths::JobPaths;
@@ -97,12 +98,19 @@ pub(super) fn create_ocr_child_job(
     ocr_child.stage = Some("queued".to_string());
     ocr_child.stage_detail = Some("OCR 子任务已创建".to_string());
     sync_runtime_state(&mut ocr_child);
-    persist_runtime_job_with_resources(
+    let created = persist_new_ocr_child_job_with_resources(
         deps.persist.db.as_ref(),
         &deps.persist.data_root,
         &deps.persist.output_root,
+        &parent_job.snapshot(),
         &ocr_child,
     )?;
+    if !created {
+        return Err(anyhow!(
+            "parent job {} is no longer active; skipped OCR child creation",
+            parent_job.job_id
+        ));
+    }
 
     if let Some(artifacts) = parent_job.artifacts.as_mut() {
         artifacts.ocr_job_id = Some(ocr_job_id.clone());
@@ -110,12 +118,18 @@ pub(super) fn create_ocr_child_job(
         artifacts.ocr_status = Some(JobStatusKind::Queued);
     }
     sync_runtime_state(parent_job);
-    persist_runtime_job_with_resources(
+    let parent_updated = persist_runtime_job_with_resources_guarded(
         deps.persist.db.as_ref(),
         &deps.persist.data_root,
         &deps.persist.output_root,
         parent_job,
     )?;
+    if !parent_updated {
+        return Err(anyhow!(
+            "parent job {} was canceled or deleted while linking OCR child",
+            parent_job.job_id
+        ));
+    }
     record_custom_runtime_event_with_resources(
         deps.persist.db.as_ref(),
         &deps.persist.data_root,

@@ -60,6 +60,8 @@ class Term:
     note: str = ""
     chapters: list[str] = field(default_factory=list)  # 报过、用过它的章；空 = 不按章限（用户给的、程序加的）
     zh_full: str = ""  # 缩写的中文全称（"TSA" → "运输安全管理局"），按节翻时译者报上来的第一个；全书第一次写"中文全称（缩写）"
+    match_mode: str = ""  # exact / case_insensitive / regex；空表示沿用按类别默认匹配
+    context: str = ""  # 可选上下文限定词，仅在邻近出现该词时匹配
 
     @property
     def binding(self) -> bool:
@@ -92,27 +94,62 @@ class Term:
             out["scope"] = self.scope
         if self.note:
             out["note"] = self.note
+        if self.match_mode:
+            out["match_mode"] = self.match_mode
+        if self.context:
+            out["context"] = self.context
         return out
 
 
-def term_pattern(source: str, category: str) -> re.Pattern:
-    """按词边界找；术语不分大小写、允许复数，专名和缩写区分大小写。"""
+def _normalize_match_mode(value: object) -> str:
+    normalized = str(value or "").strip().lower()
+    if normalized in {"exact", "regex", "case_insensitive"}:
+        return normalized
+    return ""
+
+
+def term_pattern(source: str, category: str, match_mode: str = "") -> re.Pattern:
+    """按词边界找；支持 exact / case_insensitive / regex，未指定时术语不分大小写允许复数、专名和缩写区分大小写。"""
+    mode = _normalize_match_mode(match_mode)
+    if mode == "regex":
+        try:
+            return re.compile(source)
+        except re.error:
+            pass
     words = r"\s+".join(re.escape(w) for w in source.split())
+    if mode == "exact":
+        return re.compile(rf"(?<![\w-]){words}(?![\w-])")
+    if mode == "case_insensitive":
+        suffix = r"(?:s|es)?" if category == TERM else ""
+        return re.compile(rf"(?<![\w-]){words}{suffix}(?![\w-])", re.IGNORECASE)
     if category == TERM:
         return re.compile(rf"(?<![\w-]){words}(?:s|es)?(?![\w-])", re.IGNORECASE)
     return re.compile(rf"(?<![\w-]){words}(?![\w-])")
 
 
+def _context_matches(text: str, context: str, *, start: int, end: int) -> bool:
+    cue = (context or "").strip()
+    if not cue:
+        return True
+    window_start = max(0, start - 160)
+    window_end = min(len(text), end + 160)
+    return cue.casefold() in text[window_start:window_end].casefold()
+
+
 def find_terms(text: str, terms: list) -> list:
     """`text` 里出现了哪些术语（`Term` 或 `for_context()` 的字典）。长的优先，被长术语盖住的短术语不算。"""
-    def attr(term, name):
-        return term[name] if isinstance(term, dict) else getattr(term, name)
+    def attr(term, name, default=""):
+        return term.get(name, default) if isinstance(term, dict) else getattr(term, name, default)
 
     hits: list[tuple[int, int, object]] = []
-    for term in sorted(terms, key=lambda t: -len(attr(t, "source"))):
+    for term in sorted(terms, key=lambda t: (-len(attr(t, "source")), 0 if attr(t, "status") == LOCKED else 1)):
         category = attr(term, "category")
-        for match in term_pattern(attr(term, "source"), category).finditer(text):
+        match_mode = attr(term, "match_mode", "")
+        context_cue = attr(term, "context", "")
+        for match in term_pattern(attr(term, "source"), category, match_mode=match_mode).finditer(text):
             span = (match.start(), match.end())
+            if not _context_matches(text, context_cue, start=span[0], end=span[1]):
+                continue
             if any(s < span[1] and span[0] < e for s, e, _ in hits):
                 continue
             hits.append((span[0], span[1], term))
@@ -147,23 +184,25 @@ class Glossary:
         self._counter = 0
 
     # ---- 查 ----
-    def find(self, source: str, chapter: str, *, category: str | None = None) -> Term | None:
-        """适用于这一章的那一条：只管这一章的优先于全书的，审定、锁定的优先于候选。"""
+    def find(self, source: str, chapter: str, *, category: str | None = None, context: str | None = None) -> Term | None:
+        """适用于这一章的那一条：只管这一章的优先于全书的，锁定的优先于审定，审定优先于候选。"""
         best: Term | None = None
         for term in self.terms.values():
             if not same_term(term.source, source) or not term.applies_to(chapter) or (category and term.category != category):
                 continue
-            rank = (bool(term.scope), term.binds(chapter))
-            if best is None or rank > (bool(best.scope), best.binds(chapter)):
+            if context is not None and term.context.strip().casefold() != context.strip().casefold():
+                continue
+            rank = (bool(term.scope), term.status == LOCKED, term.binds(chapter))
+            if best is None or rank > (bool(best.scope), best.status == LOCKED, best.binds(chapter)):
                 best = term
         return best
 
     def lookup(self, text: str, chapter: str) -> list[Term]:
-        """`text` 里出现、适用于这一章的术语（同一个词只取最该用的那条）。"""
+        """`text` 里出现、适用于这一章的术语（同一词+上下文只取最该用的那条）。"""
         applicable: dict[str, Term] = {}
         for term in self.terms.values():
             if term.applies_to(chapter):
-                chosen = self.find(term.source, chapter, category=term.category)
+                chosen = self.find(term.source, chapter, category=term.category, context=term.context)
                 if chosen is not None:
                     applicable[chosen.id] = chosen
         return find_terms(text, list(applicable.values()))
@@ -192,19 +231,43 @@ class Glossary:
         page: str = "",
         quote: str = "",
         note: str = "",
+        match_mode: str = "",
+        context: str = "",
     ) -> Term:
-        """直接加一条（用户给的术语、程序抓的缩写和专名）。同一个词同一作用域已经有了就覆盖译法。"""
+        """直接加一条（用户给的术语、程序抓的缩写和专名）。同一个词同一作用域与上下文已经有了就覆盖译法。"""
         if category not in CATEGORIES:
             raise ValueError(f"unknown term category {category!r}")
         scope = list(scope or [])
+        norm_match_mode = _normalize_match_mode(match_mode)
+        norm_context = str(context or "").strip()
         for term in self.terms.values():
-            if same_term(term.source, source) and term.scope == scope and term.category == category:
+            if (
+                same_term(term.source, source)
+                and term.scope == scope
+                and term.category == category
+                and term.context.strip().casefold() == norm_context.casefold()
+            ):
                 if term.status == LOCKED and status != LOCKED:
                     return term
                 term.target, term.status, term.note = target, status, note or term.note
+                if norm_match_mode:
+                    term.match_mode = norm_match_mode
+                if norm_context:
+                    term.context = norm_context
                 self._bump(term, "update", reason)
                 return term
-        term = Term(self._new_id(category), source, target, category, scope, status, {"page": page, "quote": quote}, note=note)
+        term = Term(
+            self._new_id(category),
+            source,
+            target,
+            category,
+            scope,
+            status,
+            {"page": page, "quote": quote},
+            note=note,
+            match_mode=norm_match_mode,
+            context=norm_context,
+        )
         self.terms[term.id] = term
         self._bump(term, "add", reason)
         return term
@@ -353,6 +416,8 @@ CSV_HEADERS = {
     "target": ("target", "dst", "translation", "translated", "译文", "翻译", "目标译文"),
     "note": ("note", "notes", "comment", "comments", "备注", "说明"),
     "level": ("level", "glossary_level", "mode", "action", "类型", "模式", "动作"),
+    "match_mode": ("match_mode", "match", "匹配", "匹配模式"),
+    "context": ("context", "ctx", "上下文", "语境"),
 }
 
 
@@ -368,7 +433,7 @@ def glossary_from_csv(text: str, *, reason: str = "用户术语表") -> Glossary
     header = [cell.strip().lower() for cell in rows[0]]
     index = {name: next((i for i, cell in enumerate(header) if cell in aliases), None) for name, aliases in CSV_HEADERS.items()}
     if index["source"] is None or index["target"] is None:
-        index = {"source": 0, "target": 1, "note": 2, "level": 3}
+        index = {"source": 0, "target": 1, "note": 2, "level": 3, "match_mode": 4, "context": 5}
     else:
         rows = rows[1:]
 
@@ -376,12 +441,12 @@ def glossary_from_csv(text: str, *, reason: str = "用户术语表") -> Glossary
         position = index.get(name)
         return row[position].strip() if position is not None and position < len(row) else ""
 
-    entries = [{name: cell(row, name) for name in ("source", "target", "note", "level")} for row in rows]
+    entries = [{name: cell(row, name) for name in ("source", "target", "note", "level", "match_mode", "context")} for row in rows]
     return glossary_from_entries(entries, reason=reason)
 
 
 def glossary_from_entries(entries, *, reason: str = "用户术语表") -> Glossary:
-    """产品术语表的条目（`{"source", "target", "note", "level"}`，正式流程任务里的术语表快照就是这个形状）→ 术语表。"""
+    """产品术语表的条目（`{"source", "target", "note", "level", "match_mode", "context"}`，正式流程任务里的术语表快照就是这个形状）→ 术语表。"""
     glossary = Glossary()
     for entry in entries:
         get = entry.get if isinstance(entry, dict) else (lambda name, default="", _e=entry: getattr(_e, name, default))
@@ -393,5 +458,16 @@ def glossary_from_entries(entries, *, reason: str = "用户术语表") -> Glossa
             target = source
         if not target:
             continue
-        glossary.add(source, target, category=category, status=status, reason=reason, note=str(get("note", "") or "").strip())
+        raw_match_mode = get("match_mode", "") or get("match", "")
+        raw_context = get("context", "")
+        glossary.add(
+            source,
+            target,
+            category=category,
+            status=status,
+            reason=reason,
+            note=str(get("note", "") or "").strip(),
+            match_mode=_normalize_match_mode(raw_match_mode),
+            context=str(raw_context or "").strip(),
+        )
     return glossary

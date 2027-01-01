@@ -65,6 +65,7 @@ export type BindCredentialViewEventsOptions = {
   validateOcr?: () => void;
   validateDeepSeek?: () => void;
   save?: () => void;
+  clearCredential?: (fieldKey: "paddleToken" | "mineruToken" | "modelApiKey") => Promise<boolean> | boolean | void;
   open?: (options?: OpenCredentialDialogOptions) => void;
   activateCredentialTab?: (tabName: string) => void;
   changeProvider?: (event: Event) => void;

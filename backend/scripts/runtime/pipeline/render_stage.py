@@ -7,6 +7,15 @@ from foundation.config import fonts
 from foundation.config import runtime
 from runtime.pipeline.render_plan import build_render_plan
 from runtime.pipeline.render_execution import execute_render_plan
+from runtime.pipeline.render_execution import execute_render_plan_with_diagnostics
+
+_DEFAULT_EXECUTE_RENDER_PLAN = execute_render_plan
+
+
+def _run_execute_render_plan(**kwargs) -> tuple[int, dict[str, object]]:
+    if execute_render_plan is _DEFAULT_EXECUTE_RENDER_PLAN:
+        return execute_render_plan_with_diagnostics(**kwargs)
+    return execute_render_plan(**kwargs), {}
 from services.pipeline_shared.events import emit_stage_progress
 from services.pipeline_shared.events import emit_stage_transition
 from services.pipeline_shared.events import reset_render_page_progress
@@ -22,6 +31,60 @@ def render_no_cache_enabled() -> bool:
         "yes",
         "on",
     }
+
+
+def _build_book_from_translations_with_diagnostics(
+    *,
+    source_pdf_path: Path,
+    output_pdf_path: Path,
+    translations_dir: Path | None = None,
+    translation_manifest_path: Path | None = None,
+    start_page: int = 0,
+    end_page: int = -1,
+    compile_workers: int | None = None,
+    extract_selected_pages: bool = False,
+    render_mode: str = "typst",
+    render_engine: str | None = None,
+    api_key: str = "",
+    model: str = "",
+    base_url: str = "",
+    typst_font_family: str = fonts.TYPST_DEFAULT_FONT_FAMILY,
+    pdf_compress_dpi: int = runtime.DEFAULT_PDF_COMPRESS_DPI,
+    source_cleanup_strategy: str | None = None,
+    render_prewarm_manifest_path: Path | None = None,
+) -> tuple[int, dict[str, object]]:
+    render_plan = build_render_plan(
+        source_pdf_path=source_pdf_path,
+        output_pdf_path=output_pdf_path,
+        translations_dir=translations_dir,
+        translation_manifest_path=translation_manifest_path,
+        start_page=start_page,
+        end_page=end_page,
+        render_mode=render_mode,
+    )
+    prewarm_manifest_path = (
+        None
+        if render_no_cache_enabled()
+        else render_prewarm_manifest_path or prewarm_manifest_path_from_translations_dir(
+            render_plan.render_inputs.translations_dir
+        )
+    )
+    return _run_execute_render_plan(
+        render_plan=render_plan,
+        output_pdf_path=output_pdf_path,
+        start_page=start_page,
+        end_page=end_page,
+        compile_workers=compile_workers,
+        extract_selected_pages=extract_selected_pages,
+        render_engine=render_engine,
+        api_key=api_key,
+        model=model,
+        base_url=base_url,
+        typst_font_family=typst_font_family,
+        pdf_compress_dpi=pdf_compress_dpi,
+        source_cleanup_strategy=source_cleanup_strategy,
+        render_prewarm_manifest_path=prewarm_manifest_path,
+    )
 
 
 def build_book_from_translations(
@@ -44,29 +107,16 @@ def build_book_from_translations(
     source_cleanup_strategy: str | None = None,
     render_prewarm_manifest_path: Path | None = None,
 ) -> int:
-    render_plan = build_render_plan(
+    pages_rendered, _diagnostics = _build_book_from_translations_with_diagnostics(
         source_pdf_path=source_pdf_path,
         output_pdf_path=output_pdf_path,
         translations_dir=translations_dir,
         translation_manifest_path=translation_manifest_path,
         start_page=start_page,
         end_page=end_page,
-        render_mode=render_mode,
-    )
-    prewarm_manifest_path = (
-        None
-        if render_no_cache_enabled()
-        else render_prewarm_manifest_path or prewarm_manifest_path_from_translations_dir(
-            render_plan.render_inputs.translations_dir
-        )
-    )
-    pages_rendered = execute_render_plan(
-        render_plan=render_plan,
-        output_pdf_path=output_pdf_path,
-        start_page=start_page,
-        end_page=end_page,
         compile_workers=compile_workers,
         extract_selected_pages=extract_selected_pages,
+        render_mode=render_mode,
         render_engine=render_engine,
         api_key=api_key,
         model=model,
@@ -74,10 +124,7 @@ def build_book_from_translations(
         typst_font_family=typst_font_family,
         pdf_compress_dpi=pdf_compress_dpi,
         source_cleanup_strategy=source_cleanup_strategy,
-        render_prewarm_manifest_path=prewarm_manifest_path,
-    )
-    build_book_from_translations.last_render_diagnostics = dict(
-        getattr(execute_render_plan, "last_render_diagnostics", {}) or {}
+        render_prewarm_manifest_path=render_prewarm_manifest_path,
     )
     return pages_rendered
 
@@ -102,7 +149,7 @@ def build_book_pipeline(
     source_cleanup_strategy: str | None = None,
     render_prewarm_manifest_path: Path | None = None,
 ) -> dict:
-    pages_rendered = build_book_from_translations(
+    pages_rendered, diagnostics = _build_book_from_translations_with_diagnostics(
         source_pdf_path=source_pdf_path,
         output_pdf_path=output_pdf_path,
         translations_dir=translations_dir,
@@ -121,12 +168,11 @@ def build_book_pipeline(
         source_cleanup_strategy=source_cleanup_strategy,
         render_prewarm_manifest_path=render_prewarm_manifest_path,
     )
-    diagnostics = dict(getattr(build_book_from_translations, "last_render_diagnostics", {}) or {})
     return {
         "output_pdf_path": output_pdf_path,
         "pages_rendered": pages_rendered,
         "extract_selected_pages": extract_selected_pages,
-        "render_diagnostics": diagnostics,
+        "render_diagnostics": dict(diagnostics),
         "render_engine": render_engine_summary(requested=render_engine, diagnostics=diagnostics),
     }
 
@@ -177,7 +223,7 @@ def run_render_stage(
             render_plan.render_inputs.translations_dir
         )
     )
-    pages_rendered = execute_render_plan(
+    pages_rendered, diagnostics = _run_execute_render_plan(
         render_plan=render_plan,
         output_pdf_path=output_pdf_path,
         start_page=start_page,
@@ -200,12 +246,11 @@ def run_render_stage(
         progress_total=render_plan.render_total or pages_rendered,
         payload={"effective_render_mode": render_plan.effective_render_mode},
     )
-    diagnostics = dict(getattr(execute_render_plan, "last_render_diagnostics", {}) or {})
     return {
         "output_pdf_path": output_pdf_path,
         "pages_rendered": pages_rendered,
         "effective_render_mode": render_plan.effective_render_mode,
         "extract_selected_pages": extract_selected_pages,
-        "render_diagnostics": diagnostics,
+        "render_diagnostics": dict(diagnostics),
         "render_engine": render_engine_summary(requested=render_engine, diagnostics=diagnostics),
     }

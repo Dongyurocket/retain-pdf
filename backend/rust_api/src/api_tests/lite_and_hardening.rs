@@ -604,3 +604,32 @@ async fn capabilities_route_reports_lite_edition_and_retired_ai_service() {
     assert!(body["data"]["ocr"].is_object());
     assert!(body["data"]["runtime_assets"].is_object());
 }
+
+#[tokio::test]
+async fn health_endpoint_is_unauthenticated_and_exposes_lite_identity_fingerprint() {
+    let state = test_state("health-identity-http");
+    let (expected_instance_id, expected_data_root_id) =
+        crate::app::instance_lock::compute_instance_id(&state.config.data_root);
+
+    let response = build_app(state)
+        .oneshot(
+            Request::builder()
+                .uri("/health")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = read_json(response).await;
+    assert_eq!(body["code"], 0);
+    assert_eq!(body["data"]["status"], "up");
+    assert_eq!(body["data"]["db"], "ok");
+    assert_eq!(body["data"]["queue_depth"], 0);
+    assert_eq!(body["data"]["running_jobs"], 0);
+    assert!(body["data"]["provider_backends"].is_array());
+    assert!(body["data"]["time"].is_string());
+    assert_eq!(body["data"]["edition"], "lite");
+    assert_eq!(body["data"]["instance_id"], expected_instance_id);
+    assert_eq!(body["data"]["data_root_id"], expected_data_root_id);
+}

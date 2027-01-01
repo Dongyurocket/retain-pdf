@@ -57,7 +57,7 @@ export type UploadFeature = {
   clearPageRanges: () => void;
   constrainPageRanges: (options?: { source?: unknown }) => void;
   currentPageRanges: () => string;
-  handleFileSelected: () => unknown;
+  handleFileSelected: (file?: File | null) => unknown;
   normalizePageRangeValue: (start?: unknown, end?: unknown) => string;
   openPageRangeDialog: () => void;
   renderPageRangeSummary: () => void;
@@ -68,6 +68,7 @@ export type UploadFeature = {
 
 export type BrowserCredentialsFeature = {
   activateCredentialTab: (tabName?: string) => void;
+  clearCredential?: (fieldKey: "paddleToken" | "mineruToken" | "modelApiKey") => Promise<boolean> | boolean;
   ensureOcrCredentialsReady: (options?: unknown) => Promise<boolean> | boolean | unknown;
   hasBrowserCredentials: () => boolean;
   openBrowserCredentialsDialog: (options?: unknown) => void;
@@ -99,12 +100,15 @@ export type StartPollingOptions = {
   silent?: boolean;
   publishLibrary?: boolean;
   showWorkflow?: boolean;
+  preserveBackgroundPolling?: boolean;
+  preserveActiveJobId?: boolean;
 };
 
 export type JobRuntimeFeature = {
   cancelCurrentJob: () => unknown;
   currentJobId: () => string;
   fetchJob: (jobId?: string) => Promise<unknown> | unknown;
+  isActivePolling?: () => boolean;
   retryStage: (stage: string, options?: { jobId?: string; forceFullReprocess?: boolean; createNewJob?: boolean; overrides?: Record<string, unknown> }) => unknown;
   returnToHome: () => void;
   startPolling: (jobId: string, options?: StartPollingOptions) => unknown;
@@ -116,6 +120,7 @@ export type RecentJobsFeature = {
   closeRecentJobsDialog: () => void;
   loadRecentJobs: (options?: unknown) => Promise<unknown> | unknown;
   initializeLibraryView: () => void;
+  dispose?: () => void;
 };
 
 export type ArtifactDownloadsFeature = {
@@ -342,9 +347,14 @@ export type StatusDetailStore = AppStore & {
 
 export type StatusDetailDialogStore = DialogStore<{ activeTab?: string } | null>;
 
+export type StatusDetailOpenOptions = {
+  jobId?: string;
+  fallbackJob?: Record<string, unknown> | null;
+};
+
 export type StatusDetailController = {
-  activateDetailTab: (name?: string) => void;
-  openStatusDetailDialog: (tabName?: string) => void;
+  activateDetailTab: (name?: string, options?: StatusDetailOpenOptions | string) => void;
+  openStatusDetailDialog: (tabName?: string, options?: StatusDetailOpenOptions | string) => void;
   buildDetailPageUrl: (jobId: string) => string;
   ensureOverviewData: () => Promise<unknown> | unknown;
   ensureTranslationData: () => Promise<unknown> | unknown;

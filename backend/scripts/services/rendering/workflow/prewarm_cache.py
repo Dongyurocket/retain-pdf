@@ -10,6 +10,9 @@ from services.rendering.source.prewarm_manifest_io import bbox_candidates_to_man
 from services.rendering.source.prewarm_manifest_io import build_prewarm_manifest
 
 
+UNSET = object()
+
+
 def persist_sync_render_source_prewarm(
     *,
     manifest_path: Path | None,
@@ -23,6 +26,8 @@ def persist_sync_render_source_prewarm(
     source_cleanup_strategy: str,
     elapsed: float,
     payload_prewarm: dict[str, object] | None = None,
+    typst_font_family: str | None = None,
+    inheritable_keys: frozenset[str] | None = None,
 ) -> bool:
     if manifest_path is None:
         return False
@@ -32,6 +37,7 @@ def persist_sync_render_source_prewarm(
             manifest_path=manifest_path,
             prepared=prepared,
             payload_prewarm=payload_prewarm,
+            inheritable_keys=inheritable_keys,
         )
         manifest = build_prewarm_manifest(
             manifest_path=manifest_path,
@@ -44,6 +50,7 @@ def persist_sync_render_source_prewarm(
                 end_page=end_page,
                 pdf_compress_dpi=pdf_compress_dpi,
                 source_cleanup_strategy=source_cleanup_strategy,
+                typst_font_family=typst_font_family,
             ),
             elapsed=elapsed,
             payload_prewarm=merged_payload_prewarm,
@@ -92,48 +99,38 @@ def build_sync_payload_prewarm(
     manifest_path: Path | None,
     prepared,
     payload_prewarm: dict[str, object] | None = None,
+    inheritable_keys: frozenset[str] | None = None,
 ) -> dict[str, object]:
     existing = existing_payload_prewarm(manifest_path) if manifest_path is not None else {}
+    if inheritable_keys is not None:
+        existing = {key: value for key, value in existing.items() if key in inheritable_keys}
     merged = merge_payload_prewarm(existing, payload_prewarm or {})
     merged.update(sync_source_payload_prewarm(prepared))
     return merged
 
 
-def merge_payload_prewarm(existing: dict[str, object], fresh: dict[str, object]) -> dict[str, object]:
-    merged = dict(existing)
-    for key, value in fresh.items():
-        if key.endswith("_algorithm"):
-            merged[key] = value
-            continue
-        if not _payload_value_has_material(value):
-            if key not in merged:
-                merged[key] = value
-            continue
-        if key not in merged:
-            merged[key] = value
-            continue
-        merged[key] = _merge_existing_first(merged[key], value)
-    return merged
+def merge_payload_prewarm(
+    existing: dict[str, object],
+    fresh: dict[str, object],
+    *,
+    inheritable_keys: frozenset[str] | None = None,
+) -> dict[str, object]:
+    """Merge freshly computed prewarm entries over existing ones.
 
-
-def _merge_existing_first(existing: object, fresh: object) -> object:
-    if isinstance(existing, dict) and isinstance(fresh, dict):
+    Keys omitted from ``fresh`` or explicitly set to :data:`UNSET` preserve the
+    existing cached entry only if allowed by ``inheritable_keys`` (all keys when
+    ``None``); any freshly computed value — including an empty dict or list —
+    replaces the stale value so old data never overwrites new results.
+    """
+    if inheritable_keys is None:
         merged = dict(existing)
-        for key, value in fresh.items():
-            if key not in merged:
-                merged[key] = value
-            else:
-                merged[key] = _merge_existing_first(merged[key], value)
-        return merged
-    return existing if _payload_value_has_material(existing) else fresh
-
-
-def _payload_value_has_material(value: object) -> bool:
-    if value is None:
-        return False
-    if isinstance(value, (dict, list, tuple, set, frozenset, str, bytes)):
-        return bool(value)
-    return True
+    else:
+        merged = {key: value for key, value in existing.items() if key in inheritable_keys}
+    for key, value in fresh.items():
+        if value is UNSET:
+            continue
+        merged[key] = value
+    return merged
 
 
 def existing_payload_prewarm(manifest_path: Path) -> dict[str, object]:

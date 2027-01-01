@@ -18,6 +18,7 @@ import { useBookDetailLiveItem } from "./use-book-detail-live-item.js";
 import { useBookDetailDocument } from "./use-book-detail-document.js";
 import { useBookDetailTranslate } from "./use-book-detail-translate.js";
 import { isLibraryCardProcessing } from "../display/library-card-badge.js";
+import { statusCardMatchesBook } from "./progress-job.js";
 import { useStoreSnapshot } from "../../../../../shared/react/use-store.js";
 import {
   isRecentJobActive,
@@ -48,8 +49,10 @@ export function BookDetailDialog() {
 
   const item = useBookDetailLiveItem(services, payloadItem);
   const statusCardState = useStoreSnapshot(services.statusCard.store);
-  const cardStatus = `${statusCardState?.snapshot?.status || ""}`.trim().toLowerCase();
-  const cardJobId = `${statusCardState?.snapshot?.jobId || ""}`.trim();
+  const cardSnapshot = statusCardState?.snapshot;
+  const cardMatchesBook = statusCardMatchesBook(cardSnapshot, item);
+  const cardStatus = cardMatchesBook ? `${cardSnapshot?.status || ""}`.trim().toLowerCase() : "";
+  const cardJobId = cardMatchesBook ? `${cardSnapshot?.jobId || ""}`.trim() : "";
   const documentId = `${item.document_id || ""}`.trim();
   const jobId = `${item.job_id || item.active_job_id || cardJobId || ""}`.trim();
   const libraryOnly = isLibraryOnlyItem(item);
@@ -90,15 +93,19 @@ export function BookDetailDialog() {
     status: item.status || docResource.status,
   };
   const coverUrl = useRecentJobCover(resourceItem);
+  const cardIsRunning = cardMatchesBook && ["running", "queued", "pending"].includes(cardStatus);
   const readerAvailable = `${resourceItem.status || ""}`.trim() === "succeeded"
-    && !["running", "queued", "pending"].includes(cardStatus);
-  const canTranslate = libraryOnly || `${item.status || ""}`.trim() === "failed";
-  const isActive = isRecentJobActive(item)
-    || ["running", "queued", "pending"].includes(cardStatus);
-  // 封面转圈：书架 live 行 + statusCard 正在跑（重试后 payload 可能仍是旧 succeeded）
+    && !cardIsRunning;
+  const normalizedStatus = `${item.status || ""}`.trim().toLowerCase();
+  const canTranslate = libraryOnly
+    || normalizedStatus === "failed"
+    || normalizedStatus === "canceled"
+    || normalizedStatus === "cancelled";
+  const isActive = isRecentJobActive(item) || cardIsRunning;
+  // 封面转圈：书架 live 行 + 当前书自身 statusCard 正在跑（严禁把其他书的运行态串台到本书）
   const coverProcessing = isActive
     || isLibraryCardProcessing(item)
-    || (Boolean(cardJobId) && ["running", "queued", "pending"].includes(cardStatus));
+    || (Boolean(cardJobId) && cardIsRunning);
 
   const translateState = useBookDetailTranslate({
     open,
@@ -118,7 +125,9 @@ export function BookDetailDialog() {
     preferTranslateTab
     || readerAvailable
     || isActive
-    || `${item.status || ""}`.trim() === "failed"
+    || normalizedStatus === "failed"
+    || normalizedStatus === "canceled"
+    || normalizedStatus === "cancelled"
   ) ? "translate" : "overview";
 
   return (
@@ -196,6 +205,7 @@ export function BookDetailDialog() {
           moreTab={(
             <BookDetailMoreTab
               jobId={resourceItem.job_id || ""}
+              updatedAt={resourceItem.updated_at || ""}
               readingStatus={docState.readingStatus}
               busy={docState.busy}
               onReadingStatusChange={docState.handleReadingStatus}

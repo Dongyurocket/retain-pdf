@@ -6,6 +6,34 @@
 
 ## [Unreleased]
 
+## [lite-v1.1.0] - 2027-01-02
+
+### 全栈深度优化：可靠性、排版保真度、翻译质量与 UI/UX 全面升级
+
+- **桌面端冷启动、凭证安全与 Lite / Classic 同机隔离**：
+  - **动态端口前置加载与容错**：三页生产入口（`home` / `detail` / `reader` 及软阅读器 iframe）在首次 API 请求前先加载桌面动态端口；桌面配置 IPC 加载失败时阻塞初始化并渲染可重试错误页，不再误发往默认 `41000`；限制 `?api_base=` 仅桌面授权环境生效。
+  - **零明文凭证落盘与待重启闭环**：彻底剥离桌面模式写入 `localStorage` 的顶层与嵌套凭证明文影子，主进程 `desktop-config.js` 对 4 类配置对象全递归清洗嵌套敏感键；修复生产入口 `initialDesktopMode` 与首次向导 `firstRunCompleted` 持久化、合并为单次原子 IPC；保存失败完整回滚运行态、支持显式清空（含不可解密密文）；维护后端实际生效快照与外部复用后端持久 `pendingRestartRequired`，消除重复重启。
+  - **双轨安全隔离与防误杀**：`GET /health` 免鉴权增量追加 `edition`/`data_root_id`/`instance_id`/`counts_valid`/`runtime_id`，后端启动持有 `<data_root>/.retainpdf-backend.lock` 独占锁；桌面端遇 Classic、身份不完整或 `degraded`/`db=error` 时绝不误杀，自动退避至 `41200+`；`runtime-ports.json` 退出清理强制校验单实例锁、`pid` 与随机 `runtime_id`；发布工作流补齐标签轨道与安装包身份强校验。
+- **Rust 后端状态机、进程树治理、脱敏与 MCP 安全发现**：
+  - **强删防复活与 OCR 子任务隔离**：外部请求统一禁止 `-ocr` 后缀，`create_ocr_child_job` 改用无覆盖 `INSERT`；强删引入短事务 `deleting_documents` 删除资格锁、父子/文档归属校验，确认进程退出前保留 `pid` 防止二次强删绕过，PID 启动注册被拒立即终止进程；解除 Lite 历史 `favorites` 删锁。
+  - **Windows 进程树与可靠性**：Worker 接入 Windows Job Object（`KILL_ON_JOB_CLOSE`）+ `CREATE_NO_WINDOW` + `pid_created_at` 持久化与归属校验（重启恢复绝不误杀未登记进程）；辅助 Python 进程补齐 `kill_on_drop`、超时与限流，AI 诊断移出 `job_slots`；取消事件补发与静默进程监听；非 UTF-8 管道容错、`shutdown_noise` 归属与新鲜度严检、`stdout_parser` 解耦 MinerU、multipart 1 MiB 限额、`events_jsonl` 归一化、`IMMEDIATE` 孤儿清理事务、按任务清理互斥、`markdown` `canonicalize` 防逃逸；运行时资产按 `asset_id` 顺序加锁、不截断心跳检错、不可变版本目录原子切换与 HTTP Range 206 续传。
+  - **ADR-0008 全链路脱敏与 MCP 零泄露发现**：补齐 `job_events`（SQLite + JSONL）、`stage_detail`/`failure`/`runtime`/`translation.options`、AI 诊断与 `replay` 错误路径全脱敏，`session_ocr_secrets` 绑定 `(job_id, execution_generation)` 并在终态清理；PDF 下载补 `Cache-Control: no-store`（保留 Range 206）；410 响应增量补齐结构化 `error` 信封；MCP Node/Python 先免鉴权验证 RetainPDF 特征 `/health` 再传 API Key，冷启动与重发现失败均 0 次向未验证地址发鉴权请求，重建单文件 `server.cjs`（174.9 KB）。
+- **排版保留与 PDF 渲染质量升级**：
+  - **双语模式、原地重渲染与选页原子一致性**：修复 `render_mode="dual"` `fast_save` 崩溃、左栏原件引用与双栏内部链接偏移/左栏注释；原地重渲染实现源清理（Layer 1）与版面/字体（Layer 2）分层缓存失效与 `cache_tier` 隔离；`RenderPageMap` 新增 0 基索引统一驱动目录/符号替换、链接重定位与 `reader-layout` 显式双索引；TOC 擦除失败回流、单代次 `staged_render_publish` + `rendered/reader-layout.previous`/`.absent` + `render_config.previous.meta.json` 跨引擎原子回滚，链接/布局后处理异常触发整组回滚。
+  - **源清理、公式与中文排版拟合**：`preserve_line_breaks` 多行分支接入 `cmarker`/`mitex` 二分拟合；Typst 公式降级改用纯 Unicode 数学符号并二分定位坏块；Windows 路径 POSIX 化与跨盘符暂存、矢量兜底遮盖与 `typst_fill` 修复、overlay 逐页回退透传遮盖；`pikepdf_text_strip` 修正 CTM/Tm 缩放、不可靠 CID 字宽保守保留+遮盖兜底、跨栏续删与 `q_depth==0` 保护、三线表/分数线与含 `\text{...}` 公式保护；修复 `\left`/`\right` 与 `tabular`/`\textbf`/`\mbox` 归一化；改进 `chinese_body_fit`、TOC 缩字、标题扩展、`plain` 拟合、`leading_fit` 与碰撞阈值，保护浅色高亮框与彩色标题，支持局部公式重排与统一并行 `deadline`。
+- **翻译质量与 OCR 归一化升级**：
+  - **MinerU 覆盖率与严格导出门禁**：修复 MinerU 5 类块（标题/图注/表注/图表脚注）漏译与 `ref_text` 误译，新增普通学术脚注可配置开关；死信与长段部分失败建立持久阻断标志（不被后续清洗或历史修复标志绕过），`cleanup_policy` 放行 `partial_export_marker` 消除部分导出双层重影；翻译缓存改为保护态 `<t1-xxx/>` 存储、升版隔离脏缓存并补齐 `bypass_cache`/`extra_body`/Prompt/表格与 Agent 术语指纹。
+  - **译文精度与后处理收口**：角色化残留校验、`response_parsing.py` 修复 JSON LaTeX 控制字符同时保护正文与双货币 `$100...$200` 区间、`first_word` 续接判定与公式权重/单调锚点切分、平衡括号公式保护与防 `<t1-xxx/>` 泄漏、术语表空 target `preserve` 与 Agent `LOCKED` 强制约束、双栏阅读顺序上下文、抽离 `services/document_schema/postprocess.py` 统一后处理与 `SUB_TYPE_CLASS` 补全。
+- **UI 美观度、CSS 瘦身与全链路交互体验**：
+  - **暗色主题、浮层修复与设计系统统一**：修复 `night` 皮肤不可读色值并将 `css-color-literals-baseline.json` 归零至 `0`；修复详情页 Radix Portal 事件流样式与滚动链、`ReaderFab` 300px 矮窗双轴钳制；统一 Windows 原生字体栈、弹窗/按钮 Token 与 `--z-*` 阶梯、三页同步防 FOUC 脚本；拆包 `mojia.css` 并移除 Lite 已退役死样式，CSS 包 Gzip 体积削减 **17.4%–56.5%**。
+  - **状态隔离与交互护栏**：彻底解决 `BookDetailDialog` 跨书状态/二级详情串台、React 无限更新循环与历史查看中断后台轮询；修复阅读器 `fileCache` Worker detach 重试失败、隐藏栏虚拟化、缩放锚点与 1.5×/canvas 硬上限；清除残余 410 调用、统一 Rust 错误码中文映射、补齐高代价操作应用内确认弹窗、设置 `dirtyTabs` 放弃还原、PDF 拖拽上传、如实标注实验性表格 Agent 产出说明与 `DetailApp` 自动刷新。
+
+### 验证
+
+- **全栈自动化门禁（3,419 passed, 0 failed）**：Rust `cargo test`（**564 passed**）+ `check_architecture.py`（5 类守卫含 `books.rs` 精确基线）；Python `run_python_tests.py`（**1,696 passed, 2 skipped**）+ `translation-agent`（**153 passed**）+ `check_pipeline_architecture.py` + `sync_python_requirements.py --check`；MCP Python（**22 passed**）+ Node（**10 passed**，`server.cjs` 174.9 KB）；Frontend `typecheck`/`build`/`test`（**911 passed**）；Desktop `verify-frontend-sync`/`test`（**63 passed**）；`git diff --check HEAD` 退出码 `0`。
+
+[lite-v1.1.0]: https://github.com/Dongyurocket/retain-pdf/releases/tag/lite-v1.1.0
+
 ## [lite-v1.0.1] - 2027-01-01
 
 ### 修复

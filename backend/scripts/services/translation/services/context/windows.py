@@ -6,13 +6,20 @@ import re
 from services.translation.core.context.models import sanitize_prompt_context_text
 from services.translation.core.item_reader import item_is_caption_like
 from services.translation.core.item_reader import item_is_textual
+from services.translation.core.reading_order import continuation_reading_order
 
 
 DEFAULT_CONTEXT_WINDOW_NEIGHBORS = 2
 DEFAULT_CONTEXT_TEXT_LIMIT = 360
 SOURCE_TERMINAL_RE = re.compile(r"[.!?。！？；;:：)\]）】”’\"']\s*$")
 CONNECTOR_START_RE = re.compile(
-    r"^(?:and|or|but|than|which|that|where|when|while|because|therefore|thus|hence|so|as|of|to|for|from|with|in|on|by)\b",
+    r"^(?:"
+    r"and|or|but|than|which|that|where|when|while|because|therefore|thus|hence|so|as|of|to|for|from|with|in|on|by"
+    r"|this|these|those|it|its|they|them|their|such|former|latter|above|below|here|there"
+    r"|however|moreover|furthermore|nevertheless|nonetheless|consequently|accordingly|meanwhile|instead|otherwise"
+    r"|likewise|similarly|additionally|besides|yet|still|then|also|indeed|specifically|notably|conversely|alternatively"
+    r"|finally|second|third"
+    r")\b",
     re.IGNORECASE,
 )
 WORD_RE = re.compile(r"[A-Za-z]+(?:[-'][A-Za-z]+)?")
@@ -121,11 +128,13 @@ def build_translation_context_windows(
     neighbors: int = DEFAULT_CONTEXT_WINDOW_NEIGHBORS,
     text_limit: int = DEFAULT_CONTEXT_TEXT_LIMIT,
 ) -> dict[str, TranslationContextWindow]:
-    flat_items = [
-        item
-        for page_idx in sorted(page_payloads)
-        for item in sorted(page_payloads[page_idx], key=_item_order)
-    ]
+    flat_items = continuation_reading_order(
+        [
+            item
+            for page_idx in sorted(page_payloads)
+            for item in sorted(page_payloads[page_idx], key=_item_order)
+        ]
+    )
     context_items = [item for item in flat_items if _is_context_candidate(item)]
     index_by_identity = {id(item): index for index, item in enumerate(context_items)}
     windows: dict[str, TranslationContextWindow] = {}
@@ -185,11 +194,13 @@ def annotate_translation_context_windows(
         else build_translation_context_windows(page_payloads, neighbors=neighbors, text_limit=text_limit)
     )
     annotated = 0
-    flat_items = [
-        item
-        for page_idx in sorted(page_payloads)
-        for item in sorted(page_payloads[page_idx], key=_item_order)
-    ]
+    flat_items = continuation_reading_order(
+        [
+            item
+            for page_idx in sorted(page_payloads)
+            for item in sorted(page_payloads[page_idx], key=_item_order)
+        ]
+    )
     for item in flat_items:
         item["translation_context_mode"] = resolved_mode
         item_id = str(item.get("item_id", "") or "")

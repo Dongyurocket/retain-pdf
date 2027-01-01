@@ -67,6 +67,12 @@ export interface RuntimeConfig {
   [key: string]: unknown;
 }
 
+export const SENSITIVE_BROWSER_CREDENTIAL_KEYS = [
+  "paddleToken",
+  "mineruToken",
+  "modelApiKey",
+] as const;
+
 /**
  * Keep boolean (not a type predicate) so callers that pass `any` /
  * loose JSON retain assignability — narrowing to Record would cascade
@@ -77,7 +83,7 @@ export function isObject(value: unknown): boolean {
 }
 
 export function readStoredConfig(key: string): Record<string, unknown> {
-  if (typeof window.localStorage === "undefined") {
+  if (typeof window === "undefined" || typeof window.localStorage === "undefined") {
     return {};
   }
   try {
@@ -93,7 +99,7 @@ export function readStoredConfig(key: string): Record<string, unknown> {
 }
 
 export function writeStoredConfig(key: string, payload: object = {}): void {
-  if (typeof window.localStorage === "undefined") {
+  if (typeof window === "undefined" || typeof window.localStorage === "undefined") {
     return;
   }
   try {
@@ -122,6 +128,155 @@ export function normalizeBrowserStoredConfig(
       : undefined,
     renderConfig: isObject(source.renderConfig) ? { ...(source.renderConfig as object) } : undefined,
   };
+}
+
+const NON_SECRET_TOKEN_COUNT_KEYS = new Set([
+  "max_tokens",
+  "maxtokens",
+  "max_completion_tokens",
+  "maxcompletiontokens",
+  "token_budget",
+  "tokenbudget",
+  "prompt_tokens",
+  "completion_tokens",
+  "total_tokens",
+  "tokenizer",
+]);
+
+function isSensitiveNestedKey(key: string): boolean {
+  const normalized = `${key || ""}`.trim().toLowerCase();
+  if (!normalized || NON_SECRET_TOKEN_COUNT_KEYS.has(normalized)) {
+    return false;
+  }
+  if (
+    normalized === "authorization"
+    || normalized === "proxy-authorization"
+    || normalized === "proxy_authorization"
+    || normalized === "credential"
+    || normalized === "credentials"
+    || normalized === "x-api-key"
+    || normalized === "x_api_key"
+    || normalized === "api-key"
+    || normalized === "api_key"
+    || normalized === "apikey"
+    || normalized === "token"
+    || normalized === "secret"
+    || normalized === "password"
+    || normalized === "passwd"
+    || normalized === "cookie"
+    || normalized === "set-cookie"
+  ) {
+    return true;
+  }
+  return /(?:^|[_-])(api[_-]?key|token|secret|password|passwd|credential|credentials|authorization|auth[_-]?header|bearer)$/.test(normalized)
+    || /(?:apikey|token|secret|password|credential)$/i.test(normalized);
+}
+
+function looksLikeSecretHeaderValue(value: unknown): boolean {
+  return typeof value === "string" && /^\s*(?:Bearer|Basic|Token)\s+\S+/i.test(value);
+}
+
+function sanitizeNestedObject(value: unknown, insideHeaders = false): { value: unknown; stripped: boolean } {
+  if (Array.isArray(value)) {
+    let stripped = false;
+    const next = value.map((item) => {
+      const res = sanitizeNestedObject(item, insideHeaders);
+      if (res.stripped) stripped = true;
+      return res.value;
+    });
+    return { value: next, stripped };
+  }
+  if (!isObject(value)) {
+    return { value, stripped: false };
+  }
+  let stripped = false;
+  const result: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    const lowerKey = key.trim().toLowerCase();
+    const isHeadersBag = insideHeaders || lowerKey === "extra_headers" || lowerKey === "extraheaders" || lowerKey === "headers";
+    if (isSensitiveNestedKey(key) || (insideHeaders && looksLikeSecretHeaderValue(entry))) {
+      if (entry !== "" && entry !== null && entry !== undefined) {
+        stripped = true;
+      }
+      continue;
+    }
+    const nested = sanitizeNestedObject(entry, isHeadersBag);
+    if (nested.stripped) stripped = true;
+    result[key] = nested.value;
+  }
+  return { value: result, stripped };
+}
+
+/**
+ * 桌面模式写入 localStorage 影子副本前剥离所有敏感凭证，
+ * 包括顶层密钥、aiAskConfig.apiKey 以及嵌套在 ocrOptions / translationOptions / renderConfig 中的
+ * credential / token / api_key / extra_headers.Authorization 等敏感字段。
+ */
+export function stripSensitiveBrowserConfig(
+  payload: Partial<BrowserStoredConfig> | object | null | undefined = {},
+): BrowserStoredConfig {
+  const normalized = normalizeBrowserStoredConfig(payload);
+  const sanitizedOcrOptions = sanitizeNestedObject(normalized.ocrOptions).value as OcrOptionsMap;
+  const sanitizedTranslationOptions = normalized.translationOptions
+    ? (sanitizeNestedObject(normalized.translationOptions).value as Record<string, unknown>)
+    : undefined;
+  const sanitizedRenderConfig = normalized.renderConfig
+    ? (sanitizeNestedObject(normalized.renderConfig).value as Record<string, unknown>)
+    : undefined;
+  return {
+    ...normalized,
+    paddleToken: "",
+    mineruToken: "",
+    modelApiKey: "",
+    ocrOptions: sanitizedOcrOptions,
+    translationOptions: sanitizedTranslationOptions,
+    renderConfig: sanitizedRenderConfig,
+    aiAskConfig: normalized.aiAskConfig
+      ? { ...normalized.aiAskConfig, apiKey: "" }
+      : undefined,
+  };
+}
+
+export function stripSensitiveDeveloperConfig(
+  payload: Partial<DeveloperStoredConfig> | object | null | undefined = {},
+): DeveloperStoredConfig {
+  const normalized = normalizeDeveloperStoredConfig(payload);
+  return sanitizeNestedObject(normalized).value as DeveloperStoredConfig;
+}
+
+/**
+ * 桌面端启动/加载配置时一次性清理旧版 localStorage 残留的明文密钥（含嵌套敏感字段），
+ * 同时保留非敏感设置（OCR 选项、模型名、渲染选项等）。
+ */
+export function scrubLegacyLocalStorageSecrets(): boolean {
+  if (typeof window === "undefined" || typeof window.localStorage === "undefined") {
+    return false;
+  }
+  let scrubbedAny = false;
+  const raw = readBrowserStoredConfig();
+  if (raw && Object.keys(raw).length > 0) {
+    const hasTopLevelSecret = SENSITIVE_BROWSER_CREDENTIAL_KEYS.some(
+      (key) => typeof raw[key] === "string" && `${raw[key]}`.trim().length > 0,
+    );
+    const rawAi = isObject(raw.aiAskConfig) ? (raw.aiAskConfig as Record<string, unknown>) : null;
+    const hasAiSecret = Boolean(rawAi && typeof rawAi.apiKey === "string" && rawAi.apiKey.trim().length > 0);
+    const ocrNested = sanitizeNestedObject(raw.ocrOptions);
+    const transNested = sanitizeNestedObject(raw.translationOptions);
+    const renderNested = sanitizeNestedObject(raw.renderConfig);
+    if (hasTopLevelSecret || hasAiSecret || ocrNested.stripped || transNested.stripped || renderNested.stripped) {
+      writeStoredConfig(BROWSER_CONFIG_STORAGE_KEY, stripSensitiveBrowserConfig(raw));
+      scrubbedAny = true;
+    }
+  }
+  const rawDev = readDeveloperStoredConfig();
+  if (rawDev && Object.keys(rawDev).length > 0) {
+    const devSanitized = sanitizeNestedObject(rawDev);
+    if (devSanitized.stripped) {
+      writeStoredConfig(DEVELOPER_CONFIG_STORAGE_KEY, devSanitized.value as object);
+      scrubbedAny = true;
+    }
+  }
+  return scrubbedAny;
 }
 
 export function normalizeDeveloperStoredConfig(
@@ -196,8 +351,12 @@ export function readBrowserStoredConfig(): Record<string, unknown> {
 
 export function writeBrowserStoredConfig(
   payload: Partial<BrowserStoredConfig> | object = {},
+  options: { stripSecrets?: boolean } = {},
 ): void {
-  writeStoredConfig(BROWSER_CONFIG_STORAGE_KEY, normalizeBrowserStoredConfig(payload));
+  const normalized = options.stripSecrets
+    ? stripSensitiveBrowserConfig(payload)
+    : normalizeBrowserStoredConfig(payload);
+  writeStoredConfig(BROWSER_CONFIG_STORAGE_KEY, normalized);
 }
 
 export function readDeveloperStoredConfig(): Record<string, unknown> {

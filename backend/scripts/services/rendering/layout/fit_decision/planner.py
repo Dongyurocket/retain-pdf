@@ -78,6 +78,7 @@ def _features(
     formula_map: list[dict],
     font_size_pt: float,
     leading_em: float,
+    first_line_indent_pt: float = 0.0,
 ) -> FitFeatures:
     estimate = estimate_chinese_body_height_pt(
         bbox_width_pt,
@@ -85,6 +86,7 @@ def _features(
         formula_map,
         font_size_pt,
         leading_em,
+        first_line_indent_pt=first_line_indent_pt,
     )
     formula_features = _formula_features(formula_map, text=text)
     trust = _formula_trust(formula_ratio=estimate.formula_ratio, formula_features=formula_features)
@@ -145,6 +147,7 @@ def plan_chinese_body_fit(
     font_size_pt: float,
     leading_em: float,
     max_growth_font_size_pt: float | None = None,
+    first_line_indent_pt: float = 0.0,
 ) -> FitDecision:
     features = _features(
         bbox_width_pt=bbox_width_pt,
@@ -153,6 +156,7 @@ def plan_chinese_body_fit(
         formula_map=formula_map,
         font_size_pt=font_size_pt,
         leading_em=leading_em,
+        first_line_indent_pt=first_line_indent_pt,
     )
     growth_pt, shrink_pt = _delta_font_pt(features, max_growth_font_size_pt)
     next_font_size = round(font_size_pt + growth_pt - shrink_pt, 2)

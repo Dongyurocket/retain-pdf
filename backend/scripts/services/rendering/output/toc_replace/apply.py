@@ -4,6 +4,9 @@ from dataclasses import replace
 import tempfile
 from pathlib import Path
 
+from foundation.config import fonts
+from services.rendering.document.page_map import RenderPageMap
+from services.rendering.output.rpr_fit.reader_layout import add_reader_layout_toc
 from services.rendering.output.toc_replace import page_ops
 from services.rendering.output.toc_replace.plan import TocReplacePlan
 from services.rendering.output.toc_replace.text import has_cjk
@@ -119,6 +122,7 @@ def apply_toc_replace(
     page_indices: list[int] | tuple[int, ...] | None = None,
     extract_selected_pages: bool = False,
     page_offset: int = 0,
+    page_map: RenderPageMap | None = None,
 ) -> dict:
     import fitz
 
@@ -126,23 +130,27 @@ def apply_toc_replace(
     if not plan.pages or plan.font_path is None:
         result["skipped"] = "no_planned_pages"
         return result
-    selected = list(page_indices) if page_indices is not None else []
-    selected_map = {
-        source: (source - page_offset if extract_selected_pages else source)
-        for source in selected
-    }
+    selected = [int(index) for index in page_indices] if page_indices is not None else []
     checks: dict[str, dict] = {}
     placed_ids: dict[str, list[str]] = {}
+    failed_entries_by_page: dict[int, dict[str, str]] = {}
     output_pdf_path = Path(output_pdf_path)
     with tempfile.TemporaryDirectory(prefix="toc-replace-", dir=str(output_pdf_path.parent)) as work:
         temporary = Path(work) / "toc-replaced.pdf"
         with fitz.open(output_pdf_path) as document, fitz.open(source_pdf_path) as source:
-            if not selected_map:
-                selected_map = {index: index for index in range(len(document))}
+            resolved_page_map = page_map or RenderPageMap.for_rendered_pdf(
+                source_page_count=len(source),
+                output_page_count=len(document),
+                selected_page_indices=selected if selected else list(range(len(document))),
+                extract_selected_pages=extract_selected_pages,
+                start_page=page_offset,
+                end_page=max(selected) if selected else len(document) - 1,
+            )
             targets = []
+            reader_placements: list[dict] = []
             for source_index, page_plan in sorted(plan.pages.items()):
-                output_index = selected_map.get(source_index)
-                if output_index is None or output_index >= len(document):
+                output_index = resolved_page_map.target_page_index_for_source(source_index)
+                if output_index is None or output_index < 0 or output_index >= len(document):
                     checks[str(source_index)] = {"skipped": "page_not_rendered"}
                     continue
                 page = document[output_index]
@@ -156,6 +164,11 @@ def apply_toc_replace(
                     **report["summary"],
                     "failed_entries": report["failed"],
                 }
+                if report["failed"]:
+                    failed_entries_by_page[int(source_index)] = {
+                        str(block_id): str(reason)
+                        for block_id, reason in report["failed"].items()
+                    }
                 replacements = [
                     entry for entry in page_plan.replaced()
                     if entry.block_id not in report["failed"]
@@ -183,6 +196,24 @@ def apply_toc_replace(
                             )
                             redrawn_labels.append(label["item_id"])
                     checks[str(source_index)]["page_labels_redrawn"] = redrawn_labels
+                    erase_regions = [
+                        {"rect": list(cover["rect"]), "fill": list(cover["fill"])}
+                        for entry in replacements
+                        for cover in entry.covers
+                    ] + [
+                        {"rect": list(probe_rect), "fill": None}
+                        for entry in replacements
+                        for probe_rect in entry.probes
+                    ]
+                    reader_placements.append(
+                        {
+                            "source_page_index": int(source_index),
+                            "output_page_index": int(output_index),
+                            "page_index": int(source_index),
+                            "blocks": _line_blocks(replacements),
+                            "erase": erase_regions,
+                        }
+                    )
                 placed_ids[str(source_index)] = [entry.block_id for entry in replacements]
                 if replacements:
                     targets.append((page, replacements))
@@ -198,8 +229,29 @@ def apply_toc_replace(
                     overlay.close()
             document.save(temporary, garbage=3, deflate=True)
         temporary.replace(output_pdf_path)
+    if reader_placements:
+        try:
+            result["reader_layout_toc"] = add_reader_layout_toc(
+                output_pdf_path=output_pdf_path,
+                placements=reader_placements,
+                original_pdf_path=source_pdf_path,
+                font_dirs=fonts.typst_font_dirs(),
+                font_file=plan.font_path,
+            )
+        except Exception as exc:
+            raise RuntimeError(
+                f"reader-layout TOC sync failed; aborting in-place TOC publish: {type(exc).__name__}: {exc}"
+            ) from exc
     result["checks"] = checks
     result["placed_ids"] = placed_ids
+    result["failed_entries"] = {
+        str(page_index): dict(entries)
+        for page_index, entries in sorted(failed_entries_by_page.items())
+    }
+    result["needs_reflow_entries"] = {
+        int(page_index): dict(entries)
+        for page_index, entries in sorted(failed_entries_by_page.items())
+    }
     result["page_replacements"] = {
         str(page_index): [entry.summary() for entry in page.entries]
         for page_index, page in plan.pages.items()

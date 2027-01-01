@@ -2,8 +2,9 @@
 //
 // 只要有真实 job_id 就挂载 #book-detail-job-status-card；
 // 已完成书用 fallbackItem 补全完成态（见 status/merge-snapshot-with-fallback）。
+// 跨书守卫：后台运行书 A 时查看已完成/历史书 B，不中断书 A 轮询、不串台书 A 快照。
 
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { useHomeServices } from "../../../../home-services-context.js";
 import { useStoreSnapshot } from "../../../../../../shared/react/use-store.js";
 import { StatusCard } from "../../../status/StatusCard.jsx";
@@ -12,15 +13,12 @@ import type { LibraryCardItem } from "../../types.js";
 import { isLibraryOnlyItem } from "../../../../composition/external.js";
 import {
   emptyProgressJobMemory,
+  isTerminalBookStatus,
   progressAttachTarget,
   rememberProgressSuccessor,
+  resolveItemJobId,
+  statusCardMatchesBook,
 } from "../progress-job.js";
-
-function resolveJobId(item: LibraryCardItem = {}) {
-  const raw = `${item.job_id || item.active_job_id || ""}`.trim();
-  if (!raw || raw.startsWith("doc:")) return "";
-  return raw;
-}
 
 /**
  * 是否应展示任务进度卡。
@@ -28,10 +26,8 @@ function resolveJobId(item: LibraryCardItem = {}) {
  * （个别投影 library_only 可能不准，但 job_id 在）。
  */
 function shouldShowJobProgress(item: LibraryCardItem = {}) {
-  const jobId = resolveJobId(item);
+  const jobId = resolveItemJobId(item);
   if (!jobId) return false;
-  // 明确馆藏且 job 是合成 id 已在 resolveJobId 过滤
-  // 有真实 job 即展示（succeeded / running / failed / 甚至 status 空）
   return true;
 }
 
@@ -49,14 +45,16 @@ export function BookTranslateProgressPanel({
   const services = useHomeServices();
   const actions = services.library?.actions;
   const statusCardState = useStoreSnapshot(services.statusCard.store);
-  const cardJobId = `${statusCardState?.snapshot?.jobId || ""}`.trim();
+  const cardSnapshot = statusCardState?.snapshot;
+  const cardJobId = `${cardSnapshot?.jobId || ""}`.trim();
 
-  const jobId = resolveJobId(item);
+  const jobId = resolveItemJobId(item);
   const showProgress = shouldShowJobProgress(item);
   const libraryOnly = isLibraryOnlyItem(item);
   const itemStatus = `${item.status || ""}`.trim().toLowerCase();
+  const itemIsTerminal = isTerminalBookStatus(itemStatus);
 
-  const cardStatus = `${statusCardState?.snapshot?.status || ""}`.trim().toLowerCase();
+  const cardStatus = `${cardSnapshot?.status || ""}`.trim().toLowerCase();
   const cardPollingActive = cardStatus === "running"
     || cardStatus === "queued"
     || cardStatus === "pending";
@@ -64,24 +62,36 @@ export function BookTranslateProgressPanel({
   // 断点恢复 / 重新翻译会把进度卡切到新 job，详情 payload 仍可能是旧的失败 job。
   // 新任务终态后不能再 attach 旧 id，否则详情显示失败、图书馆却显示完成。
   const progressJobMemory = useRef(emptyProgressJobMemory());
+  const cardMatchesBook = statusCardMatchesBook(
+    cardSnapshot,
+    item,
+    progressJobMemory.current.successorJobId,
+  );
+  const matchedCardJobId = cardMatchesBook ? cardJobId : "";
+  const matchedCardPollingActive = cardMatchesBook && cardPollingActive;
 
   useEffect(() => {
     if (!dialogOpen || !showProgress) return undefined;
     progressJobMemory.current = rememberProgressSuccessor(progressJobMemory.current, {
       itemJobId: jobId,
       cardJobId,
+      cardMatchesBook,
     });
+    // 后台有另一本书正在运行/排队时，打开当前已完成/历史书不抢占后台轮询。
+    if (cardPollingActive && !cardMatchesBook && itemIsTerminal) {
+      return undefined;
+    }
     const target = progressAttachTarget(
       jobId,
-      cardJobId,
+      cardMatchesBook ? cardJobId : "",
       progressJobMemory.current.successorJobId,
     );
-    if (!target || target === cardJobId) return undefined;
-    actions?.attachJobProgress?.(target);
+    if (!target || target === matchedCardJobId) return undefined;
+    actions?.attachJobProgress?.(target, { isTerminal: itemIsTerminal });
     return undefined;
     // 刻意不把 actions 放进 deps（services 引用稳定，避免无意义重跑）
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dialogOpen, showProgress, jobId, cardJobId, cardPollingActive]);
+  }, [dialogOpen, showProgress, jobId, cardJobId, cardPollingActive, cardMatchesBook, itemIsTerminal]);
 
   // 进度主场在详情：仅当主状态区当前可见时才关掉（避免 setVisible 每帧通知死循环）
   useEffect(() => {
@@ -92,6 +102,21 @@ export function BookTranslateProgressPanel({
     return undefined;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dialogOpen, showProgress]);
+
+  // fallback：仅当 statusCard 属于当前书（含重试产生的新 id）时沿用 cardJobId，
+  // 绝不把后台运行的其他书 job_id / status 串台到当前书。
+  // 必须放在任何 early return 之前，遵守 React Hooks 顺序铁律。
+  const liveFallback = useMemo(() => (
+    cardMatchesBook && cardJobId && cardJobId !== jobId
+      ? {
+          ...item,
+          job_id: cardJobId,
+          active_job_id: cardJobId,
+          library_only: false,
+          status: cardStatus || item.status,
+        }
+      : item
+  ), [cardMatchesBook, cardJobId, jobId, cardStatus, item]);
 
   // 未翻译馆藏：空态
   if (!showProgress) {
@@ -124,17 +149,6 @@ export function BookTranslateProgressPanel({
     );
   }
 
-  // fallback：优先跟 statusCard 正在播的 job（含重试新 id），避免用旧 item 盖回完成态
-  const liveFallback = cardJobId && cardJobId !== jobId
-    ? {
-        ...item,
-        job_id: cardJobId,
-        active_job_id: cardJobId,
-        library_only: false,
-        status: cardStatus || item.status,
-      }
-    : item;
-
   // 有 job：始终挂载完整 StatusCard。
   // 父级 Tabs.Content 用 data-[state=inactive]:hidden 藏面板，节点仍在 DOM
   // （开发者工具可搜 #book-detail-job-status-card）。
@@ -142,8 +156,8 @@ export function BookTranslateProgressPanel({
     <div
       id="book-detail-translate-progress"
       className="book-translate-progress"
-      data-job-id={cardJobId || jobId}
-      data-state={itemStatus === "succeeded" && !cardPollingActive ? "succeeded" : "ready"}
+      data-job-id={matchedCardJobId || jobId}
+      data-state={itemStatus === "succeeded" && !matchedCardPollingActive ? "succeeded" : "ready"}
       data-item-status={itemStatus || ""}
       data-library-only={libraryOnly ? "true" : "false"}
       data-tab-active={active ? "true" : "false"}

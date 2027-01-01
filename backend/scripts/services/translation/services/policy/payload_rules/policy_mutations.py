@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from services.document_schema.semantics import is_ordinary_academic_footnote
+from services.document_schema.semantics import resolve_translate_academic_footnotes
 from services.translation.services.classification.rule_engine import is_short_no_trans_candidate
 from services.translation.services.classification.rule_engine import looks_like_no_trans_code_candidate
 from services.translation.core.item_reader import item_is_caption_like
@@ -17,7 +19,12 @@ from services.translation.core.payload.parts.policy_state import preserve_source
 from .policy_defaults import foundational_skip_defaults
 
 
-def reset_policy_state(payload: list[dict]) -> int:
+def reset_policy_state(
+    payload: list[dict],
+    *,
+    translate_academic_footnotes: bool | None = None,
+) -> int:
+    allow_academic_footnotes = resolve_translate_academic_footnotes(translate_academic_footnotes)
     reset = 0
     for item in payload:
         original_protected_source = str(item.get("mixed_original_protected_source_text", "") or "")
@@ -27,7 +34,14 @@ def reset_policy_state(payload: list[dict]) -> int:
                 item["translation_unit_protected_source_text"] = original_protected_source
         item["mixed_literal_action"] = ""
         item["mixed_literal_prefix"] = ""
-        foundational_skip = foundational_skip_defaults(item)
+        if allow_academic_footnotes and is_ordinary_academic_footnote(item):
+            mark_translation_required(item)
+            reset += 1
+            continue
+        foundational_skip = foundational_skip_defaults(
+            item,
+            translate_academic_footnotes=allow_academic_footnotes,
+        )
         if foundational_skip is not None:
             label, skip_reason = foundational_skip
             mark_policy_skip(item, label, skip_reason=skip_reason)

@@ -114,6 +114,41 @@ def translate_single_item_plain_text(
     return result
 
 
+def _build_unstructured_plain_text_messages(
+    item: dict,
+    *,
+    domain_guidance: str = "",
+    target_language_name: str = "简体中文",
+) -> list[dict[str, str]]:
+    source_text = str(
+        item.get("translation_unit_protected_source_text")
+        or item.get("group_protected_source_text")
+        or item.get("protected_source_text")
+        or item.get("source_text")
+        or ""
+    ).strip()
+    math_mode = str(item.get("math_mode", "placeholder") or "placeholder").strip()
+    math_rule = (
+        "Keep every $...$ and $$...$$ math expression intact with balanced $ delimiters."
+        if math_mode == "direct_typst"
+        else "Keep every placeholder token such as <f1-abc/> or <t1-abc/> verbatim and in place."
+    )
+    system_parts = [
+        f"Translate the user text faithfully into {target_language_name}.",
+        "Output ONLY the translated plain text. Do not output JSON, XML tags, Markdown code fences, or explanations.",
+        math_rule,
+    ]
+    scoped_guidance = str(item.get("_scoped_terms_guidance", "") or "").strip()
+    if scoped_guidance:
+        system_parts.append(scoped_guidance)
+    elif domain_guidance.strip():
+        system_parts.append(domain_guidance.strip()[:600])
+    return [
+        {"role": "system", "content": "\n".join(system_parts)},
+        {"role": "user", "content": source_text},
+    ]
+
+
 def translate_single_item_plain_text_unstructured(
     item: dict,
     *,
@@ -128,19 +163,27 @@ def translate_single_item_plain_text_unstructured(
     timeout_s: int = 120,
     http_retry_attempts: int | None = None,
 ) -> dict[str, dict[str, str]]:
-    return translate_single_item_plain_text(
-        item,
+    del mode
+    content = request_chat_content(
+        _build_unstructured_plain_text_messages(
+            item,
+            domain_guidance=domain_guidance,
+            target_language_name=target_language_name,
+        ),
         api_key=api_key,
         model=model,
         base_url=base_url,
+        temperature=0.0,
+        response_format=None,
+        timeout=timeout_s,
         request_label=request_label,
-        domain_guidance=domain_guidance,
-        mode=mode,
-        target_language_name=target_language_name,
-        diagnostics=diagnostics,
-        timeout_s=timeout_s,
-        http_retry_attempts=http_retry_attempts,
+        max_attempts=http_retry_attempts,
     )
+    translated_text = extract_single_item_translation_text(content, item["item_id"])
+    result = {item["item_id"]: result_entry("translate", translated_text)}
+    result = canonicalize_batch_result([item], result)
+    validate_batch_result([item], result, diagnostics=diagnostics)
+    return result
 
 
 def _group_member_payload_defect(item: dict, member_translations: list[dict[str, str]]) -> str:

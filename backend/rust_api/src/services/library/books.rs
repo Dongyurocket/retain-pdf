@@ -119,11 +119,30 @@ fn load_library_job(db: &Db, job_id: &str) -> Result<JobSnapshot, AppError> {
 }
 
 pub(super) fn ensure_deletable(job: &JobSnapshot, force: bool) -> Result<(), AppError> {
-    if !force && matches!(job.status, JobStatusKind::Queued | JobStatusKind::Running) {
-        return Err(AppError::conflict(format!(
-            "book is {:?}; pass force=true to delete it",
-            job.status
-        )));
+    if !force {
+        if matches!(job.status, JobStatusKind::Queued | JobStatusKind::Running) {
+            return Err(AppError::conflict(format!(
+                "book is {:?}; pass force=true to delete it",
+                job.status
+            )));
+        }
+        if let Some(pid) = job.pid {
+            if let Some(created_at) = job.pid_created_at {
+                crate::services::runtime_gateway::restore_runtime_process_creation_time(
+                    pid, created_at,
+                );
+            }
+            if crate::services::runtime_gateway::is_runtime_process_alive(pid) {
+                return Err(AppError::conflict_because_with(
+                    "worker_process_still_alive",
+                    format!(
+                        "worker process pid={pid} of job {} is still alive; pass force=true to terminate it first",
+                        job.job_id
+                    ),
+                    serde_json::json!({ "job_id": job.job_id, "pid": pid }),
+                ));
+            }
+        }
     }
     Ok(())
 }

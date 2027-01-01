@@ -131,6 +131,33 @@ def result_diagnostics_for_item(metadata: dict, item: dict) -> dict:
     return diagnostics
 
 
+_BLOCKING_PARTIAL_REASONS = frozenset(
+    {
+        "partial_chunk_origin_fallback",
+        "direct_typst_long_text_split_partial",
+    }
+)
+
+
+def _has_blocking_failure_diagnostics(diagnostics: dict, metadata: dict) -> bool:
+    if diagnostics.get("unresolved_dead_letter") is True:
+        return True
+    if diagnostics.get("dead_letter") is True and diagnostics.get("unresolved_dead_letter") is not False:
+        return True
+    if diagnostics.get("retained_failed_origin_chunks") is True:
+        return True
+    try:
+        if int(diagnostics.get("degraded_chunk_count") or 0) > 0:
+            return True
+    except (TypeError, ValueError):
+        pass
+    reason = str(diagnostics.get("degradation_reason") or metadata.get("degradation_reason") or "").strip()
+    if reason in _BLOCKING_PARTIAL_REASONS:
+        return True
+    status = str(metadata.get("final_status") or diagnostics.get("final_status") or "").strip()
+    return status == "failed"
+
+
 def with_sanitized_translation(
     protected_translated_text: str,
     metadata: dict,
@@ -142,10 +169,22 @@ def with_sanitized_translation(
         return protected_translated_text, metadata
     metadata = dict(metadata)
     diagnostics = dict(metadata.get("translation_diagnostics") or {})
-    diagnostics["degradation_reason"] = "reasoning_leak_salvaged"
-    diagnostics["final_status"] = "partially_translated"
+    cleaning_reasons = [
+        str(reason).strip()
+        for reason in list(diagnostics.get("cleaning_reasons") or [])
+        if str(reason).strip()
+    ]
+    if "reasoning_leak_salvaged" not in cleaning_reasons:
+        cleaning_reasons.append("reasoning_leak_salvaged")
+    diagnostics["cleaning_reasons"] = cleaning_reasons
+    if not _has_blocking_failure_diagnostics(diagnostics, metadata):
+        if not str(diagnostics.get("degradation_reason") or "").strip():
+            diagnostics["degradation_reason"] = "reasoning_leak_salvaged"
+        current_status = str(metadata.get("final_status") or diagnostics.get("final_status") or "").strip()
+        if current_status != "failed":
+            diagnostics["final_status"] = "partially_translated"
+            metadata["final_status"] = "partially_translated"
     metadata["translation_diagnostics"] = diagnostics
-    metadata["final_status"] = "partially_translated"
     return sanitized, metadata
 
 

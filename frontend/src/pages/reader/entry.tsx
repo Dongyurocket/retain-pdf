@@ -4,7 +4,9 @@
 
 import { createRoot } from "react-dom/client";
 import { bootTheme } from "../../shared/theme/theme.js";
+import { DesktopBootstrapErrorView } from "../../shared/react/DesktopBootstrapErrorView.jsx";
 import {
+  bootstrapDesktopRuntime,
   clearReaderAiNavigationLock,
   installReaderWindowOpenGuard,
 } from "./external.js";
@@ -88,4 +90,22 @@ purgeLegacyMarkup();
 if (resolveReaderEngine() === "legacy") {
   ensureLegacyReaderCss();
 }
-createRoot(resolveReaderRoot()).render(<ReaderApp />);
+
+let readerRoot: ReturnType<typeof createRoot> | null = null;
+
+async function mountReaderEntry() {
+  readerRoot ||= createRoot(resolveReaderRoot());
+  try {
+    await bootstrapDesktopRuntime();
+    readerRoot.render(<ReaderApp />);
+  } catch (error) {
+    readerRoot.render(
+      <DesktopBootstrapErrorView
+        error={error}
+        onRetry={() => mountReaderEntry()}
+      />,
+    );
+  }
+}
+
+void mountReaderEntry();

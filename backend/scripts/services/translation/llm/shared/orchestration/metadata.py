@@ -78,8 +78,14 @@ def restore_runtime_term_tokens(
     restored: dict[str, dict[str, str]] = {}
     for item_id, payload in result.items():
         next_payload = dict(payload)
+        raw_protected_text = str(
+            payload.get("_cache_protected_translated_text")
+            or payload.get("translated_text", "")
+            or ""
+        )
+        next_payload["_cache_protected_translated_text"] = raw_protected_text
         next_payload["translated_text"] = restore_tokens_by_type(
-            str(payload.get("translated_text", "") or ""),
+            raw_protected_text,
             protected_map,
             {"term"},
         )
@@ -99,6 +105,20 @@ def should_store_translation_result(payload: dict[str, str]) -> bool:
     if isinstance(diagnostics, dict):
         fallback_to = str(diagnostics.get("fallback_to", "") or "").strip().lower()
         if fallback_to == "sentence_level":
+            return False
+        diag_status = str(diagnostics.get("final_status", "") or "").strip().lower()
+        if diag_status and diag_status != "translated":
+            return False
+        if diagnostics.get("retained_failed_origin_chunks") is True:
+            return False
+        if diagnostics.get("unresolved_dead_letter") is True:
+            return False
+        if diagnostics.get("dead_letter") is True and diagnostics.get("unresolved_dead_letter") is not False:
+            return False
+        try:
+            if int(diagnostics.get("degraded_chunk_count", 0) or 0) > 0:
+                return False
+        except (TypeError, ValueError):
             return False
     return True
 
@@ -162,5 +182,7 @@ def keep_origin_result_with_metadata(
     }
     if dead_letter is not None:
         diagnostics["dead_letter"] = bool(dead_letter)
+        if dead_letter:
+            diagnostics["unresolved_dead_letter"] = True
     payload["translation_diagnostics"] = diagnostics
     return {str(item.get("item_id", "") or ""): payload}

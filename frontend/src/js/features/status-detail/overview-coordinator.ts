@@ -10,24 +10,30 @@ export function createStatusDetailOverviewCoordinator({
   setErrorText,
 }: any = {}) {
   const state = {
-    loadingPromise: null,
+    loadingPromise: null as Promise<void> | null,
+    loadingJobId: "",
   };
 
   function cachedContextFor(jobId) {
     const previousContext = runtimePort.currentRenderContext(jobId);
-    if (previousContext.job) {
+    if (previousContext?.job) {
       return previousContext;
     }
+    const fallbackJob = runtimePort.currentJobSnapshot?.();
+    const fallbackJobId = `${fallbackJob?.job_id || ""}`.trim();
     return {
-      ...previousContext,
-      job: runtimePort.currentJobSnapshot() || { job_id: jobId },
+      ...(previousContext || {}),
+      jobId,
+      job: fallbackJob && (!fallbackJobId || fallbackJobId === jobId)
+        ? fallbackJob
+        : { job_id: jobId },
     };
   }
 
   async function loadFreshContext(jobId, previousContext) {
     const [payload, eventsPayload, diagnosticsPayload, resumePlan] = await Promise.all([
-      fetchJobPayload ? fetchJobPayload(jobId, apiPrefix) : Promise.resolve(previousContext.job),
-      fetchJobEvents ? fetchJobEvents(jobId, apiPrefix, 200, 0).catch(() => previousContext.events) : Promise.resolve(previousContext.events),
+      fetchJobPayload ? fetchJobPayload(jobId, apiPrefix) : Promise.resolve(previousContext?.job),
+      fetchJobEvents ? fetchJobEvents(jobId, apiPrefix, 200, 0).catch(() => previousContext?.events ?? null) : Promise.resolve(previousContext?.events ?? null),
       fetchJobDiagnostics ? fetchJobDiagnostics(jobId, apiPrefix).catch(() => null) : Promise.resolve(null),
       fetchResumePlan ? fetchResumePlan(jobId, apiPrefix).catch(() => null) : Promise.resolve(null),
     ]);
@@ -44,31 +50,43 @@ export function createStatusDetailOverviewCoordinator({
   }
 
   async function ensureLoaded({ force = false }: any = {}) {
-    const jobId = runtimePort.currentJobId();
+    const jobId = `${runtimePort.currentJobId() || ""}`.trim();
     if (!jobId) {
       return;
     }
-    if (state.loadingPromise && !force) {
+    if (state.loadingPromise && state.loadingJobId === jobId && !force) {
       await state.loadingPromise;
       return;
     }
     const previousContext = runtimePort.currentRenderContext(jobId);
     renderOverviewSnapshot(cachedContextFor(jobId));
-    state.loadingPromise = (async () => {
+    const currentPromise = (async () => {
       try {
         const renderContext = await loadFreshContext(jobId, previousContext);
-        if (!renderContext) {
+        if (!renderContext || !runtimePort.isCurrentJob(jobId)) {
           return;
         }
-        renderJob?.(renderContext);
+        const shouldRenderGlobal = typeof runtimePort.isGlobalJob === "function"
+          ? runtimePort.isGlobalJob(jobId)
+          : true;
+        if (shouldRenderGlobal) {
+          renderJob?.(renderContext);
+        }
         renderOverviewSnapshot(renderContext);
       } catch (error) {
-        setErrorText?.(error.message || String(error));
+        if (runtimePort.isCurrentJob(jobId)) {
+          setErrorText?.(error.message || String(error));
+        }
       } finally {
-        state.loadingPromise = null;
+        if (state.loadingPromise === currentPromise) {
+          state.loadingPromise = null;
+          state.loadingJobId = "";
+        }
       }
     })();
-    await state.loadingPromise;
+    state.loadingPromise = currentPromise;
+    state.loadingJobId = jobId;
+    await currentPromise;
   }
 
   return {

@@ -31,6 +31,7 @@ from services.pipeline_shared.events import PipelineEventWriter
 from services.pipeline_shared.events import pipeline_event_writer_scope
 from services.pipeline_shared.io import save_json
 from services.rendering.source.prewarm import prewarm_manifest_path_from_artifacts_dir
+from services.translation.public import active_llm_config_scope
 
 
 def parse_args() -> argparse.Namespace:
@@ -68,6 +69,7 @@ def _args_from_spec(spec: RenderStageSpec, render_engine_override: str | None = 
         api_key=resolve_credential_ref(spec.params.credential_ref),
         model=spec.params.model,
         base_url=spec.params.base_url,
+        url=spec.params.url,
         body_font_size_factor=spec.params.body_font_size_factor,
         body_leading_factor=spec.params.body_leading_factor,
         inner_bbox_shrink_x=spec.params.inner_bbox_shrink_x,
@@ -127,25 +129,26 @@ def main() -> None:
             message="开始准备纯渲染阶段",
         )
         started = time.perf_counter()
-        result = run_render_stage(
-            source_pdf_path=source_pdf_path,
-            translations_dir=translations_dir,
-            translation_manifest_path=translation_manifest_path,
-            output_pdf_path=output_pdf_path,
-            start_page=args.start_page,
-            end_page=args.end_page,
-            render_mode=args.render_mode,
-            render_engine=args.render_engine,
-            compile_workers=args.compile_workers or None,
-            extract_selected_pages=False,
-            api_key=args.api_key,
-            model=args.model,
-            base_url=args.base_url,
-            typst_font_family=args.typst_font_family,
-            pdf_compress_dpi=args.pdf_compress_dpi,
-            source_cleanup_strategy=args.source_cleanup_strategy,
-            render_prewarm_manifest_path=prewarm_manifest_path_from_artifacts_dir(job_dirs.artifacts_dir),
-        )
+        with active_llm_config_scope(url=args.url):
+            result = run_render_stage(
+                source_pdf_path=source_pdf_path,
+                translations_dir=translations_dir,
+                translation_manifest_path=translation_manifest_path,
+                output_pdf_path=output_pdf_path,
+                start_page=args.start_page,
+                end_page=args.end_page,
+                render_mode=args.render_mode,
+                render_engine=args.render_engine,
+                compile_workers=args.compile_workers or None,
+                extract_selected_pages=False,
+                api_key=args.api_key,
+                model=args.model,
+                base_url=args.base_url,
+                typst_font_family=args.typst_font_family,
+                pdf_compress_dpi=args.pdf_compress_dpi,
+                source_cleanup_strategy=args.source_cleanup_strategy,
+                render_prewarm_manifest_path=prewarm_manifest_path_from_artifacts_dir(job_dirs.artifacts_dir),
+            )
         elapsed = time.perf_counter() - started
         save_json(
             summary_path,

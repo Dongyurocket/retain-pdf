@@ -533,9 +533,10 @@ def test_long_text_split_partially_accepts_when_one_chunk_fails() -> None:
     assert result is not None
     payload = result["p001-b001"]
     diag = payload["translation_diagnostics"]
-    # 单块失败不再作废整条:失败块保留原文,其余块保留译文
+    # 单块失败不再作废整条:失败块保留原文,其余块保留译文,但必须保留 partially_translated 以便阻断严格导出并拒绝入缓存
+    assert payload["final_status"] == "partially_translated"
     assert diag["final_status"] == "partially_translated"
-    assert diag["degradation_reason"] == "direct_typst_long_text_split_partial"
+    assert diag["degradation_reason"] == "partial_chunk_origin_fallback"
     assert diag["degraded_chunk_count"] == 1
     assert "译文块1" in payload["translated_text"]
     assert sentence.strip() in payload["translated_text"]

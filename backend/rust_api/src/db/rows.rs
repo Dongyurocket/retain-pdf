@@ -22,7 +22,8 @@ pub(super) const JOB_SELECT_SQL: &str = r#"
         jobs.progress_current, jobs.progress_total, jobs.log_tail_json, jobs.result_json,
         jobs.runtime_json, jobs.failure_json,
         artifacts.artifacts_json,
-        jobs.execution_generation
+        jobs.execution_generation,
+        jobs.pid_created_at
     FROM jobs
     LEFT JOIN artifacts ON artifacts.job_id = jobs.job_id
 "#;
@@ -33,11 +34,13 @@ pub(super) fn row_to_job_snapshot(row: &Row<'_>) -> rusqlite::Result<JobSnapshot
     let failure_json: Option<String> = row.get(19)?;
     let artifacts_json: Option<String> = row.get(20)?;
     let execution_generation: i64 = row.get::<_, Option<i64>>(21)?.unwrap_or(1);
+    let pid_created_at: Option<u64> = row.get::<_, Option<i64>>(22)?.map(|v| v as u64);
     let workflow_json: String = row.get(1)?;
     let status_json: String = row.get(2)?;
     let request_json: String = row.get(10)?;
     let job_id: String = row.get(0)?;
-    let request_payload = deserialize_request_spec_column(10, &job_id, &request_json)?;
+    let request_payload =
+        deserialize_request_spec_column(10, &job_id, execution_generation, &request_json)?;
     Ok(JobSnapshot {
         record: JobRecord {
             job_id,
@@ -50,6 +53,7 @@ pub(super) fn row_to_job_snapshot(row: &Row<'_>) -> rusqlite::Result<JobSnapshot
             finished_at: row.get(6)?,
             upload_id: row.get(7)?,
             pid: row.get::<_, Option<i64>>(8)?.map(|v| v as u32),
+            pid_created_at,
             command: serde_json::from_str(&row.get::<_, String>(9)?).unwrap_or_default(),
             request_payload,
             error: row.get(11)?,
@@ -166,13 +170,18 @@ where
 fn deserialize_request_spec_column(
     column_idx: usize,
     job_id: &str,
+    execution_generation: i64,
     raw: &str,
 ) -> rusqlite::Result<ResolvedJobSpec> {
-    deserialize_request_spec(job_id, raw)
+    deserialize_request_spec(job_id, execution_generation, raw)
         .map_err(|error| json_column_decode_error(column_idx, "request_json", error))
 }
 
-fn deserialize_request_spec(job_id: &str, raw: &str) -> Result<ResolvedJobSpec> {
+fn deserialize_request_spec(
+    job_id: &str,
+    execution_generation: i64,
+    raw: &str,
+) -> Result<ResolvedJobSpec> {
     let mut stored: serde_json::Value = serde_json::from_str(raw)
         .context("failed to deserialize job request/spec")?;
     if let Some(ocr) = stored.get_mut("ocr").and_then(|value| value.as_object_mut()) {
@@ -188,8 +197,8 @@ fn deserialize_request_spec(job_id: &str, raw: &str) -> Result<ResolvedJobSpec> 
         .context("failed to deserialize job request/spec")?;
     // Local request_json rows written before the first policy version used the shared VL defaults.
     spec.ocr.resolve_cross_page_defaults(spec.ocr_defaults_version == 0);
+    super::job_writes::restore_session_ocr_secrets(job_id, execution_generation, &mut spec);
     rehydrate_persisted_credentials(&mut spec);
-    super::job_writes::restore_session_ocr_secrets(job_id, &mut spec);
     Ok(spec)
 }
 
@@ -303,7 +312,7 @@ mod tests {
         row["ocr"]["options"] = serde_json::json!({
             "paddle_model": "PaddleOCR-VL-1.8", "merge_tables": false
         });
-        let spec = super::deserialize_request_spec("legacy", &row.to_string()).unwrap();
+        let spec = super::deserialize_request_spec("legacy", 1, &row.to_string()).unwrap();
         assert_eq!(spec.ocr.options["merge_tables"], false);
         assert_eq!(spec.ocr.options["restructure_pages"], true);
         assert!(!spec.ocr.options.contains_key("paddle_model"));

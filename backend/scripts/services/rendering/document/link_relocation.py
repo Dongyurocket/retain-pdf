@@ -9,6 +9,7 @@ import fitz
 import pikepdf
 
 from services.document_schema.semantics import policy_translate
+from services.rendering.document.page_map import RenderPageMap
 
 
 def _inside(x: float, y: float, region) -> bool:
@@ -129,43 +130,108 @@ def _same_link(existing: dict, source_link: dict) -> bool:
     return True
 
 
+def _copy_link_dict(
+    source_link: dict,
+    *,
+    x_offset: float,
+    destination_indices: dict[int, int],
+    source_doc: fitz.Document,
+    offset_destination_x: bool,
+) -> dict | None:
+    link = {
+        key: value
+        for key, value in source_link.items()
+        if key in {"kind", "from", "uri", "page", "to", "zoom", "nameddest"}
+    }
+    if x_offset:
+        rect = fitz.Rect(link["from"])
+        link["from"] = fitz.Rect(rect.x0 + x_offset, rect.y0, rect.x1 + x_offset, rect.y1)
+    if link.get("kind") == fitz.LINK_GOTO:
+        destination = int(link.get("page", -1))
+        if destination not in destination_indices:
+            return None
+        link["page"] = destination_indices[destination]
+        if offset_destination_x and link.get("to") is not None:
+            dest_x_offset = (
+                float(source_doc[destination].rect.width)
+                if 0 <= destination < len(source_doc)
+                else x_offset
+            )
+            to_val = link["to"]
+            try:
+                to_pt = fitz.Point(to_val)
+                link["to"] = fitz.Point(to_pt.x + dest_x_offset, to_pt.y)
+            except (TypeError, ValueError):
+                pass
+    return link
+
+
 def _restore_missing_source_links(
     output_pdf: Path,
     source_pdf: Path,
     output_indices: dict[int, int],
     destination_indices: dict[int, int],
+    *,
+    dual_mode: bool = False,
 ) -> None:
     """Restore source annotations removed by text cleanup before attempting relocation."""
     additions = 0
-    with fitz.open(source_pdf) as source, fitz.open(output_pdf) as target:
-        for source_index, output_index in output_indices.items():
-            if source_index >= len(source) or output_index >= len(target):
-                continue
-            source_links = source[source_index].get_links()
-            if not source_links:
-                continue
-            page = target[output_index]
-            existing_links = page.get_links()
-            for source_link in source_links:
-                link = {
-                    key: value
-                    for key, value in source_link.items()
-                    if key in {"kind", "from", "uri", "page", "to", "zoom", "nameddest"}
-                }
-                if link.get("kind") == fitz.LINK_GOTO:
-                    destination = int(link.get("page", -1))
-                    if destination not in destination_indices:
-                        continue
-                    link["page"] = destination_indices[destination]
-                if any(_same_link(existing, link) for existing in existing_links):
+    temporary = output_pdf.with_name(output_pdf.stem + ".restore-links.pdf")
+    try:
+        with fitz.open(source_pdf) as source, fitz.open(output_pdf) as target:
+            for source_index, output_index in output_indices.items():
+                if source_index >= len(source) or output_index >= len(target):
                     continue
-                page.insert_link(link)
-                additions += 1
+                source_links = source[source_index].get_links()
+                if not source_links:
+                    continue
+                x_offset = float(source[source_index].rect.width) if dual_mode else 0.0
+                page = target[output_index]
+                existing_links = list(page.get_links())
+                for source_link in source_links:
+                    candidates: list[dict] = []
+                    if dual_mode:
+                        left_copy = _copy_link_dict(
+                            source_link,
+                            x_offset=0.0,
+                            destination_indices=destination_indices,
+                            source_doc=source,
+                            offset_destination_x=False,
+                        )
+                        if left_copy is not None:
+                            candidates.append(left_copy)
+                        right_copy = _copy_link_dict(
+                            source_link,
+                            x_offset=x_offset,
+                            destination_indices=destination_indices,
+                            source_doc=source,
+                            offset_destination_x=True,
+                        )
+                        if right_copy is not None:
+                            candidates.append(right_copy)
+                    else:
+                        single_copy = _copy_link_dict(
+                            source_link,
+                            x_offset=0.0,
+                            destination_indices=destination_indices,
+                            source_doc=source,
+                            offset_destination_x=False,
+                        )
+                        if single_copy is not None:
+                            candidates.append(single_copy)
+                    for link in candidates:
+                        if any(_same_link(existing, link) for existing in existing_links):
+                            continue
+                        page.insert_link(link)
+                        existing_links.append(link)
+                        additions += 1
+            if additions:
+                target.save(temporary, garbage=4, deflate=True)
         if additions:
-            temporary = output_pdf.with_name(output_pdf.stem + ".restore-links.pdf")
-            target.save(temporary, garbage=4, deflate=True)
-    if additions:
-        temporary.replace(output_pdf)
+            temporary.replace(output_pdf)
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 def _has_translated_text(item: dict) -> bool:
@@ -178,6 +244,9 @@ def relocate_translated_links(
     output_pdf: Path,
     source_pdf: Path,
     translated_pages: dict[int, list[dict]],
+    *,
+    page_map: RenderPageMap | None = None,
+    dual_mode: bool = False,
 ) -> dict:
     """Move matching source annotations onto translated anchors; preserve unmatched links."""
     moved = unchanged = 0
@@ -191,20 +260,27 @@ def relocate_translated_links(
                 group_members.setdefault(str(group), []).append((int(page_index), item))
 
     with fitz.open(source_pdf) as source, fitz.open(output_pdf) as target:
-        if len(source) == len(target):
-            output_indices = {int(index): int(index) for index in translated_pages}
-            destination_indices = {index: index for index in range(len(source))}
-        else:
-            output_indices = {
-                int(index): offset
-                for offset, index in enumerate(sorted(translated_pages))
-            }
-            destination_indices = dict(output_indices)
+        resolved_page_map = page_map or RenderPageMap.for_rendered_pdf(
+            source_page_count=len(source),
+            output_page_count=len(target),
+            selected_page_indices=sorted(int(index) for index in translated_pages),
+            dual_mode=dual_mode,
+        )
+        output_indices = {
+            int(index): target_index
+            for index in translated_pages
+            if (target_index := resolved_page_map.target_page_index_for_source(int(index))) is not None
+        }
+        destination_indices = {
+            src_idx: target_idx
+            for target_idx, src_idx in enumerate(resolved_page_map.source_page_indices)
+        }
     _restore_missing_source_links(
         output_pdf,
         source_pdf,
         output_indices,
         destination_indices,
+        dual_mode=dual_mode,
     )
 
     with fitz.open(source_pdf) as source, fitz.open(output_pdf) as target:
@@ -212,7 +288,13 @@ def relocate_translated_links(
         source_chars = _PageCharacters(source, lambda index: index)
         member_texts: dict[tuple, tuple[list[tuple[str, tuple]], str]] = {}
 
+        def _page_x_offset(src_page_index: int) -> float:
+            if not dual_mode or src_page_index < 0 or src_page_index >= len(source):
+                return 0.0
+            return float(source[src_page_index].rect.width)
+
         def member_text(member_page: int, members: list[tuple[int, dict]]):
+            x_offset = _page_x_offset(member_page)
             regions_list = []
             for page_index, item in members:
                 bbox = item.get("bbox")
@@ -222,7 +304,7 @@ def relocate_translated_links(
                     x0, y0, x1, y1 = (float(value) for value in bbox)
                 except (TypeError, ValueError):
                     continue
-                regions_list.append((x0 - 1, y0 - 1, x1 + 1, y1 + 1))
+                regions_list.append((x0 + x_offset - 1, y0 - 1, x1 + x_offset + 1, y1 + 1))
             regions = tuple(regions_list)
             key = (member_page, regions)
             if key not in member_texts:
@@ -336,10 +418,16 @@ def relocate_translated_links(
                         if identity not in used:
                             candidates.append((member_page, line_boxes, identity))
 
+                page_x_offset = _page_x_offset(page_index)
+                target_link_rect = (
+                    fitz.Rect(rect.x0 + page_x_offset, rect.y0, rect.x1 + page_x_offset, rect.y1)
+                    if page_x_offset
+                    else rect
+                )
                 old_links = [
                     entry
                     for entry in target_links
-                    if sum(abs(a - b) for a, b in zip(entry["from"], rect)) < 1
+                    if sum(abs(a - b) for a, b in zip(entry["from"], target_link_rect)) < 1
                 ]
                 if not candidates or not old_links:
                     unresolved.append(
@@ -357,8 +445,8 @@ def relocate_translated_links(
                     candidates,
                     key=lambda candidate: (
                         candidate[0] != page_index,
-                        abs(candidate[1][0].y0 - rect.y0)
-                        + abs(candidate[1][0].x0 - rect.x0),
+                        abs(candidate[1][0].y0 - target_link_rect.y0)
+                        + abs(candidate[1][0].x0 - target_link_rect.x0),
                     ),
                 )
                 used.add(identity)
@@ -376,34 +464,38 @@ def relocate_translated_links(
         return {"moved": moved, "unchanged": unchanged, "unresolved": unresolved}
 
     temporary = output_pdf.with_name(output_pdf.stem + ".links.pdf")
-    with pikepdf.Pdf.open(output_pdf) as pdf:
-        additions = {}
-        for page in pdf.pages:
-            retained = []
-            for annotation in page.obj.get("/Annots", []):
-                replacement = updates.get(annotation.objgen[0])
-                if replacement is None:
-                    retained.append(annotation)
-                    continue
-                new_page, boxes = replacement
-                for box in boxes:
-                    copied = pikepdf.Dictionary(annotation)
-                    copied["/Rect"] = pikepdf.Array(box)
-                    copied["/P"] = pdf.pages[new_page].obj
-                    additions.setdefault(new_page, []).append(pdf.make_indirect(copied))
-            if "/Annots" in page.obj:
-                page.obj["/Annots"] = pikepdf.Array(retained)
-        for page_index, annotations in additions.items():
-            page = pdf.pages[page_index]
-            page.obj["/Annots"] = pikepdf.Array(
-                list(page.obj.get("/Annots", [])) + annotations
+    try:
+        with pikepdf.Pdf.open(output_pdf) as pdf:
+            additions = {}
+            for page in pdf.pages:
+                retained = []
+                for annotation in page.obj.get("/Annots", []):
+                    replacement = updates.get(annotation.objgen[0])
+                    if replacement is None:
+                        retained.append(annotation)
+                        continue
+                    new_page, boxes = replacement
+                    for box in boxes:
+                        copied = pikepdf.Dictionary(annotation)
+                        copied["/Rect"] = pikepdf.Array(box)
+                        copied["/P"] = pdf.pages[new_page].obj
+                        additions.setdefault(new_page, []).append(pdf.make_indirect(copied))
+                if "/Annots" in page.obj:
+                    page.obj["/Annots"] = pikepdf.Array(retained)
+            for page_index, annotations in additions.items():
+                page = pdf.pages[page_index]
+                page.obj["/Annots"] = pikepdf.Array(
+                    list(page.obj.get("/Annots", [])) + annotations
+                )
+            pdf.save(
+                temporary,
+                object_stream_mode=pikepdf.ObjectStreamMode.generate,
+                compress_streams=True,
             )
-        pdf.save(
-            temporary,
-            object_stream_mode=pikepdf.ObjectStreamMode.generate,
-            compress_streams=True,
-        )
-    temporary.replace(output_pdf)
+        temporary.replace(output_pdf)
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
     return {"moved": moved, "unchanged": unchanged, "unresolved": unresolved}
 
 

@@ -1,6 +1,6 @@
 use anyhow::Result;
 use chrono::{Duration as ChronoDuration, SecondsFormat, Utc};
-use rusqlite::params;
+use rusqlite::{params, TransactionBehavior};
 
 use crate::models::domain::{JobSnapshot, JobStatusKind, UploadRecord};
 use crate::storage_paths::resolve_data_path;
@@ -92,9 +92,10 @@ impl Db {
             return Ok(Vec::new());
         }
         let cutoff = cutoff_iso(ChronoDuration::hours(retention_hours as i64));
-        let conn = self.connect()?;
-        let orphans: Vec<UploadRecord> = {
-            let mut stmt = conn.prepare(
+        let mut conn = self.connect()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let candidates: Vec<UploadRecord> = {
+            let mut stmt = tx.prepare(
                 r#"
                 SELECT upload_id, filename, stored_path, bytes, page_count, uploaded_at, developer_mode, content_hash
                 FROM uploads
@@ -125,13 +126,28 @@ impl Db {
             }
             items
         };
-        for upload in &orphans {
-            conn.execute(
-                "DELETE FROM uploads WHERE upload_id = ?1",
-                params![upload.upload_id],
+        let mut deleted = Vec::with_capacity(candidates.len());
+        for upload in candidates {
+            let changed = tx.execute(
+                r#"
+                DELETE FROM uploads
+                WHERE upload_id = ?1
+                  AND uploaded_at < ?2
+                  AND upload_id NOT IN (
+                      SELECT upload_id FROM jobs WHERE upload_id IS NOT NULL
+                  )
+                  AND (content_hash = '' OR content_hash NOT IN (
+                      SELECT document_id FROM documents
+                  ))
+                "#,
+                params![upload.upload_id, cutoff],
             )?;
+            if changed > 0 {
+                deleted.push(upload);
+            }
         }
-        let resolved = orphans
+        tx.commit()?;
+        let resolved = deleted
             .into_iter()
             .map(|upload| {
                 let stored_path = resolve_data_path(&self.data_root, &upload.stored_path)

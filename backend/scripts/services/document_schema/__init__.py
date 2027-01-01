@@ -16,6 +16,9 @@ from services.document_schema.defaults import default_block_continuation_hint
 from services.document_schema.defaults import normalize_block_continuation_hint
 from services.document_schema.reporting import build_normalization_summary
 from services.document_schema.reporting import load_normalization_report
+from services.document_schema.postprocess import attach_reference_heading_markers
+from services.document_schema.postprocess import postprocess_normalized_document
+from services.document_schema.postprocess import rescale_document_geometry_to_pdf
 from services.document_schema.providers import PROVIDER_GENERIC_FLAT_OCR
 from services.document_schema.providers import PROVIDER_MINERU
 from services.document_schema.providers import PROVIDER_MINERU_CONTENT_LIST_V2
@@ -45,8 +48,11 @@ __all__ = [
     "normalize_block_continuation_hint",
     "apply_document_defaults",
     "apply_document_defaults_with_report",
+    "attach_reference_heading_markers",
     "build_normalization_summary",
     "load_normalization_report",
+    "postprocess_normalized_document",
+    "rescale_document_geometry_to_pdf",
     "PROVIDER_GENERIC_FLAT_OCR",
     "PROVIDER_MINERU",
     "PROVIDER_MINERU_CONTENT_LIST_V2",

@@ -52,6 +52,7 @@ export interface MountUploadFeatureOptions {
     url: string,
     formData: unknown,
     setProgress?: (loaded: number, total: number) => void,
+    options?: { signal?: AbortSignal },
   ) => Promise<UploadResponsePayload>;
   resetUploadedFile?: () => void;
   resetUploadProgress?: () => void;
@@ -95,6 +96,18 @@ export function mountUploadFeature({
   const BALANCE_CHECK_TIMEOUT_MS = 12000;
   const uploadState = uploadStatePort || getUploadStatePort();
   let selectionVersion = 0;
+  let activeUploadAbortController: AbortController | null = null;
+
+  function abortActiveUpload() {
+    if (activeUploadAbortController) {
+      try {
+        activeUploadAbortController.abort();
+      } catch {
+        // ignore
+      }
+      activeUploadAbortController = null;
+    }
+  }
 
   function emptyUploadState(): UploadState {
     return {
@@ -125,6 +138,7 @@ export function mountUploadFeature({
 
   function resetUploadSession() {
     selectionVersion++;
+    abortActiveUpload();
     const snapshot = uploadState.reset?.() || readUploadState();
     resetUploadedFile?.();
     resetUploadProgress?.();
@@ -258,9 +272,10 @@ export function mountUploadFeature({
     viewPort.closePageRangeDialog();
   }
 
-  async function handleFileSelected() {
+  async function handleFileSelected(explicitFile?: File | null) {
     const version = ++selectionVersion;
-    const file = viewPort.selectedFile();
+    abortActiveUpload();
+    const file = explicitFile ?? viewPort.selectedFile();
     uploadState.reset?.();
     resetUploadedFile();
     resetUploadProgress();
@@ -322,12 +337,18 @@ export function mountUploadFeature({
           setUploadProgress(loaded, total);
         }
       : undefined;
+    const abortController = typeof AbortController !== "undefined" ? new AbortController() : null;
+    activeUploadAbortController = abortController;
     try {
       const payload = await submitUploadRequest(
         uploadUrl,
         collectUploadFormData(file),
         guardedSetUploadProgress,
+        abortController ? { signal: abortController.signal } : undefined,
       );
+      if (activeUploadAbortController === abortController) {
+        activeUploadAbortController = null;
+      }
       if (version !== selectionVersion) return;
       const uploadedPageCount = Number(payload.page_count || 0);
       if (maxPages > 0 && uploadedPageCount > maxPages) {
@@ -349,7 +370,7 @@ export function mountUploadFeature({
       });
       updateAppliedPageRange(currentPageRanges());
       viewPort.markUploadReady(!!snapshot.uploadId);
-      viewPort.showUploadStatus("上传完成：可直接翻译，或仅收藏。");
+      viewPort.showUploadStatus("上传完成：可直接翻译，或仅加入任务列表。");
       clearFileInputValue();
       renderPageRangeSummary();
       refreshSubmitControls();
@@ -379,7 +400,10 @@ export function mountUploadFeature({
           });
       }
     } catch (err) {
-      if (version !== selectionVersion) return;
+      if (activeUploadAbortController === abortController) {
+        activeUploadAbortController = null;
+      }
+      if (version !== selectionVersion || err?.name === "AbortError") return;
       resetUploadedFile();
       clearFileInputValue();
       setText("error-box", buildErrorDiagnostic(err, {

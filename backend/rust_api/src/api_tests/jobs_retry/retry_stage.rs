@@ -3,7 +3,7 @@ use axum::http::{Request, StatusCode};
 use serde_json::json;
 use tower::util::ServiceExt;
 
-use crate::api_tests::jobs_common::{read_json, test_state};
+use crate::api_tests::jobs_common::{read_json, test_state, ScopedEnvVars};
 use crate::app::build_app;
 use crate::models::{JobArtifacts, JobStatusKind};
 
@@ -11,6 +11,7 @@ use super::common::{seed_ocr_checkpoint_files, source_job_with_artifacts};
 
 #[tokio::test]
 async fn retry_stage_route_creates_translation_recovery_job_with_overrides() {
+    let _env = ScopedEnvVars::set_many(&[("RETAIN_TRANSLATION_API_KEY", "sk-rerun-test")]);
     let state = test_state("retry-stage-translation");
     let mut source_job = source_job_with_artifacts(
         "job-retry-stage-translation-source",
@@ -91,7 +92,10 @@ async fn retry_stage_route_creates_translation_recovery_job_with_overrides() {
 async fn retry_stage_route_rehydrates_redacted_paddle_token_from_credential_ref() {
     const ENV_NAME: &str = "RETAIN_PADDLE_API_TOKEN";
     let token = format!("paddle-db-retry-{}", fastrand::u64(..));
-    let _env = EnvVarGuard::set(ENV_NAME, &token);
+    let _env = ScopedEnvVars::set_many(&[
+        (ENV_NAME, &token),
+        ("RETAIN_TRANSLATION_API_KEY", "sk-rerun-test"),
+    ]);
     let state = test_state("retry-stage-ocr-credential");
     let mut source_job = source_job_with_artifacts(
         "job-retry-stage-ocr-credential-source",
@@ -178,28 +182,6 @@ fn stored_request_json(state: &crate::AppState, job_id: &str) -> serde_json::Val
         )
         .expect("stored request_json");
     serde_json::from_str(&raw).expect("valid request_json")
-}
-
-struct EnvVarGuard {
-    name: &'static str,
-    previous: Option<String>,
-}
-
-impl EnvVarGuard {
-    fn set(name: &'static str, value: &str) -> Self {
-        let previous = std::env::var(name).ok();
-        std::env::set_var(name, value);
-        Self { name, previous }
-    }
-}
-
-impl Drop for EnvVarGuard {
-    fn drop(&mut self) {
-        match &self.previous {
-            Some(value) => std::env::set_var(self.name, value),
-            None => std::env::remove_var(self.name),
-        }
-    }
 }
 
 #[tokio::test]
@@ -438,6 +420,7 @@ async fn in_place_render_rejects_unsafe_overrides_and_restores_previous_pdf() {
 
 #[tokio::test]
 async fn translation_stage_retry_forwards_bypass_cache_without_force_full_reprocess() {
+    let _env = ScopedEnvVars::set_many(&[("RETAIN_TRANSLATION_API_KEY", "sk-rerun-test")]);
     let state = test_state("retry-stage-translation-bypass-cache");
     let mut source_job = source_job_with_artifacts(
         "job-retry-bypass-source",
@@ -516,4 +499,92 @@ async fn translation_stage_retry_forwards_bypass_cache_without_force_full_reproc
             .get("custom_flag"),
         Some(&json!("keep"))
     );
+}
+
+#[tokio::test]
+async fn in_place_render_retry_updates_render_config_json_snapshot() {
+    let state = test_state("retry-stage-render-config-sync");
+    let job_id = "job-render-config-sync";
+    let job_root = state.config.output_root.join(job_id);
+    let output_rel = format!("jobs/{job_id}/rendered/book.pdf");
+    let output_abs = state.config.data_root.join(&output_rel);
+    std::fs::create_dir_all(output_abs.parent().unwrap()).unwrap();
+    std::fs::write(&output_abs, b"old-pdf").unwrap();
+
+    let render_config_path = job_root.join("artifacts").join("render_config.json");
+    std::fs::create_dir_all(render_config_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &render_config_path,
+        serde_json::to_string_pretty(&json!({
+            "schema_version": "render_config.v1",
+            "source": "rust_api_resolved_job_spec",
+            "job_id": job_id,
+            "workflow": "book",
+            "render": {
+                "render_mode": "overlay",
+                "body_font_size_factor": 1.0,
+                "body_leading_factor": 1.0
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let mut source_job = source_job_with_artifacts(
+        job_id,
+        JobArtifacts {
+            job_root: Some(format!("jobs/{job_id}")),
+            source_pdf: Some(format!("jobs/{job_id}/source/input.pdf")),
+            normalized_document_json: Some(format!("jobs/{job_id}/ocr/document.v1.json")),
+            translations_dir: Some(format!("jobs/{job_id}/translated")),
+            output_pdf: Some(output_rel),
+            render_config_json: Some(format!("jobs/{job_id}/artifacts/render_config.json")),
+            ..Default::default()
+        },
+    );
+    source_job.status = JobStatusKind::Succeeded;
+    seed_ocr_checkpoint_files(&state, &source_job);
+    let manifest_abs = state
+        .config
+        .data_root
+        .join(format!("jobs/{job_id}/translated/translation-manifest.json"));
+    std::fs::create_dir_all(manifest_abs.parent().unwrap()).unwrap();
+    std::fs::write(&manifest_abs, br#"{"pages":[]}"#).unwrap();
+    state.db.save_job(&source_job).expect("save source job");
+
+    let response = build_app(state.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/jobs/{job_id}/retry-stage"))
+                .header("X-API-Key", "test-key")
+                .header("Content-Type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "stage": "render",
+                        "create_new_job": false,
+                        "overrides": {
+                            "render": {
+                                "body_font_size_factor": 1.25,
+                                "body_leading_factor": 1.3,
+                                "typst_font_family": "Source Han Serif SC"
+                            }
+                        }
+                    })
+                    .to_string(),
+                ))
+                .expect("in-place render retry request"),
+        )
+        .await
+        .expect("in-place render retry response");
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let updated_raw = std::fs::read_to_string(&render_config_path).expect("read render_config");
+    let updated: serde_json::Value =
+        serde_json::from_str(&updated_raw).expect("parse render_config");
+    assert_eq!(updated["schema_version"], "render_config.v1");
+    assert_eq!(updated["job_id"], job_id);
+    assert_eq!(updated["render"]["body_font_size_factor"], 1.25);
+    assert_eq!(updated["render"]["body_leading_factor"], 1.3);
+    assert_eq!(updated["render"]["typst_font_family"], "Source Han Serif SC");
 }

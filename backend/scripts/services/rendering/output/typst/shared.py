@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 from pathlib import Path
 
+from foundation.config import fonts
 from foundation.config.external_tools import DEFAULT_TYPST_BIN
 from foundation.config.external_tools import resolve_typst_bin
 from foundation.config.output_layout import RENDERED_DIR_NAME
@@ -13,6 +15,15 @@ from services.rendering.layout.inline_content.fallback.latex_normalizer import a
 from services.rendering.layout.payload.shared import get_render_formula_map
 
 TYPST_OVERLAY_DIR = paths.OUTPUT_DIR / "typst_overlay"
+TYPST_FALLBACK_FONT_FAMILIES: tuple[str, ...] = (
+    "Source Han Serif SC",
+    "Noto Serif CJK SC",
+    "Droid Sans Fallback",
+    "DejaVu Sans",
+    "New Computer Modern Math",
+)
+
+
 def _resolve_typst_bin() -> str:
     return resolve_typst_bin()
 
@@ -22,6 +33,57 @@ TYPST_BIN = _resolve_typst_bin()
 
 def escape_typst_string(text: str) -> str:
     return text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+
+
+def typst_font_family_expr(font_family: str) -> str:
+    primary = str(font_family or "").strip() or fonts.TYPST_DEFAULT_FONT_FAMILY
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for candidate in (primary, *TYPST_FALLBACK_FONT_FAMILIES):
+        cleaned = str(candidate or "").strip()
+        if not cleaned:
+            continue
+        key = cleaned.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        ordered.append(cleaned)
+    quoted = ", ".join(f'"{escape_typst_string(name)}"' for name in ordered)
+    return f"({quoted})"
+
+
+def resolve_typst_asset_relpath(asset_path: Path, work_dir: Path) -> str:
+    """Return a POSIX relative path from ``work_dir`` to ``asset_path``.
+
+    On Windows, ``os.path.relpath`` raises ``ValueError`` when the asset and
+    ``work_dir`` reside on different drives. In that case, stage a local copy
+    inside ``work_dir/_staged_assets`` so Typst ``image()`` can load it cleanly.
+    """
+    source = Path(asset_path)
+    target_work_dir = Path(work_dir)
+    try:
+        rel_path = os.path.relpath(source, target_work_dir)
+    except ValueError:
+        staged_dir = target_work_dir / "_staged_assets"
+        staged_dir.mkdir(parents=True, exist_ok=True)
+        digest = hashlib.sha256(str(source).encode("utf-8")).hexdigest()[:12]
+        staged_path = staged_dir / f"{digest}_{source.name}"
+        if source.is_file():
+            needs_copy = not staged_path.is_file()
+            if not needs_copy:
+                try:
+                    src_stat = source.stat()
+                    dst_stat = staged_path.stat()
+                    needs_copy = (
+                        src_stat.st_size != dst_stat.st_size
+                        or src_stat.st_mtime_ns != dst_stat.st_mtime_ns
+                    )
+                except OSError:
+                    needs_copy = True
+            if needs_copy:
+                shutil.copy2(source, staged_path)
+        rel_path = os.path.relpath(staged_path, target_work_dir)
+    return rel_path.replace("\\", "/")
 
 
 def force_plain_text_items(translated_items: list[dict]) -> list[dict]:

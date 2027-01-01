@@ -20,7 +20,7 @@ export function useCredentialsController() {
 
   return {
     open: Boolean(dialogState.open),
-    view: viewState,
+    view: { ...viewState, store: view.store },
     credentials: credentialsSnapshot.credentials,
     runtime: credentialsSnapshot.runtime,
     feature,

@@ -73,6 +73,19 @@ impl ResolvedJobSpec {
         Ok(Some(trimmed.to_string()))
     }
 
+    pub fn validate_explicit_job_id_for_workflow(
+        raw: &str,
+        _workflow: &WorkflowKind,
+    ) -> Result<Option<String>, String> {
+        let Some(job_id) = Self::validate_explicit_job_id(raw)? else {
+            return Ok(None);
+        };
+        if job_id.to_ascii_lowercase().ends_with("-ocr") {
+            return Err("runtime.job_id suffix '-ocr' is reserved".into());
+        }
+        Ok(Some(job_id))
+    }
+
     pub fn resolved_workers(&self) -> i64 {
         if self.translation.workers > 0 {
             return self.translation.workers;

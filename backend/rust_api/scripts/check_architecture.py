@@ -748,6 +748,263 @@ def check_worker_command_boundary(errors: list[str]) -> None:
         )
 
 
+def check_stdout_parser_provider_isolation(errors: list[str]) -> None:
+    parser_root = SRC_ROOT / "job_runner" / "stdout_parser"
+    forbidden_patterns = (
+        (
+            re.compile(r"\bocr_provider::(?:mineru|paddle)\b"),
+            "ocr_provider::{mineru,paddle}",
+        ),
+        (
+            re.compile(r"\bocr_provider::\{[^}]*\b(?:mineru|paddle)\b"),
+            "ocr_provider::{..., mineru/paddle}",
+        ),
+        (
+            re.compile(r"\b(?:mineru|paddle)::"),
+            "mineru:: / paddle::",
+        ),
+    )
+    forbidden_literals = (
+        '"MinerU"',
+        '"mineru_processing"',
+        '"PaddleOCR"',
+    )
+    for path in scan_rs_files(parser_root):
+        rel_path = rel(path)
+        text = route_source_without_tests(path)
+        for pattern, label in forbidden_patterns:
+            if pattern.search(text):
+                errors.append(
+                    f"{rel_path}: stdout_parser must not reference concrete provider module ({label}); dispatch via crate::ocr_provider facade"
+                )
+        for token in forbidden_literals:
+            if token in text:
+                errors.append(
+                    f"{rel_path}: stdout_parser must not couple directly to concrete provider token '{token}'; dispatch via crate::ocr_provider facade"
+                )
+
+
+# Exact call-count ratchet baseline for legacy retired library code that has
+# not been removed yet. No file in src/services/library/** may add ANY new
+# direct `.delete_job(` call; all job deletion must go through JobsFacade.
+LIBRARY_DIRECT_DELETE_JOB_BASELINE: dict[Path, int] = {
+    Path("src/services/library/books.rs"): 1,
+}
+
+
+def check_library_delete_jobs_via_facade(errors: list[str]) -> None:
+    library_root = SRC_ROOT / "services" / "library"
+    for path in scan_rs_files(library_root):
+        rel_path = rel(path)
+        text = route_source_without_tests(path)
+        count = text.count(".delete_job(")
+        allowed = LIBRARY_DIRECT_DELETE_JOB_BASELINE.get(rel_path, 0)
+        if count > allowed:
+            errors.append(
+                f"{rel_path}: services/library must never add direct db.delete_job calls "
+                f"(found {count}, baseline allows {allowed}); delegate job deletion through JobsFacade"
+            )
+
+
+def check_job_artifacts_path_normalization_completeness(errors: list[str]) -> None:
+    artifacts_path = SRC_ROOT / "models" / "job" / "artifacts.rs"
+    path_ops_path = SRC_ROOT / "storage_paths" / "path_ops.rs"
+    artifacts_text = route_source_without_tests(artifacts_path)
+    path_ops_text = route_source_without_tests(path_ops_path)
+
+    struct_match = re.search(
+        r"pub struct JobArtifacts\s*\{(?P<body>.*?)\n\}",
+        artifacts_text,
+        re.DOTALL,
+    )
+    if not struct_match:
+        errors.append("src/models/job/artifacts.rs: could not locate pub struct JobArtifacts")
+        return
+
+    non_path_string_fields = {
+        "ocr_job_id",
+        "ocr_trace_id",
+        "ocr_provider_trace_id",
+        "schema_version",
+        "trace_id",
+        "provider_trace_id",
+    }
+    norm_match = re.search(
+        r"pub fn normalize_job_artifacts_for_storage\b.*?\n\}",
+        path_ops_text,
+        re.DOTALL,
+    )
+    if not norm_match:
+        errors.append(
+            "src/storage_paths/path_ops.rs: could not locate normalize_job_artifacts_for_storage"
+        )
+        return
+    norm_body = norm_match.group(0)
+
+    for match in re.finditer(
+        r"pub\s+(?P<field>[a-z0-9_]+)\s*:\s*Option<String>",
+        struct_match.group("body"),
+    ):
+        field = match.group("field")
+        if field in non_path_string_fields:
+            continue
+        expected_call = f"&mut artifacts.{field}"
+        if expected_call not in norm_body:
+            errors.append(
+                f"src/storage_paths/path_ops.rs: JobArtifacts.{field} is missing from normalize_job_artifacts_for_storage"
+            )
+
+
+def strip_cfg_test_blocks(text: str) -> str:
+    """Remove all `#[cfg(...test...)]` items (even if placed mid-file) while preserving production code."""
+    lines = text.splitlines(keepends=True)
+    out: list[str] = []
+    i = 0
+    n = len(lines)
+    while i < n:
+        line = lines[i]
+        if re.match(r"^\s*#\[cfg\(.*\btest\b.*\)\]", line):
+            # Skip attribute + attached item block (mod/fn/struct/impl).
+            depth = 0
+            saw_brace = False
+            i += 1
+            while i < n:
+                cur = lines[i]
+                depth += cur.count("{") - cur.count("}")
+                if "{" in cur:
+                    saw_brace = True
+                i += 1
+                if saw_brace and depth <= 0:
+                    break
+                if not saw_brace and cur.strip().endswith(";"):
+                    break
+            continue
+        out.append(line)
+        i += 1
+    return "".join(out)
+
+
+def check_auxiliary_commands_kill_on_drop(errors: list[str]) -> None:
+    """Verify every auxiliary tokio::process::Command::new(...) configures both kill_on_drop(true) and timeout."""
+    fn_header_re = re.compile(
+        r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([a-zA-Z0-9_]+)\b([^{;]*)\{",
+        re.M,
+    )
+    cmd_new_re = re.compile(r"\b(?:tokio::process::)?Command::new\s*\(")
+    timeout_re = re.compile(r"\b(?:tokio::time::)?timeout\s*\(")
+    timeout_helper_re = re.compile(r"\b[a-zA-Z0-9_]*timeout[a-zA-Z0-9_]*\s*\(")
+
+    # Main worker spawn is governed by WorkerChild + OS Job Object + execution.rs stage timeout.
+    exempt_functions = {
+        (Path("src/job_runner/worker_process.rs"), "spawn_worker_process"),
+    }
+
+    guarded_paths = [
+        *scan_rs_files(SRC_ROOT / "job_runner"),
+        *scan_rs_files(SRC_ROOT / "services"),
+    ]
+    for path in guarded_paths:
+        if not path.exists():
+            continue
+        rel_path = rel(path)
+        if rel_path.name.endswith("_tests.rs") or rel_path.name == "tests.rs":
+            continue
+        text = strip_cfg_test_blocks(path.read_text(encoding="utf-8"))
+        if "tokio::process" not in text:
+            continue
+        file_has_tokio_timeout = bool(timeout_re.search(text))
+        # Split file into function segments so each Command::new(...) is checked individually.
+        fn_matches = list(fn_header_re.finditer(text))
+        for idx, match in enumerate(fn_matches):
+            fn_name = match.group(1)
+            fn_sig = match.group(2)
+            if (rel_path, fn_name) in exempt_functions:
+                continue
+            start = match.start()
+            end = fn_matches[idx + 1].start() if idx + 1 < len(fn_matches) else len(text)
+            body = text[start:end]
+            # Skip `std::process::Command::new` / `StdCommand::new`.
+            cmd_hits = [
+                m for m in cmd_new_re.finditer(body)
+                if not body[max(0, m.start() - 16):m.start()].endswith("std::process::")
+                and not body[max(0, m.start() - 3):m.start()].endswith("Std")
+            ]
+            if not cmd_hits:
+                continue
+            returns_command_or_child = bool(
+                re.search(r"->\s*(?:Result<)?(?:Command|Child)\b", fn_sig)
+            )
+            for cmd_idx, cmd_hit in enumerate(cmd_hits):
+                cmd_end = cmd_hits[cmd_idx + 1].start() if cmd_idx + 1 < len(cmd_hits) else len(body)
+                cmd_slice = body[cmd_hit.start():cmd_end]
+                if "kill_on_drop(true)" not in cmd_slice:
+                    errors.append(
+                        f"{rel_path}::{fn_name}: auxiliary tokio::process::Command::new must configure kill_on_drop(true)"
+                    )
+                has_direct_timeout = bool(timeout_re.search(cmd_slice)) or (
+                    bool(timeout_helper_re.search(cmd_slice)) and file_has_tokio_timeout
+                )
+                has_builder_timeout = returns_command_or_child and file_has_tokio_timeout
+                if not (has_direct_timeout or has_builder_timeout):
+                    errors.append(
+                        f"{rel_path}::{fn_name}: auxiliary tokio::process::Command::new must enforce an explicit timeout(...)"
+                    )
+
+
+# Exact ratchet baseline for retired Classic tables in RetainPDF Lite.
+# Retired tables: favorites, collections, collection_documents, blocks_fts,
+# ai_conversations, ai_messages. Active Lite code must NEVER add new writes
+# or blocking dependencies on these tables (nor increase counts in legacy files).
+LITE_RETIRED_TABLES = (
+    "favorites",
+    "collections",
+    "collection_documents",
+    "blocks_fts",
+    "ai_conversations",
+    "ai_messages",
+)
+LITE_RETIRED_TABLE_SQL_RE = re.compile(
+    r"\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|UPDATE|DELETE\s+FROM|REPLACE\s+INTO|FROM|JOIN)\s+"
+    r"(?P<table>" + "|".join(LITE_RETIRED_TABLES) + r")\b",
+    re.IGNORECASE,
+)
+LITE_RETIRED_TABLE_SQL_BASELINE: dict[Path, dict[str, int]] = {
+    Path("src/db/collections.rs"): {"collection_documents": 3, "collections": 7},
+    Path("src/db/conversations.rs"): {"ai_conversations": 10, "ai_messages": 5},
+    Path("src/db/documents.rs"): {"blocks_fts": 9, "collection_documents": 1, "favorites": 9},
+}
+LITE_RETIRED_TABLE_EXEMPT_PATHS = {
+    Path("src/db/schema.rs"),
+}
+
+
+def check_lite_retired_tables_ratchet(errors: list[str]) -> None:
+    for path in scan_rs_files(SRC_ROOT):
+        rel_path = rel(path)
+        if rel_path in LITE_RETIRED_TABLE_EXEMPT_PATHS:
+            continue
+        if rel_path.parts[:2] == ("src", "api_tests"):
+            continue
+        if rel_path.name.endswith("_tests.rs") or rel_path.name == "tests.rs":
+            continue
+        text = strip_cfg_test_blocks(path.read_text(encoding="utf-8"))
+        counts: dict[str, int] = {}
+        for match in LITE_RETIRED_TABLE_SQL_RE.finditer(text):
+            table = match.group("table").lower()
+            counts[table] = counts.get(table, 0) + 1
+        if not counts:
+            continue
+        allowed = LITE_RETIRED_TABLE_SQL_BASELINE.get(rel_path, {})
+        for table, actual in sorted(counts.items()):
+            limit = allowed.get(table, 0)
+            if actual > limit:
+                errors.append(
+                    f"{rel_path}: Lite retired-table guard failed for '{table}' "
+                    f"(found {actual} SQL reference(s), baseline max {limit}); "
+                    "do not add new writes or blocking dependencies on retired tables"
+                )
+
+
 def check_protocol_docs(errors: list[str]) -> None:
     path = REPO_ROOT / "API_SPEC.md"
     text = path.read_text(encoding="utf-8")
@@ -787,6 +1044,11 @@ def main() -> int:
     check_summary_loaders_boundary(errors)
     check_ocr_flow_boundaries(errors)
     check_worker_command_boundary(errors)
+    check_stdout_parser_provider_isolation(errors)
+    check_library_delete_jobs_via_facade(errors)
+    check_job_artifacts_path_normalization_completeness(errors)
+    check_auxiliary_commands_kill_on_drop(errors)
+    check_lite_retired_tables_ratchet(errors)
     check_protocol_docs(errors)
 
     if errors:

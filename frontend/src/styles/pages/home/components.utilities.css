@@ -179,7 +179,7 @@
 
 
 @utility icon-button {
-  @apply inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full border bg-white p-0 shadow-none;
+  @apply inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full border bg-paper p-0 shadow-none;
   border-color: var(--line);
   color: var(--ink);
 
@@ -208,33 +208,20 @@
 }
 
 
-/* 自定义 grid/two：主页表单布局遗留；与 Tailwind 内置 grid 同名，仅 home entry 覆盖 */
-@utility grid {
+/* 自定义双列表单网格：改名 .form-grid 避免遮蔽 Tailwind 内置 @utility grid */
+.form-grid {
   display: grid;
   gap: 1rem;
   min-width: 0;
-
-  &.two {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  @media (min-width: 768px) {
-    &.two {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-  }
 }
 
+.form-grid.two {
+  grid-template-columns: minmax(0, 1fr);
+}
 
-@utility two {
-  &.grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  @media (min-width: 768px) {
-    &.grid {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
+@media (min-width: 768px) {
+  .form-grid.two {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 

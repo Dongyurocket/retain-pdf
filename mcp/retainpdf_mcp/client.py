@@ -233,7 +233,25 @@ class RetainPdfClient:
     @property
     def active_api_base(self) -> str:
         s = self.get_settings()
+        if s.api_base_auto:
+            return (self._active_api_base or "").rstrip("/")
         return (self._active_api_base or s.api_base or DEFAULT_API_BASE).rstrip("/")
+
+    async def _invalidate_connection_state(self) -> None:
+        s = self.get_settings()
+        if s.api_base_auto:
+            self._active_api_base = ""
+        self._capabilities_cache = None
+        self._capabilities_cached_at = 0.0
+        await self.close_shared_client()
+
+    async def _ensure_verified_base(self) -> None:
+        s = self.get_settings()
+        if s.api_base_auto and not self.active_api_base:
+            if not await self.rediscover_api_base():
+                raise self._unreachable_error(
+                    RuntimeError("no verified RetainPDF backend discovered")
+                )
 
     def _headers(self, current: Settings | None = None, *, idempotency_key: str = "") -> dict[str, str]:
         s = current or self.get_settings()
@@ -318,12 +336,17 @@ class RetainPdfClient:
             "If using a non-default URL or key, set RETAINPDF_API_BASE / RETAINPDF_API_KEY or pass --config. "
             "For unattended Windows setups, pass --auto-launch-desktop or RETAINPDF_MCP_AUTO_LAUNCH_DESKTOP=1."
         )
+        target_label = (
+            f"at {base}"
+            if base
+            else "(auto-discovery failed; no verified RetainPDF backend found)"
+        )
         return RetainPdfApiError(
-            f"RetainPDF API unreachable at {base}: {redact_text(str(exc), s.secret_values())}",
+            f"RetainPDF API unreachable {target_label}: {redact_text(str(exc), s.secret_values())}",
             error_code="desktop_unreachable",
             retryable=True,
             hint=hint,
-            details={"api_base": base, "api_base_auto": s.api_base_auto},
+            details={"api_base": base, "api_base_auto": s.api_base_auto, "verified": bool(base)},
         )
 
     def unwrap(self, response: httpx.Response) -> Any:
@@ -379,6 +402,7 @@ class RetainPdfClient:
         idempotency_key: str = "",
         **kwargs: Any,
     ) -> httpx.Response:
+        await self._ensure_verified_base()
         if idempotency_key:
             headers = dict(kwargs.pop("headers", None) or {})
             headers["Idempotency-Key"] = str(idempotency_key).strip()
@@ -387,12 +411,14 @@ class RetainPdfClient:
         try:
             return await client.request(method, path, **kwargs)
         except _TRANSPORT_RETRY_ERRORS as exc:
+            await self._invalidate_connection_state()
             if not await self.rediscover_api_base():
                 raise self._unreachable_error(exc) from exc
             client = await self.get_client()
             try:
                 return await client.request(method, path, **kwargs)
             except _TRANSPORT_RETRY_ERRORS as retry_exc:
+                await self._invalidate_connection_state()
                 raise self._unreachable_error(retry_exc) from retry_exc
 
     async def json(
@@ -452,6 +478,7 @@ class RetainPdfClient:
                 f"RetainPDF expects a .pdf file: {source}",
                 error_code="invalid_file_type",
             )
+        await self._ensure_verified_base()
         with source.open("rb") as handle:
             client = await self.get_client()
             try:
@@ -461,15 +488,20 @@ class RetainPdfClient:
                     data={"developer_mode": str(developer_mode).lower()},
                 )
             except _TRANSPORT_RETRY_ERRORS as exc:
+                await self._invalidate_connection_state()
                 if not await self.rediscover_api_base():
                     raise self._unreachable_error(exc) from exc
                 handle.seek(0)
                 client = await self.get_client()
-                response = await client.post(
-                    "/api/v1/uploads",
-                    files={"file": (source.name, handle, "application/pdf")},
-                    data={"developer_mode": str(developer_mode).lower()},
-                )
+                try:
+                    response = await client.post(
+                        "/api/v1/uploads",
+                        files={"file": (source.name, handle, "application/pdf")},
+                        data={"developer_mode": str(developer_mode).lower()},
+                    )
+                except _TRANSPORT_RETRY_ERRORS as retry_exc:
+                    await self._invalidate_connection_state()
+                    raise self._unreachable_error(retry_exc) from retry_exc
         return self.unwrap(response)
 
     async def download_stream(
@@ -506,14 +538,20 @@ class RetainPdfClient:
                         written += len(chunk)
                 return written, digest.hexdigest()
 
+        await self._ensure_verified_base()
         client = await self.get_client()
         try:
             size, sha256_hex = await _stream_once(client)
         except _TRANSPORT_RETRY_ERRORS as exc:
+            await self._invalidate_connection_state()
             if not await self.rediscover_api_base():
                 raise self._unreachable_error(exc) from exc
             client = await self.get_client()
-            size, sha256_hex = await _stream_once(client)
+            try:
+                size, sha256_hex = await _stream_once(client)
+            except _TRANSPORT_RETRY_ERRORS as retry_exc:
+                await self._invalidate_connection_state()
+                raise self._unreachable_error(retry_exc) from retry_exc
 
         return {"path": str(destination), "bytes": size, "sha256": sha256_hex}
 

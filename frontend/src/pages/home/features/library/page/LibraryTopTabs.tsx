@@ -1,8 +1,5 @@
-// 主页顶部视图分栏（RetainPDF Lite：聚焦任务历史，已退役合集 / 收藏 / AI 问答）。
+// 主页顶部视图标识（RetainPDF Lite：单视图聚焦任务历史，简化为轻量标识，不再渲染冗余分段切换胶囊）。
 
-import { Tabs as TabsPrimitive } from "radix-ui";
-
-// 任务历史:书脊/文档排列图标
 function IconLibrary() {
   return (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -14,33 +11,13 @@ function IconLibrary() {
   );
 }
 
-const TABS = [
-  { key: "library", label: "任务历史", Icon: IconLibrary },
-];
-
-export function LibraryTopTabs({ active, onChange }) {
-  const current = active === "library" ? "library" : "library";
+export function LibraryTopTabs({ active: _active, onChange: _onChange }: { active?: string; onChange?: (next: string) => void } = {}) {
   return (
-    <TabsPrimitive.Root
-      className="library-top-tabs-root"
-      value={current}
-      onValueChange={onChange}
-    >
-      <TabsPrimitive.List className="library-top-tabs" aria-label="主页视图">
-        {TABS.map((tab) => (
-          <TabsPrimitive.Trigger
-            key={tab.key}
-            value={tab.key}
-            id={`library-top-tab-${tab.key}`}
-            className={`library-top-tab ${current === tab.key ? "is-active" : ""}`.trim()}
-          >
-            <tab.Icon />
-            <span>{tab.label}</span>
-            {/* 装饰钩子：默认无样式零渲染，皮肤可在 CSS 里给 tab 贴图换装 */}
-            <span className="library-top-tab-ornament" aria-hidden="true" />
-          </TabsPrimitive.Trigger>
-        ))}
-      </TabsPrimitive.List>
-    </TabsPrimitive.Root>
+    <div className="library-top-tabs-root" aria-label="主页视图">
+      <div id="library-top-tab-library" className="inline-flex items-center gap-1.5 px-2 py-1 text-xs font-semibold text-foreground/90">
+        <IconLibrary />
+        <span>任务历史</span>
+      </div>
+    </div>
   );
 }

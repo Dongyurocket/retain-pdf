@@ -18,7 +18,7 @@
 // 周期说明见旧版头注释结论：后台自检由 composition 的纯逻辑控制器驱动，
 // 与本组件是否挂载无关。
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Dialog as DialogPrimitive, Tabs as TabsPrimitive } from "radix-ui";
 import { useHomeServices } from "../../home-services-context.js";
 import { useDialogState } from "../../state/use-dialog-state.js";
@@ -32,6 +32,7 @@ import { TranslationOptionsPanel } from "./TranslationOptionsPanel.jsx";
 import { RuntimeOptionsPanel } from "./RuntimeOptionsPanel.jsx";
 import { McpIntegrationPanel } from "./McpIntegrationPanel.jsx";
 import { Button as ButtonBase } from "../../../../components/Button.jsx";
+import { ConfirmActionDialog } from "../../../../shared/react/ConfirmActionDialog.jsx";
 
 // Button.size 在未注解源文件里被推断为必填;unstyled 路径运行时不用 size。
 const Button = ButtonBase as any;
@@ -145,10 +146,35 @@ export function SettingsHubDialog() {
   const open = Boolean(dialogState.open);
   const { onCloseAutoFocus } = useDialogReturnFocus(open);
   const [activeTab, setActiveTab] = useState(dialogState.payload?.tab || "api");
+  const [dirtyTabs, setDirtyTabs] = useState<Set<string>>(() => new Set());
+  const [pendingNav, setPendingNav] = useState<{ kind: "tab"; tab: string } | { kind: "close" } | null>(null);
+  const [resetTokens, setResetTokens] = useState({
+    translation: 0,
+    rendering: 0,
+    runtime: 0,
+  });
+
+  const setTabDirty = useCallback((tabId: string, dirty: boolean) => {
+    setDirtyTabs((prev) => {
+      const has = prev.has(tabId);
+      if (has === dirty) return prev;
+      const next = new Set(prev);
+      if (dirty) next.add(tabId);
+      else next.delete(tabId);
+      return next;
+    });
+  }, []);
+
+  const markApiDirty = useCallback((dirty: boolean) => setTabDirty("api", dirty), [setTabDirty]);
+  const markTranslationDirty = useCallback((dirty: boolean) => setTabDirty("translation", dirty), [setTabDirty]);
+  const markRenderingDirty = useCallback((dirty: boolean) => setTabDirty("rendering", dirty), [setTabDirty]);
+  const markRuntimeDirty = useCallback((dirty: boolean) => setTabDirty("runtime", dirty), [setTabDirty]);
 
   useEffect(() => {
     if (open) {
       setActiveTab(dialogState.payload?.tab || "api");
+      setDirtyTabs(new Set());
+      setPendingNav(null);
     }
   }, [open]);
 
@@ -164,10 +190,57 @@ export function SettingsHubDialog() {
     return () => cancelAnimationFrame(raf);
   }, [open, activeTab, services]);
 
-  function handleOpenChange(nextOpen) {
+  function handleTabChange(nextTab: string) {
+    if (nextTab === activeTab) return;
+    if (dirtyTabs.has(activeTab)) {
+      setPendingNav({ kind: "tab", tab: nextTab });
+      return;
+    }
+    setActiveTab(nextTab);
+  }
+
+  function handleOpenChange(nextOpen: boolean) {
     if (!nextOpen) {
+      if (dirtyTabs.size > 0) {
+        setPendingNav({ kind: "close" });
+        return;
+      }
       dialogStore.close();
     }
+  }
+
+  function resetPanelsForDiscard(tabId?: string) {
+    if (!tabId || tabId === "api") {
+      services.credentials?.feature?.prepareCredentialsPanels?.();
+    }
+    setResetTokens((prev) => {
+      if (!tabId) {
+        return {
+          translation: prev.translation + 1,
+          rendering: prev.rendering + 1,
+          runtime: prev.runtime + 1,
+        };
+      }
+      if (tabId === "translation" || tabId === "rendering" || tabId === "runtime") {
+        return { ...prev, [tabId]: prev[tabId] + 1 };
+      }
+      return prev;
+    });
+  }
+
+  function confirmDiscardAndProceed() {
+    const action = pendingNav;
+    setPendingNav(null);
+    if (!action) return;
+    if (action.kind === "tab") {
+      resetPanelsForDiscard(activeTab);
+      setTabDirty(activeTab, false);
+      setActiveTab(action.tab);
+      return;
+    }
+    resetPanelsForDiscard();
+    setDirtyTabs(new Set());
+    dialogStore.close();
   }
 
   function openGlossaries() {
@@ -178,6 +251,8 @@ export function SettingsHubDialog() {
     // 纯字面量拼接（含空格分隔），避开 v4 扫描器的 `x${y}` 模板坑
     return activeTab === tab ? "app-settings-panel is-current" : "app-settings-panel";
   }
+
+  const activeTabLabel = TABS.find((t) => t.id === activeTab)?.label || "当前页";
 
   return (
     <DialogPrimitive.Root open={open} onOpenChange={handleOpenChange}>
@@ -193,24 +268,35 @@ export function SettingsHubDialog() {
               className="app-settings-layout"
               orientation="vertical"
               value={activeTab}
-              onValueChange={setActiveTab}
+              onValueChange={handleTabChange}
             >
               <aside className="app-settings-rail">
                 <DialogPrimitive.Title asChild>
                   <h2>设置</h2>
                 </DialogPrimitive.Title>
                 <TabsPrimitive.List className="app-settings-nav" aria-label="设置分类">
-                  {TABS.map(({ id, label, Icon }) => (
-                    <TabsPrimitive.Trigger
-                      key={id}
-                      value={id}
-                      className={activeTab === id ? "is-active" : ""}
-                      data-settings-tab={id}
-                    >
-                      <Icon />
-                      {label}
-                    </TabsPrimitive.Trigger>
-                  ))}
+                  {TABS.map(({ id, label, Icon }) => {
+                    const dirty = dirtyTabs.has(id);
+                    return (
+                      <TabsPrimitive.Trigger
+                        key={id}
+                        value={id}
+                        className={activeTab === id ? "is-active" : ""}
+                        data-settings-tab={id}
+                        data-dirty={dirty ? "true" : undefined}
+                      >
+                        <Icon />
+                        <span>{label}</span>
+                        {dirty ? (
+                          <span
+                            className="ml-auto inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-destructive"
+                            title="有未保存更改"
+                            aria-label="未保存"
+                          />
+                        ) : null}
+                      </TabsPrimitive.Trigger>
+                    );
+                  })}
                 </TabsPrimitive.List>
               </aside>
 
@@ -227,15 +313,28 @@ export function SettingsHubDialog() {
 
                 <TabsPrimitive.Content value="translation" forceMount hidden={activeTab !== "translation"} className={panelClass("translation")} data-settings-panel="translation">
                   <PaneHead tab="translation" />
-                  <TranslationOptionsPanel active={open && activeTab === "translation"} onOpenApiTab={() => setActiveTab("api")} />
+                  <TranslationOptionsPanel
+                    active={open && activeTab === "translation"}
+                    onOpenApiTab={() => handleTabChange("api")}
+                    onDirtyChange={markTranslationDirty}
+                    resetToken={resetTokens.translation}
+                  />
                 </TabsPrimitive.Content>
                 <TabsPrimitive.Content value="rendering" forceMount hidden={activeTab !== "rendering"} className={panelClass("rendering")} data-settings-panel="rendering">
                   <PaneHead tab="rendering" />
-                  <RenderOptionsPanel active={open && activeTab === "rendering"} />
+                  <RenderOptionsPanel
+                    active={open && activeTab === "rendering"}
+                    onDirtyChange={markRenderingDirty}
+                    resetToken={resetTokens.rendering}
+                  />
                 </TabsPrimitive.Content>
                 <TabsPrimitive.Content value="runtime" forceMount hidden={activeTab !== "runtime"} className={panelClass("runtime")} data-settings-panel="runtime">
                   <PaneHead tab="runtime" />
-                  <RuntimeOptionsPanel active={open && activeTab === "runtime"} />
+                  <RuntimeOptionsPanel
+                    active={open && activeTab === "runtime"}
+                    onDirtyChange={markRuntimeDirty}
+                    resetToken={resetTokens.runtime}
+                  />
                 </TabsPrimitive.Content>
                 <TabsPrimitive.Content value="mcp" forceMount hidden={activeTab !== "mcp"} className={panelClass("mcp")} data-settings-panel="mcp">
                   <PaneHead tab="mcp" />
@@ -249,9 +348,12 @@ export function SettingsHubDialog() {
                   data-settings-panel="api"
                 >
                   <PaneHead tab="api" />
-                  {/* 凭据工作台直接内嵌（无二层弹窗）；与首次配置门共用
-                      CredentialsWorkbench，状态同源。 */}
-                  <CredentialsWorkbench onOpenTranslationTab={() => setActiveTab("translation")} />
+                  {/* 凭据工作台直接内嵌（无二层弹窗）；透传 active 避免设置关闭时后台探测。 */}
+                  <CredentialsWorkbench
+                    active={open && activeTab === "api"}
+                    onOpenTranslationTab={() => handleTabChange("translation")}
+                    onDirtyChange={markApiDirty}
+                  />
                 </TabsPrimitive.Content>
 
                 <TabsPrimitive.Content
@@ -301,6 +403,20 @@ export function SettingsHubDialog() {
               </div>
             </TabsPrimitive.Root>
           </div>
+          <ConfirmActionDialog
+            open={Boolean(pendingNav)}
+            title="有未保存的设置更改"
+            description={
+              pendingNav?.kind === "tab"
+                ? `「${activeTabLabel}」中有尚未保存的修改。切换分类将放弃未保存更改。`
+                : "设置中存在尚未保存的修改。关闭窗口将放弃这些更改。"
+            }
+            confirmLabel="放弃更改"
+            cancelLabel="继续编辑"
+            danger
+            onCancel={() => setPendingNav(null)}
+            onConfirm={confirmDiscardAndProceed}
+          />
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>

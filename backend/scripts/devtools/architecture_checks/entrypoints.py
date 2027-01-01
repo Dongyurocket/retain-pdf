@@ -82,6 +82,7 @@ def check_stage_spec_contract_checker(errors: list[str]) -> None:
     text = read_text(STAGE_SPEC_CONTRACT_CHECK)
     for loader_name in (
         "BookStageSpec",
+        "DomainPrewarmStageSpec",
         "NormalizeStageSpec",
         "ProviderStageSpec",
         "RenderStageSpec",
@@ -94,6 +95,10 @@ def check_stage_spec_contract_checker(errors: list[str]) -> None:
     if "stage_spec_contract=ok" not in text:
         errors.append(
             "devtools/check_stage_specs_contract.py: checker must emit a stable success marker"
+        )
+    if "--strict" not in text or "skipped" not in text:
+        errors.append(
+            "devtools/check_stage_specs_contract.py: checker must support --strict validation for checked > 0 and skipped == 0"
         )
 
 

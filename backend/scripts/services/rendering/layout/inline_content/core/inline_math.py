@@ -32,9 +32,9 @@ BARE_ANGLE_EXPECTATION_RE = re.compile(
     r"\\langle\s*(?P<body>[^$]+?)\s*\\rangle"
 )
 LATEX_SIZED_DELIMITER_RE = re.compile(
-    r"\\(?:left|right)\s*(?P<delimiter>\\langle|\\rangle|[⟨⟩|()\[\]{}.]|\\[{}])"
+    r"\\(?:left|right)\s*(?P<delimiter>\\langle|\\rangle|\\lfloor|\\rfloor|\\lceil|\\rceil|\\lvert|\\rvert|\\lVert|\\rVert|\\[|{}]|[⟨⟩|()\[\]{}.])"
 )
-LINEBREAK_ENV_RE = re.compile(r"\\(?:begin|end)\s*\{[^}]*(?:matrix|cases|array|align|gather|split|multline|eqnarray)[^}]*\}|\\(?:substack|atop)\b")
+LINEBREAK_ENV_RE = re.compile(r"\\(?:begin|end)\s*\{[^}]*(?:matrix|cases|array|align|gather|split|multline|eqnarray|tabular)[^}]*\}|\\(?:substack|atop)\b")
 DOUBLED_SLASH_COMMAND_RE = re.compile(r"\\{2,}(?=[A-Za-z]{2,})")
 LEFT_RIGHT_RE = re.compile(r"\\(left|right)(?![A-Za-z])")
 CIRCLED_COMMAND_RE = re.compile(r"\\(?:textcircled|circled)\s*\{\s*([^{}]+?)\s*\}")
@@ -419,14 +419,27 @@ def normalize_angle_bracket_expectation_for_mitex(expr: str) -> str:
 
 
 def normalize_sized_delimiters_for_mitex(expr: str) -> str:
+    delimiter_map = {
+        r"\langle": "⟨",
+        "⟨": "⟨",
+        r"\rangle": "⟩",
+        "⟩": "⟩",
+        r"\lfloor": "⌊",
+        r"\rfloor": "⌋",
+        r"\lceil": "⌈",
+        r"\rceil": "⌉",
+        r"\|": "‖",
+        r"\lVert": "‖",
+        r"\rVert": "‖",
+        r"\lvert": "|",
+        r"\rvert": "|",
+        ".": "",
+    }
+
     def _replacement(match: re.Match[str]) -> str:
         delimiter = match.group("delimiter")
-        if delimiter in {r"\langle", "⟨"}:
-            return "⟨"
-        if delimiter in {r"\rangle", "⟩"}:
-            return "⟩"
-        if delimiter == ".":
-            return ""
+        if delimiter in delimiter_map:
+            return delimiter_map[delimiter]
         if delimiter in {r"\{", r"\}"}:
             return delimiter
         return delimiter
@@ -458,13 +471,10 @@ def sanitize_direct_typst_inline_math(text: str) -> str:
         expr = PARTIAL_COMMAND_RE.sub("∂", expr)
         expr = OTIMES_COMMAND_RE.sub("⊗", expr)
         expr = separate_double_scripts(expr)
-        expr = balance_latex_left_right(expr)
-        # Mitex accepts the balanced \\left/\\right pair. Retain it after balancing.
-        # This pass removes only size decorations whose delimiters Mitex handles natively.
-        expr = LEFT_SIZED_DELIMITER_PREFIX_RE.sub("", expr)
-        expr = RIGHT_SIZED_DELIMITER_PREFIX_RE.sub("", expr)
-        expr = SIZED_DOT_DELIMITER_RE.sub("", expr)
+        # Convert known sized delimiters BEFORE balancing \left/\right so any
+        # remaining exotic \left/\right stays strictly balanced for Mitex.
         expr = normalize_sized_delimiters_for_mitex(expr)
+        expr = balance_latex_left_right(expr)
         expr = normalize_angle_bracket_expectation_for_mitex(expr)
         expr = LANGLE_COMMAND_RE.sub("⟨", expr)
         expr = RANGLE_COMMAND_RE.sub("⟩", expr)

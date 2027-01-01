@@ -89,6 +89,7 @@ export function createLifecycle({
     disposeWorkflowDialogEvents?.();
     disposeDocumentEvents?.();
     disposeDocumentEvents = null;
+    features.recentJobsFeature?.dispose?.();
     features.jobRuntimeFeature.stopPolling();
     started = false;
   }

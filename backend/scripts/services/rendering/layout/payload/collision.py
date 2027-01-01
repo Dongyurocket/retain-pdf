@@ -83,10 +83,10 @@ def mark_adjacent_collision_risk(
             )
             box_height = max(1.0, float(current["inner_bbox"][3]) - float(current["inner_bbox"][1]))
             severe_overflow = (
-                reestimated_height > context.max_height_pt * 1.65
+                reestimated_height > context.max_height_pt * 1.18
                 or (
                     box_height < float(current["font_size_pt"]) * 1.15
-                    and reestimated_height > context.max_height_pt * 1.25
+                    and reestimated_height > context.max_height_pt * 1.12
                 )
             )
             if not severe_overflow:

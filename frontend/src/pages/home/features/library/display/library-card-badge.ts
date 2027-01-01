@@ -16,7 +16,7 @@ export function libraryCardBadge(item: LibraryCardItem = {}): LibraryCardBadge |
     return {
       label: "馆藏",
       icon: "archive",
-      cls: "border border-border bg-white/95 text-muted-foreground",
+      cls: "border border-border bg-paper/95 text-muted-foreground",
     };
   }
 

@@ -38,6 +38,7 @@ export function ReaderAppReactPdf() {
       <ReaderModeTabs
         mode={c.mode}
         sourceOnly={c.sourceOnly}
+        documentTitle={c.documentTitle}
         onModeChange={c.setModeKeepingPage}
       />
 

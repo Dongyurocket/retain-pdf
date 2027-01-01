@@ -53,6 +53,7 @@ def _layout_block_from_render_block(block, *, page_index: int) -> RenderLayoutBl
         cover_fill=block.cover_fill,
         use_cover_fill=block.use_cover_fill,
         skip_reason=block.skip_reason,
+        source_item_id=block.source_item_id,
         preserve_line_breaks=block.preserve_line_breaks,
         preserved_line_boxes=list(block.preserved_line_boxes or []),
         toc_entries=list(block.toc_entries or []),

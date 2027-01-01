@@ -71,6 +71,38 @@ export type ReaderSessionState = {
   download: ReaderDownloadContext;
 };
 
+/** Pure helper: append updated_at version query param for non-mock PDF URLs to bust stale HTTP caches. */
+export function appendCacheVersionToUrl(rawUrl: string, version: unknown): string {
+  const trimmed = `${rawUrl || ""}`.trim();
+  const ver = `${version ?? ""}`.trim();
+  if (!trimmed || !ver || trimmed.startsWith("mock://")) {
+    return trimmed;
+  }
+  try {
+    const isAbsolute = /^https?:\/\//i.test(trimmed);
+    let base = "http://127.0.0.1/";
+    if (!isAbsolute && typeof window !== "undefined") {
+      try {
+        const href = window.location?.href;
+        if (href && /^https?:\/\//i.test(href)) {
+          base = href;
+        }
+      } catch {
+        // Ignore closed or opaque window.location
+      }
+    }
+    const parsed = isAbsolute ? new URL(trimmed) : new URL(trimmed, base);
+    if (!parsed.searchParams.has("v")) {
+      parsed.searchParams.set("v", ver);
+    }
+    return isAbsolute
+      ? parsed.toString()
+      : `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return trimmed;
+  }
+}
+
 /** Pure helper: compute global boot state from independent pane states. */
 export function resolveSessionBootFromPanes(input: {
   sourceUrl: string;
@@ -255,7 +287,11 @@ export function useReaderSession(): ReaderSessionState {
     postProgress({ percent: resolved.percent, text: resolved.text, stage: resolved.stage });
   }, []);
 
-  const fetchPane = useCallback(async (pane: "source" | "translated", url: string) => {
+  const fetchPane = useCallback(async (
+    pane: "source" | "translated",
+    url: string,
+    options: { bypassCache?: boolean } = {},
+  ) => {
     const trimmed = `${url || ""}`.trim();
     const token = ++paneTokensRef.current[pane];
     const setFile = pane === "source" ? setSourceFile : setTranslatedFile;
@@ -275,7 +311,11 @@ export function useReaderSession(): ReaderSessionState {
     syncBootFromPanes();
 
     try {
-      const file = await loadProtectedPdfFile(trimmed, defaultReaderDataPort.fetchProtected);
+      const file = await loadProtectedPdfFile(
+        trimmed,
+        defaultReaderDataPort.fetchProtected,
+        { bypassCache: Boolean(options.bypassCache) },
+      );
       if (!mountedRef.current || paneTokensRef.current[pane] !== token) {
         return;
       }
@@ -314,7 +354,8 @@ export function useReaderSession(): ReaderSessionState {
   const retryPane = useCallback((pane: "source" | "translated") => {
     const url = pane === "source" ? urlsRef.current.sourceUrl : urlsRef.current.translatedUrl;
     if (!url) return;
-    void fetchPane(pane, url);
+    // 重试时强制绕过模块级 fileCache，避免命中陈旧数据或异常缓冲。
+    void fetchPane(pane, url, { bypassCache: true });
   }, [fetchPane]);
 
   const setMode = useCallback((next: ReaderMode) => {
@@ -384,10 +425,14 @@ export function useReaderSession(): ReaderSessionState {
 
         const source = resolveReaderSourcePdf(payload.manifestPayload);
         const translated = resolveReaderTranslatedPdfUrl(payload.jobPayload, payload.manifestPayload);
-        const sourceFinal = (typeof source === "string"
+        const cacheVersion = (payload.jobPayload as Record<string, unknown> | null)?.updated_at
+          || (payload.manifestPayload as Record<string, unknown> | null)?.updated_at
+          || "";
+        const sourceRaw = (typeof source === "string"
           ? source
           : resolveReaderArtifactUrl(source)) || "";
-        const translatedFinal = translated || "";
+        const sourceFinal = appendCacheVersionToUrl(sourceRaw, cacheVersion);
+        const translatedFinal = appendCacheVersionToUrl(translated || "", cacheVersion);
 
         urlsRef.current = { sourceUrl: sourceFinal, translatedUrl: translatedFinal };
         setSourceUrl(sourceFinal);

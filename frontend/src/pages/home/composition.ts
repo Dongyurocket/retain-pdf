@@ -12,6 +12,9 @@ import {
   createDeveloperState,
   setDeveloperConfig,
   createDesktopState,
+  isDesktopRuntime,
+  persistedDesktopSnapshot,
+  setDesktopConfigured,
   setDesktopMode,
   createHomeStatePort,
   createUploadStatePort,
@@ -69,7 +72,7 @@ export function createHomeComposition({
   queryDeepSeekBalance: queryDeepSeekBalanceOverride = queryDeepSeekBalance,
   checkApiConnectivity: checkApiConnectivityOverride = null,
   saveDesktopConfig: saveDesktopConfigOverride = null,
-  initialDesktopMode = false,
+  initialDesktopMode = isDesktopRuntime(),
   fetchGlossary: fetchGlossaryOverride = fetchGlossaryApi,
   createGlossary: createGlossaryOverride = createGlossaryApi,
   updateGlossary: updateGlossaryOverride = updateGlossaryApi,
@@ -87,6 +90,9 @@ export function createHomeComposition({
   const legacyState = { ...createDeveloperState(), ...createDesktopState() };
   setDeveloperConfig(legacyState, loadPersistedDeveloperConfig());
   setDesktopMode(legacyState, initialDesktopMode);
+  if (initialDesktopMode) {
+    setDesktopConfigured(legacyState, Boolean(persistedDesktopSnapshot()?.firstRunCompleted));
+  }
 
   const homeStatePort = createHomeStatePort({}, { eventTarget: documentRef });
   const uploadStatePort = createUploadStatePort();

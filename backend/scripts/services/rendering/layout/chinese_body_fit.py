@@ -15,6 +15,8 @@ ZH_CHAR_RE = re.compile(
     r"\U0002f800-\U0002fa1f\U00030000-\U0003134f\U00031350-\U000323af]"
 )
 ASCII_WORD_RE = re.compile(r"[A-Za-z0-9]+(?:[-_./][A-Za-z0-9]+)*")
+FULLWIDTH_PUNCTUATION_RE = re.compile(r"[，。！？；：、（）【】《》“”‘’「」『』—…]")
+HALFWIDTH_PUNCTUATION_RE = re.compile(r"[,.!?;:()\[\]{}<>\"'\-]")
 PUNCTUATION_RE = re.compile(r"[，。！？；：、,.!?;:()\[\]{}<>《》“”‘’\"']")
 WHITESPACE_RE = re.compile(r"\s+")
 
@@ -24,10 +26,12 @@ class ChineseBodyFitConfig:
     chinese_char_width_em: float = 1.0
     ascii_char_width_em: float = 0.55
     punctuation_width_em: float = 0.62
+    fullwidth_punctuation_width_em: float = 0.95
+    halfwidth_punctuation_width_em: float = 0.38
     space_width_em: float = 0.32
     formula_base_width_em: float = 0.65
-    formula_char_width_em: float = 0.24
-    formula_max_width_em: float = 4.8
+    formula_char_width_em: float = 0.32
+    formula_max_width_em: float = 12.0
     formula_height_scale: float = 1.04
     line_width_safety: float = 0.98
     line_height_floor_em: float = 1.02
@@ -51,6 +55,7 @@ class _Token:
     text: str
     units: float
     formula: bool = False
+    newline: bool = False
 
 
 def _formula_lookup(formula_map: list[dict] | None) -> dict[str, str]:
@@ -124,10 +129,18 @@ def tokenize_chinese_body_text(
             tokens.append(_Token(word, max(0.8, len(word) * config.ascii_char_width_em)))
             continue
         for char in text_token.value:
-            if WHITESPACE_RE.match(char):
+            if char == "\n":
+                tokens.append(_Token("\n", 0.0, newline=True))
+            elif char == "\r":
+                continue
+            elif WHITESPACE_RE.match(char):
                 tokens.append(_Token(char, config.space_width_em))
             elif ZH_CHAR_RE.match(char):
                 tokens.append(_Token(char, config.chinese_char_width_em))
+            elif FULLWIDTH_PUNCTUATION_RE.match(char):
+                tokens.append(_Token(char, config.fullwidth_punctuation_width_em))
+            elif HALFWIDTH_PUNCTUATION_RE.match(char):
+                tokens.append(_Token(char, config.halfwidth_punctuation_width_em))
             elif PUNCTUATION_RE.match(char):
                 tokens.append(_Token(char, config.punctuation_width_em))
             else:
@@ -141,16 +154,27 @@ def estimate_chinese_body_lines(
     formula_map: list[dict] | None,
     font_size_pt: float,
     *,
+    first_line_indent_pt: float = 0.0,
     config: ChineseBodyFitConfig = ChineseBodyFitConfig(),
 ) -> tuple[int, int]:
     if bbox_width_pt <= 0 or font_size_pt <= 0:
         return 1, 0
     line_capacity_units = max(1.0, (bbox_width_pt * config.line_width_safety) / font_size_pt)
+    indent_units = min(
+        line_capacity_units * 0.5,
+        max(0.0, float(first_line_indent_pt or 0.0)) / font_size_pt,
+    )
     line_count = 1
     formula_line_count = 0
-    current_units = 0.0
+    current_units = indent_units
     current_has_formula = False
     for token in tokenize_chinese_body_text(text, formula_map, config=config):
+        if token.newline:
+            formula_line_count += 1 if current_has_formula else 0
+            line_count += 1
+            current_units = indent_units
+            current_has_formula = False
+            continue
         token_units = max(0.01, token.units)
         if current_units > 0 and current_units + token_units > line_capacity_units:
             formula_line_count += 1 if current_has_formula else 0
@@ -175,6 +199,7 @@ def estimate_chinese_body_height_pt(
     font_size_pt: float,
     leading_em: float,
     *,
+    first_line_indent_pt: float = 0.0,
     config: ChineseBodyFitConfig = ChineseBodyFitConfig(),
 ) -> ChineseBodyFitResult:
     formula_ratio = formula_unit_ratio(text, formula_map, config=config)
@@ -183,6 +208,7 @@ def estimate_chinese_body_height_pt(
         text,
         formula_map,
         font_size_pt,
+        first_line_indent_pt=first_line_indent_pt,
         config=config,
     )
     line_step = max(font_size_pt * config.line_height_floor_em, font_size_pt * (1.0 + leading_em))
@@ -208,6 +234,7 @@ def solve_chinese_body_font_size_pt(
     leading_em: float,
     min_font_size_pt: float,
     max_font_size_pt: float,
+    first_line_indent_pt: float = 0.0,
     config: ChineseBodyFitConfig = ChineseBodyFitConfig(),
 ) -> ChineseBodyFitResult:
     low = max(config.min_font_size_pt, min_font_size_pt)
@@ -218,6 +245,7 @@ def solve_chinese_body_font_size_pt(
         formula_map,
         low,
         leading_em,
+        first_line_indent_pt=first_line_indent_pt,
         config=config,
     )
     while high - low > config.search_precision_pt:
@@ -228,6 +256,7 @@ def solve_chinese_body_font_size_pt(
             formula_map,
             mid,
             leading_em,
+            first_line_indent_pt=first_line_indent_pt,
             config=config,
         )
         if candidate.estimated_height_pt <= bbox_height_pt:

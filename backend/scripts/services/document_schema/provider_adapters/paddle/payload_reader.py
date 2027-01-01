@@ -9,6 +9,7 @@ def iter_page_specs(payload: dict) -> list[NormalizedPageSpec]:
     layout_results = payload.get("layoutParsingResults") or []
     preprocessed_images = payload.get("preprocessedImages") or []
 
+    page_count = len(layout_results)
     page_specs: list[NormalizedPageSpec] = []
     for page_index, page_payload in enumerate(layout_results):
         page_meta = pages_meta[page_index] if page_index < len(pages_meta) else {}
@@ -23,6 +24,7 @@ def iter_page_specs(payload: dict) -> list[NormalizedPageSpec]:
                 page_index=page_index,
                 page_meta=page_meta if isinstance(page_meta, dict) else {},
                 preprocessed_image=preprocessed_images[page_index] if page_index < len(preprocessed_images) else "",
+                page_count=page_count,
             )
         )
     return page_specs

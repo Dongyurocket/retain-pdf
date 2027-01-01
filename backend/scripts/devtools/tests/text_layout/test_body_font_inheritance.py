@@ -114,10 +114,17 @@ class BodyFontInheritanceTests(unittest.TestCase):
         ]
 
         self.assertGreaterEqual(short_block.font_size_pt, min(anchor_fonts) - 0.9)
-        # Inherited short lines may overflow their OCR box; no binary fitting
-        # should shrink them back to the original small box.
-        self.assertFalse(short_block.fit_to_box)
-        self.assertEqual(short_block.fit_min_font_size_pt, 0.0)
+        # When an adjacent block sits right below (collision risk), Typst fitting
+        # stays active to prevent overlap while preserving the inherited font floor.
+        self.assertTrue(short_block.fit_to_box)
+        self.assertGreaterEqual(short_block.fit_min_font_size_pt, min(anchor_fonts) - 1.1)
+
+        # Without a colliding line directly underneath, inherited short lines
+        # skip binary fitting so they are not shrunk back to their tight OCR box.
+        non_colliding_blocks = build_render_blocks(items[:-1], page_width=430.0, page_height=655.0)
+        non_colliding_short = next(block for block in non_colliding_blocks if block.source_item_id == "short-body-line")
+        self.assertFalse(non_colliding_short.fit_to_box)
+        self.assertEqual(non_colliding_short.fit_min_font_size_pt, 0.0)
 
     def test_similar_body_fonts_unify_before_underfill_growth(self):
         items = [

@@ -148,6 +148,16 @@ export function createRuntimeFeatures({
     onReaderDialogClose: () => {},
     uploadStatePort,
     libraryEventPort,
+    findJobMetadata: (targetJobId: string) => {
+      const normalized = `${targetJobId || ""}`.trim();
+      if (!normalized) return null;
+      const snapshot = recentJobsStatePort.getSnapshot?.() as { items?: Array<Record<string, unknown>> } | null | undefined;
+      const items = Array.isArray(snapshot?.items) ? snapshot.items : [];
+      return items.find((row) => (
+        `${row?.job_id || ""}`.trim() === normalized
+        || `${row?.active_job_id || ""}`.trim() === normalized
+      )) || null;
+    },
     shellViewPort: jobRuntimeShellViewPort,
     jobPresentationPort: { normalizeJobPayload, isTerminalStatus, isJobTerminal },
   }) as JobRuntimeFeature;

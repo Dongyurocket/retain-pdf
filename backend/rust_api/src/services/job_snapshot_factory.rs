@@ -27,8 +27,11 @@ pub fn build_job_snapshot_in_memory(
     command_kind: JobCommandKind,
     init: JobInit,
 ) -> Result<(JobSnapshot, JobPaths), AppError> {
-    ResolvedJobSpec::validate_explicit_job_id(&request.runtime.job_id)
-        .map_err(AppError::bad_request)?;
+    ResolvedJobSpec::validate_explicit_job_id_for_workflow(
+        &request.runtime.job_id,
+        &request.workflow,
+    )
+    .map_err(AppError::bad_request)?;
     let job_id = request.job_id.clone();
     let provider_kind = parse_provider_kind(&request.ocr.provider);
     let job_paths = JobPaths::for_job(config.output_root, &job_id);
@@ -78,7 +81,14 @@ fn write_render_config_snapshot(
     job: &mut JobSnapshot,
     job_paths: &crate::storage_paths::JobPaths,
 ) -> Result<(), AppError> {
-    let path = job_paths.artifacts_dir.join("render_config.json");
+    write_render_config_snapshot_at_job_root(job, &job_paths.root)
+}
+
+pub(crate) fn write_render_config_snapshot_at_job_root(
+    job: &mut JobSnapshot,
+    job_root: &Path,
+) -> Result<(), AppError> {
+    let path = job_root.join("artifacts").join("render_config.json");
     let payload = serde_json::json!({
         "schema_version": "render_config.v1",
         "source": "rust_api_resolved_job_spec",

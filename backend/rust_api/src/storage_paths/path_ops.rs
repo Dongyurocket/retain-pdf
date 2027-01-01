@@ -152,6 +152,7 @@ pub fn normalize_job_artifacts_for_storage(
     normalize_optional_path(data_root, &mut artifacts.thumbnail_image_path)?;
     normalize_optional_path(data_root, &mut artifacts.summary)?;
     normalize_optional_path(data_root, &mut artifacts.render_config_json)?;
+    normalize_optional_path(data_root, &mut artifacts.events_jsonl)?;
     if let Some(diagnostics) = artifacts.ocr_provider_diagnostics.as_mut() {
         normalize_optional_path(data_root, &mut diagnostics.artifacts.provider_result_json)?;
         normalize_optional_path(data_root, &mut diagnostics.artifacts.provider_bundle_zip)?;
@@ -199,9 +200,12 @@ pub fn job_uses_legacy_path_storage(job: &JobSnapshot) -> bool {
         artifacts.provider_summary_json.as_deref(),
         artifacts.translations_dir.as_deref(),
         artifacts.output_pdf.as_deref(),
+        artifacts.previous_output_pdf.as_deref(),
         artifacts.cover_image_path.as_deref(),
         artifacts.thumbnail_image_path.as_deref(),
         artifacts.summary.as_deref(),
+        artifacts.render_config_json.as_deref(),
+        artifacts.events_jsonl.as_deref(),
     ];
     if top_level_paths
         .into_iter()
@@ -238,4 +242,32 @@ fn normalize_optional_path(data_root: &Path, slot: &mut Option<String>) -> Resul
     };
     *slot = Some(to_relative_data_path(data_root, Path::new(value))?);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_job_artifacts_includes_events_jsonl() {
+        let root = std::env::temp_dir().join(format!(
+            "rust-api-path-ops-events-{}",
+            fastrand::u64(..)
+        ));
+        let data_root = root.join("data");
+        std::fs::create_dir_all(&data_root).unwrap();
+        let abs_events = data_root.join("jobs/job-1/logs/pipeline_events.jsonl");
+
+        let mut artifacts = JobArtifacts {
+            events_jsonl: Some(abs_events.to_string_lossy().to_string()),
+            ..JobArtifacts::default()
+        };
+        normalize_job_artifacts_for_storage(&data_root, &mut artifacts).expect("normalize");
+        assert_eq!(
+            artifacts.events_jsonl.as_deref(),
+            Some("jobs/job-1/logs/pipeline_events.jsonl")
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

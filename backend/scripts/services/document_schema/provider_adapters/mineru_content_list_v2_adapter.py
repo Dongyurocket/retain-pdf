@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 
 from services.document_schema import default_block_derived
 from services.document_schema.providers import PROVIDER_MINERU_CONTENT_LIST_V2
+from services.document_schema.semantics import resolve_translate_academic_footnotes
 from services.document_schema.provider_adapters.common import build_block_record
 from services.document_schema.provider_adapters.common import build_document_record
 from services.document_schema.provider_adapters.common import build_line_records
@@ -18,11 +20,159 @@ from services.mineru.contracts import MINERU_CONTENT_LIST_V2_FILE_NAME
 TEXTUAL_BLOCK_TYPES = {
     "title",
     "paragraph",
+    "text",
+    "image_caption",
+    "table_caption",
+    "image_footnote",
+    "table_footnote",
+    "footnote",
+    "page_footnote",
+    "ref_text",
     "page_header",
     "page_footer",
     "page_number",
     "page_aside_text",
 }
+
+
+@dataclass(frozen=True)
+class _ContentListV2RoleRule:
+    layout_role: str = "unknown"
+    semantic_role: str = "unknown"
+    structure_role: str = ""
+    translate: bool = False
+    translate_reason: str = ""
+
+
+_CONTENT_LIST_V2_ROLE_BY_SUBTYPE: dict[str, _ContentListV2RoleRule] = {
+    "title": _ContentListV2RoleRule(
+        layout_role="title",
+        semantic_role="unknown",
+        structure_role="title",
+        translate=True,
+        translate_reason="provider_title_candidate",
+    ),
+    "body": _ContentListV2RoleRule(
+        layout_role="paragraph",
+        semantic_role="body",
+        structure_role="body",
+        translate=True,
+        translate_reason="provider_body_whitelist:body",
+    ),
+    "image_caption": _ContentListV2RoleRule(
+        layout_role="caption",
+        semantic_role="unknown",
+        structure_role="image_caption",
+        translate=True,
+        translate_reason="provider_caption_whitelist:image_caption",
+    ),
+    "table_caption": _ContentListV2RoleRule(
+        layout_role="caption",
+        semantic_role="unknown",
+        structure_role="table_caption",
+        translate=True,
+        translate_reason="provider_caption_whitelist:table_caption",
+    ),
+    "image_footnote": _ContentListV2RoleRule(
+        layout_role="footnote",
+        semantic_role="unknown",
+        structure_role="footnote",
+        translate=True,
+        translate_reason="provider_footnote_whitelist:image_footnote",
+    ),
+    "table_footnote": _ContentListV2RoleRule(
+        layout_role="footnote",
+        semantic_role="unknown",
+        structure_role="footnote",
+        translate=True,
+        translate_reason="provider_footnote_whitelist:table_footnote",
+    ),
+    "footnote": _ContentListV2RoleRule(
+        layout_role="footnote",
+        semantic_role="metadata",
+        structure_role="footnote",
+        translate=False,
+        translate_reason="provider_non_body:footnote",
+    ),
+    "reference_entry": _ContentListV2RoleRule(
+        layout_role="unknown",
+        semantic_role="reference",
+        structure_role="reference_entry",
+        translate=False,
+        translate_reason="provider_non_body:reference_entry",
+    ),
+    "header": _ContentListV2RoleRule(
+        layout_role="header",
+        semantic_role="metadata",
+        structure_role="metadata",
+        translate=False,
+        translate_reason="provider_non_body:header",
+    ),
+    "footer": _ContentListV2RoleRule(
+        layout_role="footer",
+        semantic_role="metadata",
+        structure_role="metadata",
+        translate=False,
+        translate_reason="provider_non_body:footer",
+    ),
+    "page_number": _ContentListV2RoleRule(
+        layout_role="page_number",
+        semantic_role="metadata",
+        structure_role="metadata",
+        translate=False,
+        translate_reason="provider_non_body:page_number",
+    ),
+    "metadata": _ContentListV2RoleRule(
+        layout_role="unknown",
+        semantic_role="metadata",
+        structure_role="metadata",
+        translate=False,
+        translate_reason="provider_non_body:metadata",
+    ),
+}
+
+
+def _content_list_v2_role_rule(
+    *,
+    raw_type: str,
+    block_type: str,
+    sub_type: str,
+    translate_academic_footnotes: bool = False,
+) -> _ContentListV2RoleRule:
+    if block_type != "text":
+        return _ContentListV2RoleRule(
+            translate=False,
+            translate_reason=f"provider_non_text:{block_type or 'unknown'}",
+        )
+    if sub_type == "footnote" and translate_academic_footnotes:
+        return _ContentListV2RoleRule(
+            layout_role="footnote",
+            semantic_role="body",
+            structure_role="footnote",
+            translate=True,
+            translate_reason="provider_academic_footnote_enabled",
+        )
+    rule = _CONTENT_LIST_V2_ROLE_BY_SUBTYPE.get(sub_type)
+    if rule is not None:
+        return rule
+    return _ContentListV2RoleRule(
+        translate=False,
+        translate_reason=f"provider_non_body:{sub_type or raw_type.strip().lower() or 'unknown'}",
+    )
+
+
+def _caption_tags_and_derived(raw_type: str) -> tuple[list[str], dict]:
+    normalized = raw_type.strip().lower()
+    if normalized not in {"image_caption", "table_caption", "image_footnote", "table_footnote"}:
+        return [], default_block_derived()
+    return (
+        ["caption", normalized],
+        {
+            "role": "caption",
+            "by": "provider_rule",
+            "confidence": 0.98,
+        },
+    )
 
 
 def looks_like_mineru_content_list_v2(payload: dict | list) -> bool:
@@ -44,8 +194,18 @@ def build_mineru_content_list_v2_document(
     document_id: str,
     source_json_path: Path,
     provider_version: str,
+    *,
+    translate_academic_footnotes: bool | None = None,
 ) -> dict:
-    pages = [build_page_spec(page, page_idx=page_idx) for page_idx, page in enumerate(payload)]
+    allow_academic_footnotes = resolve_translate_academic_footnotes(translate_academic_footnotes)
+    pages = [
+        build_page_spec(
+            page,
+            page_idx=page_idx,
+            translate_academic_footnotes=allow_academic_footnotes,
+        )
+        for page_idx, page in enumerate(payload)
+    ]
     return build_document_record(
         document_id=document_id,
         provider=PROVIDER_MINERU_CONTENT_LIST_V2,
@@ -60,12 +220,24 @@ def build_mineru_content_list_v2_document(
 MINERU_CONTENT_LIST_V2_NORMALIZED_CANVAS_SIZE = 1000.0
 
 
-def build_page_spec(page: list, *, page_idx: int) -> dict:
+def build_page_spec(
+    page: list,
+    *,
+    page_idx: int,
+    translate_academic_footnotes: bool = False,
+) -> dict:
     blocks = []
     x1_max = 0.0
     y1_max = 0.0
     for order, block in enumerate(page or []):
-        record = build_block_record(build_block_spec(block, page_idx=page_idx, order=order))
+        record = build_block_record(
+            build_block_spec(
+                block,
+                page_idx=page_idx,
+                order=order,
+                translate_academic_footnotes=translate_academic_footnotes,
+            )
+        )
         blocks.append(record)
         bbox = record["bbox"]
         if len(bbox) == 4:
@@ -85,20 +257,47 @@ def build_page_spec(page: list, *, page_idx: int) -> dict:
     }
 
 
-def build_block_spec(block: dict, *, page_idx: int, order: int) -> dict:
+def build_block_spec(
+    block: dict,
+    *,
+    page_idx: int,
+    order: int,
+    translate_academic_footnotes: bool = False,
+) -> dict:
     raw_type = str(block.get("type", "") or "")
+    content = block.get("content") or {}
+    raw_sub_type = str(
+        block.get("sub_type", "")
+        or (content.get("list_type", "") if isinstance(content, dict) else "")
+        or ""
+    )
     bbox = normalize_bbox(block.get("bbox"))
-    block_type, sub_type = map_block_kind(raw_type)
+    block_type, sub_type = map_block_kind(raw_type, raw_sub_type=raw_sub_type)
+    role_rule = _content_list_v2_role_rule(
+        raw_type=raw_type,
+        block_type=block_type,
+        sub_type=sub_type,
+        translate_academic_footnotes=translate_academic_footnotes,
+    )
     lines, segments, text = extract_text_structure(block)
     explicit_line_texts = [line.strip() for line in text.splitlines() if line.strip()]
     line_texts = explicit_line_texts if len(explicit_line_texts) >= 2 else line_texts_from_lines(lines)
     text_flow = classify_text_flow(text=text, lines=lines)
+    tags, derived = _caption_tags_and_derived(raw_type)
+    policy = {
+        "translate": role_rule.translate,
+        "translate_reason": role_rule.translate_reason,
+    }
     return {
         "block_id": f"p{page_idx + 1:03d}-b{order:04d}",
         "page_index": page_idx,
         "order": order,
         "block_type": block_type,
         "sub_type": sub_type,
+        "layout_role": role_rule.layout_role,
+        "semantic_role": role_rule.semantic_role,
+        "structure_role": role_rule.structure_role,
+        "policy": policy,
         "bbox": bbox,
         "content": {
             "kind": block_type,
@@ -108,41 +307,63 @@ def build_block_spec(block: dict, *, page_idx: int, order: int) -> dict:
         "text": text,
         "lines": lines,
         "segments": segments,
-        "tags": [],
-        "derived": default_block_derived(),
+        "tags": tags,
+        "derived": derived,
         "metadata": {
-            "raw_sub_type": "",
+            "raw_sub_type": raw_sub_type,
             "parent_block_id": "",
+            "structure_role": role_rule.structure_role,
+            "layout_role": role_rule.layout_role,
+            "semantic_role": role_rule.semantic_role,
+            "policy_translate": bool(policy["translate"]),
         },
         "source": {
             "provider": PROVIDER_MINERU_CONTENT_LIST_V2,
             "raw_page_index": page_idx,
             "raw_type": raw_type,
-            "raw_sub_type": "",
+            "raw_sub_type": raw_sub_type,
             "raw_bbox": bbox,
             "raw_text_excerpt": text[:200],
         },
     }
 
 
-def map_block_kind(raw_type: str) -> tuple[str, str]:
-    if raw_type == "title":
+def map_block_kind(raw_type: str, *, raw_sub_type: str = "") -> tuple[str, str]:
+    normalized_raw = raw_type.strip().lower()
+    normalized_sub = raw_sub_type.strip().lower()
+    if normalized_raw == "ref_text" or normalized_sub == "ref_text":
+        return "text", "reference_entry"
+    if normalized_raw == "title":
         return "text", "title"
-    if raw_type in {"paragraph", "page_aside_text", "list"}:
+    if normalized_raw == "image_caption":
+        return "text", "image_caption"
+    if normalized_raw == "table_caption":
+        return "text", "table_caption"
+    if normalized_raw == "image_footnote":
+        return "text", "image_footnote"
+    if normalized_raw == "table_footnote":
+        return "text", "table_footnote"
+    if normalized_raw in {"footnote", "page_footnote"}:
+        return "text", "footnote"
+    if normalized_raw == "page_aside_text":
+        return "text", "metadata"
+    if normalized_raw in {"paragraph", "text", "list"}:
         return "text", "body"
-    if raw_type == "page_header":
+    if normalized_raw == "page_header":
         return "text", "header"
-    if raw_type == "page_footer":
+    if normalized_raw == "page_footer":
         return "text", "footer"
-    if raw_type == "page_number":
+    if normalized_raw == "page_number":
         return "text", "page_number"
-    if raw_type == "image":
+    if normalized_raw == "image":
         return "image", "figure"
+    if normalized_raw == "table":
+        return "table", "table_body"
     return "unknown", ""
 
 
 def extract_text_structure(block: dict) -> tuple[list[dict], list[dict], str]:
-    raw_type = str(block.get("type", "") or "")
+    raw_type = str(block.get("type", "") or "").strip().lower()
     if raw_type == "list":
         items = (((block.get("content") or {}).get("list_items")) or [])
         segments = []
@@ -158,12 +379,28 @@ def extract_text_structure(block: dict) -> tuple[list[dict], list[dict], str]:
     key_map = {
         "title": "title_content",
         "paragraph": "paragraph_content",
+        "text": "text_content",
+        "image_caption": "image_caption_content",
+        "table_caption": "table_caption_content",
+        "image_footnote": "image_footnote_content",
+        "table_footnote": "table_footnote_content",
+        "footnote": "footnote_content",
+        "page_footnote": "page_footnote_content",
+        "ref_text": "ref_text_content",
         "page_header": "page_header_content",
         "page_footer": "page_footer_content",
         "page_number": "page_number_content",
         "page_aside_text": "page_aside_text_content",
     }
-    raw_segments = content.get(key_map.get(raw_type, ""), []) if raw_type in TEXTUAL_BLOCK_TYPES else []
+    raw_segments = []
+    if raw_type in TEXTUAL_BLOCK_TYPES and isinstance(content, dict):
+        primary_key = key_map.get(raw_type, "")
+        raw_segments = (
+            content.get(primary_key)
+            or content.get("paragraph_content")
+            or content.get("text_content")
+            or []
+        )
     segments = normalize_segments(raw_segments)
     text = " ".join(seg["text"] for seg in segments if seg["text"]).strip()
     line_bbox = normalize_bbox(block.get("bbox"))

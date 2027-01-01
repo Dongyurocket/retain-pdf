@@ -160,12 +160,29 @@ def build_render_source_pdf(
                 | bbox_text_result.strip_no_effect_page_indices
             )
             source_text_precleaned_page_indices = bbox_text_result.changed_page_indices
+            cid_fallback_pages = getattr(bbox_text_result, "cid_cover_fallback_page_indices", frozenset())
+            cid_fallback_items = (
+                bbox_text_result.candidates.uncovered_unsafe_vector_item_ids
+                if bbox_text_result.candidates is not None
+                else frozenset()
+            )
+            unmatched_cid_pages = frozenset(
+                page_idx
+                for page_idx in cid_fallback_pages
+                if not any(
+                    str(item.get("item_id") or "").strip() in cid_fallback_items
+                    for item in (translated_pages.get(page_idx) or [])
+                )
+            )
             source_cleanup_cover_fallback_page_indices = (
-                bbox_text_result.skipped_complex_page_indices
-                | bbox_text_result.skipped_visual_background_page_indices
-                | bbox_text_result.skipped_form_xobject_page_indices
-                | bbox_text_result.strip_no_effect_page_indices
-            ) - bbox_text_result.changed_page_indices
+                (
+                    bbox_text_result.skipped_complex_page_indices
+                    | bbox_text_result.skipped_visual_background_page_indices
+                    | bbox_text_result.skipped_form_xobject_page_indices
+                    | bbox_text_result.strip_no_effect_page_indices
+                )
+                - bbox_text_result.changed_page_indices
+            ) | unmatched_cid_pages
             bbox_text_strip_candidates = bbox_text_result.candidates
             if bbox_text_result.changed and bbox_text_result.output_pdf_path is not None:
                 render_source_path = bbox_text_result.output_pdf_path

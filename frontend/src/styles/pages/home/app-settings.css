@@ -438,7 +438,7 @@
 }
 
 .mcp-mono-value {
-  font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+  font-family: var(--font-mono);
   color: var(--ink) !important;
   overflow-wrap: anywhere;
 }
@@ -494,7 +494,7 @@
 .mcp-config-preview pre {
   margin: 0;
   color: var(--ink);
-  font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+  font-family: var(--font-mono);
   font-size: 12px;
   line-height: 1.55;
   white-space: pre-wrap;

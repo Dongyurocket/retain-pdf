@@ -16,11 +16,15 @@ import {
   ALLOWLISTED_TRANSLATION_CREDENTIAL_REF,
   DEFAULT_API_BASE,
   DEFAULT_DESKTOP_API_KEY,
+  candidateApiBases,
   createSettings,
+  discoverApiBase,
+  isLoopbackApiBase,
   loadSettings,
   redactSecrets,
   rejectSafeStorageValue,
   runtimePortsFiles,
+  tryLaunchDesktopApp,
 } from "../src/config.mjs";
 import { listMatchingFiles } from "../src/helpers.mjs";
 import { PermissionDeniedError } from "../src/permissions.mjs";
@@ -351,17 +355,18 @@ test("3. Zero-config discovery prefers RetainPDF Lite runtime-ports.json with Cl
     ["retain-pdf-lite-desktop", "RetainPDF Lite", "retain-pdf-desktop", "RetainPDF"],
   );
 
+  const srv1HealthAuthHeaders = [];
   const srv1 = await startMockServer(({ req, res, url }) => {
     if (url.pathname === "/health") {
-      assert.equal(req.headers["x-api-key"], DEFAULT_DESKTOP_API_KEY);
-      return sendJson(res, 200, { code: 0, data: { status: "up", server: "srv1-lite" } });
+      srv1HealthAuthHeaders.push(req.headers["x-api-key"] || "");
+      return sendJson(res, 200, { code: 0, data: { status: "up", edition: "lite", server: "srv1-lite" } });
     }
     return sendJson(res, 404, { code: 40400, message: "not found" });
   });
 
   const srv2 = await startMockServer(({ res, url }) => {
     if (url.pathname === "/health") {
-      return sendJson(res, 200, { code: 0, data: { status: "up", server: "srv2-classic" } });
+      return sendJson(res, 200, { code: 0, data: { status: "up", edition: "classic", server: "srv2-classic" } });
     }
     return sendJson(res, 404, { code: 40400, message: "not found" });
   });
@@ -384,6 +389,8 @@ test("3. Zero-config discovery prefers RetainPDF Lite runtime-ports.json with Cl
 
     const settings = await loadSettings([], { discoverNow: true, env: dualEnv });
     assert.equal(settings.apiBase, srv1.baseUrl);
+    // Keyless discovery probe must NOT send X-API-Key to /health before verifying identity.
+    assert.deepEqual(srv1HealthAuthHeaders, [""]);
     assert.equal(settings.apiKey, DEFAULT_DESKTOP_API_KEY);
     assert.equal(settings.apiBaseAuto, true);
     assert.equal(settings.permissionProfile, "full");
@@ -1148,6 +1155,250 @@ print(json.dumps(out))
     );
   } finally {
     await mock.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("11. Keyless discovery rejects non-loopback, dead PID, and wrong /health identity; action='rerun' docs accurate", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "retainpdf-mcp-sec-"));
+  const portsFile = path.join(tmpDir, "runtime-ports.json");
+  try {
+    // 1. Loopback filter
+    assert.equal(isLoopbackApiBase("http://127.0.0.1:41000"), true);
+    assert.equal(isLoopbackApiBase("http://localhost:41000"), true);
+    assert.equal(isLoopbackApiBase("http://[::1]:41000"), true);
+    assert.equal(isLoopbackApiBase("http://evil.example.com:41000"), false);
+
+    // 2. Non-loopback candidate in runtime-ports.json is ignored
+    fs.writeFileSync(
+      portsFile,
+      JSON.stringify({ version: 1, api_base: "http://evil.example.com:41000" }),
+      "utf8",
+    );
+    assert.equal(
+      candidateApiBases({ RETAINPDF_RUNTIME_PORTS_FILE: portsFile }).includes(
+        "http://evil.example.com:41000",
+      ),
+      false,
+    );
+
+    // 3. Dead PID candidate in runtime-ports.json is ignored
+    fs.writeFileSync(
+      portsFile,
+      JSON.stringify({ version: 1, api_base: "http://127.0.0.1:41995", pid: 99999999 }),
+      "utf8",
+    );
+    assert.equal(
+      candidateApiBases({ RETAINPDF_RUNTIME_PORTS_FILE: portsFile }).includes(
+        "http://127.0.0.1:41995",
+      ),
+      false,
+    );
+
+    // 4. Keyless /health rejects non-RetainPDF 200 OK JSON (including generic {"status":"ok"}) and never transmits X-API-Key
+    const fakeSrv = await startMockServer(({ req, res, url }) => {
+      assert.equal(req.headers["x-api-key"], undefined);
+      if (url.pathname === "/health") {
+        return sendJson(res, 200, { status: "ok" });
+      }
+      return sendJson(res, 404, {});
+    });
+    try {
+      fs.writeFileSync(
+        portsFile,
+        JSON.stringify({ version: 1, api_base: fakeSrv.baseUrl, pid: process.pid }),
+        "utf8",
+      );
+      const discovered = await discoverApiBase("super-secret-api-key", {
+        env: { RETAINPDF_RUNTIME_PORTS_FILE: portsFile },
+        fetchFn: async (url, init) => {
+          assert.equal(init?.headers?.["X-API-Key"], undefined);
+          if (String(url).startsWith(fakeSrv.baseUrl)) {
+            return globalThis.fetch(url, init);
+          }
+          throw new Error("refused");
+        },
+      });
+      assert.equal(discovered, null);
+    } finally {
+      await fakeSrv.close();
+    }
+
+    // 4b. P0-09 counterexample: when ALL auto-discovery candidates fail (including 41000
+    // returning non-RetainPDF {"status":"ok"}), client stays unverified and sends ZERO
+    // requests carrying X-API-Key to 41000 (or anywhere else).
+    {
+      const seenRequests = [];
+      const mockFetch = async (url, init = {}) => {
+        const headers = init?.headers || {};
+        seenRequests.push({ url: String(url), apiKey: headers["X-API-Key"] || headers["x-api-key"] || null });
+        if (String(url).endsWith("/health")) {
+          return new Response(JSON.stringify({ status: "ok" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({ code: 0, data: {} }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      };
+      const autoSettings = await loadSettings([], {
+        discoverNow: true,
+        env: { RETAINPDF_API_KEY: "top-secret-key-41000" },
+        fetchFn: mockFetch,
+      });
+      assert.equal(autoSettings.apiBaseAuto, true);
+      assert.equal(autoSettings.apiBase, "");
+
+      const autoClient = new RetainPdfClient(autoSettings, {
+        fetchFn: mockFetch,
+        env: { RETAINPDF_API_KEY: "top-secret-key-41000" },
+      });
+      await assert.rejects(
+        () => autoClient.getCapabilities(),
+        (err) => err instanceof RetainPdfApiError && err.errorCode === "desktop_unreachable",
+      );
+      const authHits = seenRequests.filter((r) => Boolean(r.apiKey));
+      assert.deepEqual(
+        authHits,
+        [],
+        `Unverified auto-discovery must NEVER send X-API-Key to 41000: ${JSON.stringify(seenRequests)}`,
+      );
+
+      // Explicit RETAINPDF_API_BASE continues to connect directly without discovery blocking.
+      const explicitHits = [];
+      const explicitSettings = await loadSettings([], {
+        discoverNow: true,
+        env: {
+          RETAINPDF_API_BASE: "http://127.0.0.1:41999",
+          RETAINPDF_API_KEY: "explicit-key",
+        },
+        fetchFn: mockFetch,
+      });
+      assert.equal(explicitSettings.apiBaseAuto, false);
+      assert.equal(explicitSettings.apiBase, "http://127.0.0.1:41999");
+      const explicitClient = new RetainPdfClient(explicitSettings, {
+        fetchFn: async (url, init = {}) => {
+          explicitHits.push({ url: String(url), apiKey: init?.headers?.["X-API-Key"] || null });
+          return new Response(JSON.stringify({ code: 0, data: { ok: true } }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        },
+      });
+      const caps = await explicitClient.getCapabilities();
+      assert.deepEqual(caps, { ok: true });
+      assert.equal(explicitHits.length, 1);
+      assert.equal(explicitHits[0].url, "http://127.0.0.1:41999/api/v1/capabilities");
+      assert.equal(explicitHits[0].apiKey, "explicit-key");
+    }
+
+    // 5. tryLaunchDesktopApp default wait is >= 45s (source check) and action='rerun' docs explain checkpoint semantics
+    assert.match(tryLaunchDesktopApp.toString(), /waitSeconds\s*=\s*45/);
+    const { server } = createServer(createSettings({ apiBase: DEFAULT_API_BASE, apiKey: "k" }));
+    const rerunTool = server._tools.get("retainpdf_resume_or_rerun_job");
+    assert.ok(rerunTool, "retainpdf_resume_or_rerun_job tool must exist");
+    assert.ok(
+      rerunTool.description.includes("checkpoint") && rerunTool.description.includes("retainpdf_retry_stage"),
+      `unexpected rerun description: ${rerunTool.description}`,
+    );
+
+    // 6. P0-09 Codex counterexamples:
+    //    (a) Reject generic /health payloads such as {"status":"ok","db":"ok"} and {"status":"up","queue_depth":0}.
+    for (const fakePayload of [
+      { status: "ok", db: "ok" },
+      { status: "up", db: "ok" },
+      { status: "up", queue_depth: 0 },
+      { status: "up", db: "ok", queue_depth: 0 },
+      { status: "ok", edition: "lite" },
+    ]) {
+      const discovered = await discoverApiBase("secret-k", {
+        env: {},
+        fetchFn: async () =>
+          new Response(JSON.stringify(fakePayload), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+      });
+      assert.equal(
+        discovered,
+        null,
+        `Over-broad /health payload must be rejected: ${JSON.stringify(fakePayload)}`,
+      );
+    }
+
+    //    (b) Initial discovery succeeds -> transport failure -> rediscovery fails ->
+    //        next business call sends ZERO requests carrying X-API-Key!
+    {
+      let backendAlive = true;
+      const recordedCalls = [];
+      const lifecycleFetch = async (url, init = {}) => {
+        const u = String(url);
+        const headers = init?.headers || {};
+        const apiKey = headers["X-API-Key"] || headers["x-api-key"] || null;
+        recordedCalls.push({ url: u, apiKey });
+        if (u.endsWith("/health")) {
+          if (backendAlive) {
+            return new Response(
+              JSON.stringify({ code: 0, data: { status: "up", edition: "lite", db: "ok", queue_depth: 0, running_jobs: 0 } }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          return new Response(JSON.stringify({ status: "ok", db: "ok" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (!backendAlive) {
+          const err = new TypeError("fetch failed");
+          err.code = "ECONNREFUSED";
+          throw err;
+        }
+        return new Response(JSON.stringify({ code: 0, data: { ok: true } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      };
+
+      const settings = await loadSettings([], {
+        discoverNow: true,
+        env: { RETAINPDF_API_KEY: "lifecycle-secret-key" },
+        fetchFn: lifecycleFetch,
+      });
+      assert.equal(settings.apiBaseAuto, true);
+      assert.equal(settings.apiBase, DEFAULT_API_BASE);
+
+      const client = new RetainPdfClient(settings, {
+        fetchFn: lifecycleFetch,
+        env: { RETAINPDF_API_KEY: "lifecycle-secret-key" },
+      });
+      const firstCaps = await client.getCapabilities();
+      assert.deepEqual(firstCaps, { ok: true });
+
+      // Simulate backend dying and another service taking over port 41000 with generic /health.
+      backendAlive = false;
+      await assert.rejects(
+        () => client.getCapabilities({ refresh: true }),
+        (err) => err instanceof RetainPdfApiError && err.errorCode === "desktop_unreachable",
+      );
+      assert.equal(client.activeApiBase, "", "failed rediscovery must leave activeApiBase empty");
+
+      // Next business call MUST NOT fall back to old 41000 or transmit X-API-Key!
+      const callsBeforeNext = recordedCalls.length;
+      await assert.rejects(
+        () => client.getCapabilities(),
+        (err) => err instanceof RetainPdfApiError && err.errorCode === "desktop_unreachable",
+      );
+      const nextCalls = recordedCalls.slice(callsBeforeNext);
+      const nextAuthCalls = nextCalls.filter((c) => Boolean(c.apiKey));
+      assert.deepEqual(
+        nextAuthCalls,
+        [],
+        `After failed rediscovery, next call must send 0 authenticated requests: ${JSON.stringify(nextCalls)}`,
+      );
+    }
+  } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

@@ -17,9 +17,34 @@
   gap: 12px;
   padding: 20px 22px;
   border: 1px solid var(--line);
-  border-radius: 28px;
+  border-radius: var(--panel-radius);
   background: var(--paper);
   box-shadow: 0 12px 32px color-mix(in srgb, var(--shadow-color) 5%, transparent);
+}
+
+.detail-page .detail-back-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.detail-page .detail-back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px 4px 6px;
+  border-radius: var(--btn-radius);
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.detail-page .detail-back-link:hover {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  color: var(--ink);
 }
 
 .detail-page .detail-hero-top {
@@ -63,7 +88,7 @@
 .detail-page .detail-card {
   padding: 18px 18px 16px;
   border: 1px solid var(--line);
-  border-radius: 24px;
+  border-radius: var(--panel-radius);
   background: var(--paper);
   box-shadow: 0 8px 24px color-mix(in srgb, var(--shadow-color) 4%, transparent);
 }
@@ -176,7 +201,7 @@
 }
 
 .detail-page .detail-debug-label {
-  font-family: SF Mono, JetBrains Mono, monospace;
+  font-family: var(--font-mono);
   font-size: 12px;
   color: var(--muted);
   word-break: break-word;
@@ -184,7 +209,7 @@
 
 .detail-page .detail-debug-value {
   margin: 0;
-  font-family: SF Mono, JetBrains Mono, monospace;
+  font-family: var(--font-mono);
   font-size: 12px;
   line-height: 1.6;
   color: var(--ink);
@@ -192,14 +217,52 @@
   overflow-wrap: anywhere;
 }
 
+@media (max-width: 960px) {
+  .detail-page {
+    width: min(1120px, calc(100vw - 24px));
+  }
+
+  .detail-page .detail-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .detail-page .detail-hero-top {
+    flex-wrap: wrap;
+  }
+}
+
 @media (max-width: 720px) {
+  .detail-page {
+    width: calc(100vw - 20px);
+    padding: 14px 0 32px;
+  }
+
+  .detail-page .detail-hero {
+    padding: 16px;
+  }
+
   .detail-page .detail-hero-top,
-  .detail-page .detail-task-actions {
+  .detail-page .detail-task-actions,
+  .detail-page .detail-trigger-head {
     align-items: flex-start;
     flex-direction: column;
   }
 
   .detail-page .detail-grid {
     grid-template-columns: 1fr;
+  }
+
+  .detail-page .detail-meta-row {
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .detail-page .detail-meta-row .value {
+    text-align: left;
+  }
+
+  .detail-page .detail-debug-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
   }
 }

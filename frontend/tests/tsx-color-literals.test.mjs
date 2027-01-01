@@ -3,10 +3,10 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 
-// TSX/JSX 主题盲颜色棘轮门禁——css-color-literals 的姊妹篇,补上它的盲区:
-// className 里的 bg-white/text-black 等 Tailwind 工具类、任意值 [rgba(...)]、
-// 内联 style 字面色,CSS 棘轮(只扫 src/styles)全都看不见,night/装饰主题下
-// 这些颜色不跟随换肤(图书馆改版曾因此积累 30+ 处)。
+// TSX/TS/JSX 主题盲颜色棘轮门禁——css-color-literals 的姊妹篇,补上它的盲区:
+// className 或辅助函数(.ts)里的 bg-white/text-black 等 Tailwind 工具类、
+// 任意值 [rgba(...)]、内联 style 字面色,CSS 棘轮(只扫 src/styles)全都看不见,
+// night/装饰主题下这些颜色不跟随换肤(图书馆改版曾因此积累 30+ 处)。
 //
 // 规则同款:每文件命中数只许 ≤ baseline,新文件必须为 0;
 // 收敛后 UPDATE_TSX_COLOR_BASELINE=1 npm test 拧紧。
@@ -36,7 +36,7 @@ function walk(dir, out = []) {
     if (EXEMPT.some((e) => full === e || full.startsWith(`${e}/`))) continue;
     if (statSync(full).isDirectory()) {
       walk(full, out);
-    } else if (/\.(?:tsx|jsx)$/.test(name)) {
+    } else if (/\.(?:tsx?|jsx?)$/.test(name)) {
       out.push(full);
     }
   }

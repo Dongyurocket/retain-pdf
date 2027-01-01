@@ -24,6 +24,8 @@ pub struct JobRecord {
     pub finished_at: Option<String>,
     pub upload_id: Option<String>,
     pub pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid_created_at: Option<u64>,
     pub command: Vec<String>,
     pub request_payload: ResolvedJobSpec,
     pub error: Option<String>,
@@ -95,6 +97,7 @@ impl JobSnapshot {
                 finished_at: None,
                 upload_id: Some(request_payload.source.upload_id.clone()),
                 pid: None,
+                pid_created_at: None,
                 command,
                 request_payload,
                 error: None,

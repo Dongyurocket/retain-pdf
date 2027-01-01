@@ -90,12 +90,13 @@ pub fn patch_document_view(
     patch_document(deps, document_id, payload, base_url)
 }
 
-pub fn delete_document_view(
+pub async fn delete_document_view(
     deps: &LibraryDeps<'_>,
+    jobs: &JobsFacade<'_>,
     document_id: &str,
     force: bool,
 ) -> Result<DocumentDeleteResultView, AppError> {
-    delete_document(deps, document_id, force)
+    delete_document(deps, jobs, document_id, force).await
 }
 
 // --- media ---

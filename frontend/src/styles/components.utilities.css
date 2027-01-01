@@ -141,6 +141,6 @@
 
 
 @utility mono {
-  font-family: 'SF Mono', 'JetBrains Mono', monospace;
+  font-family: var(--font-mono);
   word-break: break-all;
 }

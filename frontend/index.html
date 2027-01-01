@@ -3,15 +3,25 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <script>
+      try {
+        var t = (localStorage.getItem("retainpdf.theme") || "classic").trim();
+        var g = { classic: "light", jiangnan: "accent", mojia: "accent", seacliff: "accent", night: "dark" };
+        var id = g[t] ? t : "classic";
+        document.documentElement.dataset.theme = id;
+        document.documentElement.dataset.themeGroup = g[id];
+        document.documentElement.classList.toggle("theme-dark", g[id] === "dark");
+      } catch (e) {}
+    </script>
     <title>RetainPDF Lite</title>
     <link rel="icon" type="image/svg+xml" href="./src/assets/RetainPDF-logo.svg" />
     <link rel="shortcut icon" href="./src/assets/RetainPDF-logo.svg" />
-    <link rel="stylesheet" href="./dist/css/home.css?v=fecd3b4698" />
+    <link rel="stylesheet" href="./dist/css/home.css?v=31c7527730" />
     <script src="./runtime-config.js"></script>
     <script src="./runtime-config.local.js"></script>
   </head>
   <body>
     <div id="home-root"></div>
-    <script type="module" src="./dist/app.bundle.js?v=26dd5c457c"></script>
+    <script type="module" src="./dist/app.bundle.js?v=5d7473bec0"></script>
   </body>
 </html>

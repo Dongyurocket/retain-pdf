@@ -49,6 +49,7 @@ export function mountJobRuntimeFeature({
   onReaderDialogClose,
   uploadStatePort,
   libraryEventPort,
+  findJobMetadata,
   jobEventsResource = createJobEventsResource({ fetchJobEvents, apiPrefix }),
   pollingPort = createRuntimePollingStatePort(state),
   currentJobPort = createCurrentJobStatePort(state),
@@ -194,15 +195,35 @@ export function mountJobRuntimeFeature({
     attempt(0);
   }
 
+  function isActivePolling() {
+    const trackedJobId = `${currentJobPort.jobId?.() || pollingPort.getSnapshot?.().jobId || ""}`.trim();
+    if (!trackedJobId) {
+      return false;
+    }
+    const snapshot = currentJobPort.snapshot?.() as Record<string, unknown> | null | undefined;
+    const status = `${snapshot?.status || ""}`.trim().toLowerCase();
+    if (status && isTerminalStatus(status)) {
+      return false;
+    }
+    if (typeof pollingPort.hasActiveTimer === "function" && pollingPort.hasActiveTimer()) {
+      return true;
+    }
+    return status === "running" || status === "queued" || status === "pending";
+  }
+
   /**
    * @param {string} jobId
    * @param {{
    *   silent?: boolean,
    *   publishLibrary?: boolean,
    *   showWorkflow?: boolean,
+   *   preserveBackgroundPolling?: boolean,
+   *   preserveActiveJobId?: boolean,
    * }} [options]
    * - silent: 详情 Tab 等嵌入进度；不抬主工作流区、不广播 create、运行中不刷库
    * - publishLibrary / showWorkflow: 默认跟随 !silent
+   * - preserveBackgroundPolling: 若后台已有其他运行中任务正在轮询，不中断也不覆盖 activeJobId
+   * - preserveActiveJobId: 不覆写 sessionStorage 中的活跃任务 ID（适合打开历史/已完成书）
    */
   function startPolling(
     jobId: string,
@@ -210,10 +231,23 @@ export function mountJobRuntimeFeature({
       silent?: boolean;
       publishLibrary?: boolean;
       showWorkflow?: boolean;
+      preserveBackgroundPolling?: boolean;
+      preserveActiveJobId?: boolean;
       /** 首帧 payload（重试时带 fromStage 结果，避免先闪「排队」） */
       seedPayload?: Record<string, unknown> | null;
     } = {},
   ) {
+    const normalizedJobId = `${jobId || ""}`.trim();
+    const currentTrackedId = `${currentJobPort.jobId?.() || pollingPort.getSnapshot?.().jobId || ""}`.trim();
+    if (
+      options.preserveBackgroundPolling
+      && isActivePolling()
+      && currentTrackedId
+      && currentTrackedId !== normalizedJobId
+    ) {
+      return;
+    }
+
     const silent = Boolean(options.silent);
     const publishLibrary = options.publishLibrary ?? !silent;
     const showWorkflow = options.showWorkflow ?? !silent;
@@ -221,9 +255,11 @@ export function mountJobRuntimeFeature({
     lastLibraryPublishKey = "";
 
     pollingPort.stop();
-    writeActiveJobId(jobId);
+    if (!options.preserveActiveJobId) {
+      writeActiveJobId(normalizedJobId);
+    }
     resetStatePort.resetSecondary();
-    const { startedAt } = pollingPort.startJob(jobId);
+    const { startedAt } = pollingPort.startJob(normalizedJobId);
     const seed = options.seedPayload && typeof options.seedPayload === "object"
       ? options.seedPayload
       : null;
@@ -297,14 +333,19 @@ export function mountJobRuntimeFeature({
     const jobId = currentJobPort.jobId();
     if (!jobId) {
       setText("error-box", "当前没有可取消的任务");
-      return;
+      return { ok: false, error: "当前没有可取消的任务" };
     }
     shellViewPort.setCancelDisabled(true);
     try {
       await submitJson(`${buildJobDetailEndpoint(jobId, apiPrefix)}/cancel`, {});
       await fetchJob(jobId);
+      return { ok: true, jobId };
     } catch (err) {
-      setText("error-box", err.message);
+      const message = err?.message || String(err);
+      setText("error-box", message);
+      // 取消请求失败时恢复取消按钮可点，避免永久锁死
+      shellViewPort.setCancelDisabled(false);
+      return { ok: false, error: message };
     }
   }
 
@@ -320,16 +361,22 @@ export function mountJobRuntimeFeature({
       || ""
     }`.trim();
     if (!jobId || !normalizedStage) {
-      setText("error-box", "当前没有可重新执行的阶段");
-      return;
+      const error = "当前没有可重新执行的阶段";
+      setText("error-box", error);
+      return { ok: false, error };
     }
     if (options.forceFullReprocess) {
-      if (pendingFullRetries.has(jobId)) return;
+      if (pendingFullRetries.has(jobId)) {
+        return { ok: false, error: "该任务的重跑请求正在处理中，请稍候。" };
+      }
       pendingFullRetries.add(jobId);
     }
     try {
       setText("error-box", "-");
-      // statusCard snapshot 顶层无 document_id；身份在 job / raw_response 里
+      // 显式传入 jobId 时优先按目标 jobId 查书目元数据，绝不误用另一本运行中书的全局 prevSnapshot。
+      const targetRecord = (
+        typeof findJobMetadata === "function" ? findJobMetadata(jobId) : null
+      ) as Record<string, unknown> | null;
       const prevSnapshot = (currentJobPort.snapshot?.() || {}) as Record<string, unknown>;
       const prevJob = (
         (prevSnapshot.job && typeof prevSnapshot.job === "object" ? prevSnapshot.job : null)
@@ -339,20 +386,40 @@ export function mountJobRuntimeFeature({
         (prevJob.raw_response && typeof prevJob.raw_response === "object" ? prevJob.raw_response : null)
         || prevJob
       ) as Record<string, unknown>;
+      const prevSnapshotJobId = `${
+        prevSnapshot.job_id
+        || prevSnapshot.jobId
+        || prevJob.job_id
+        || prevRaw.job_id
+        || ""
+      }`.trim();
+      const prevMatchesTarget = !options.jobId || (Boolean(prevSnapshotJobId) && prevSnapshotJobId === jobId);
+      const metaSources = [
+        ...(targetRecord && typeof targetRecord === "object" ? [targetRecord] : []),
+        ...(prevMatchesTarget ? [prevSnapshot, prevJob, prevRaw] : []),
+      ];
       const pickBook = (...keys: string[]) => {
         for (const key of keys) {
-          for (const source of [prevSnapshot, prevJob, prevRaw]) {
+          for (const source of metaSources) {
             const value = `${source?.[key] ?? ""}`.trim();
             if (value) return value;
           }
         }
         return "";
       };
+      const pickPageCount = () => {
+        for (const source of metaSources) {
+          if (source?.page_count !== undefined && source?.page_count !== null) {
+            return source.page_count;
+          }
+        }
+        return undefined;
+      };
       const bookMeta = {
         document_id: pickBook("document_id"),
         title: pickBook("title", "display_name"),
         display_name: pickBook("display_name", "title"),
-        page_count: prevSnapshot.page_count ?? prevJob.page_count ?? prevRaw.page_count,
+        page_count: pickPageCount(),
         cover_url: pickBook("cover_url"),
         thumbnail_url: pickBook("thumbnail_url"),
       };
@@ -399,10 +466,12 @@ export function mountJobRuntimeFeature({
       } else {
         await fetchJob(jobId);
       }
+      return { ok: true, jobId: nextJobId || jobId };
     } catch (err) {
       const activeJobId = activeDerivedJobId(err);
       if (activeJobId) {
-        setText("error-box", `已有阶段重试任务 ${activeJobId} 正在运行，已切换到该任务。`);
+        const message = `已有阶段重试任务 ${activeJobId} 正在运行，已切换到该任务。`;
+        setText("error-box", message);
         startPolling(activeJobId, {
           silent: true,
           showWorkflow: false,
@@ -415,9 +484,11 @@ export function mountJobRuntimeFeature({
             active_job_id: activeJobId,
           },
         });
-        return;
+        return { ok: true, jobId: activeJobId, activeJobId };
       }
-      setText("error-box", err.message || String(err));
+      const message = err?.message || String(err);
+      setText("error-box", message);
+      return { ok: false, error: message };
     } finally {
       if (options.forceFullReprocess) pendingFullRetries.delete(jobId);
     }
@@ -427,6 +498,7 @@ export function mountJobRuntimeFeature({
     cancelCurrentJob,
     currentJobId: () => currentJobPort.jobId(),
     fetchJob,
+    isActivePolling,
     retryStage,
     returnToHome,
     startPolling,

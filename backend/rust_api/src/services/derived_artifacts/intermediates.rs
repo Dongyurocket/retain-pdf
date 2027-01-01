@@ -1,10 +1,140 @@
 //! Prune succeeded-job intermediates while preserving published and downloadable artifacts.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Condvar, Mutex, OnceLock};
 
 use crate::models::domain::{JobSnapshot, JobStatusKind};
 use crate::storage_paths::{published_markdown_path, resolve_data_path, resolve_output_pdf};
+
+#[derive(Default)]
+struct JobCleanupSyncState {
+    protectors: usize,
+    cleaning: bool,
+}
+
+struct JobCleanupSyncRegistry {
+    states: Mutex<HashMap<String, JobCleanupSyncState>>,
+    cv: Condvar,
+}
+
+fn job_cleanup_sync() -> &'static JobCleanupSyncRegistry {
+    static REGISTRY: OnceLock<JobCleanupSyncRegistry> = OnceLock::new();
+    REGISTRY.get_or_init(|| JobCleanupSyncRegistry {
+        states: Mutex::new(HashMap::new()),
+        cv: Condvar::new(),
+    })
+}
+
+/// RAII guard marking a specific `job_id` as undergoing an in-place rerun or
+/// derived-job creation. Atomically mutually exclusive with
+/// [`try_lock_job_for_cleanup`]: if background cleanup is currently pruning
+/// this exact `job_id`, this waits for that job's prune to finish, then blocks
+/// cleanup from starting on this `job_id` until the guard is dropped.
+pub(crate) struct CleanupProtectedJobGuard {
+    job_id: String,
+}
+
+impl Drop for CleanupProtectedJobGuard {
+    fn drop(&mut self) {
+        let sync = job_cleanup_sync();
+        let mut map = sync
+            .states
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(entry) = map.get_mut(&self.job_id) {
+            entry.protectors = entry.protectors.saturating_sub(1);
+            if entry.protectors == 0 && !entry.cleaning {
+                map.remove(&self.job_id);
+            }
+        }
+        sync.cv.notify_all();
+    }
+}
+
+/// RAII guard held by background cleanup while verifying DB state and pruning
+/// disk artifacts for a single `job_id`. Prevents any concurrent rerun or
+/// derived-job creation on the same `job_id` from racing with disk deletion.
+pub(crate) struct CleanupExclusiveJobGuard {
+    job_id: String,
+}
+
+impl Drop for CleanupExclusiveJobGuard {
+    fn drop(&mut self) {
+        let sync = job_cleanup_sync();
+        let mut map = sync
+            .states
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(entry) = map.get_mut(&self.job_id) {
+            entry.cleaning = false;
+            if entry.protectors == 0 {
+                map.remove(&self.job_id);
+            }
+        }
+        sync.cv.notify_all();
+    }
+}
+
+pub(crate) fn protect_job_from_cleanup(job_id: &str) -> CleanupProtectedJobGuard {
+    let sync = job_cleanup_sync();
+    let mut map = sync
+        .states
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    while map
+        .get(job_id)
+        .is_some_and(|entry| entry.cleaning)
+    {
+        map = sync
+            .cv
+            .wait(map)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+    }
+    map.entry(job_id.to_string()).or_default().protectors += 1;
+    CleanupProtectedJobGuard {
+        job_id: job_id.to_string(),
+    }
+}
+
+/// Non-blocking exclusive cleanup acquisition for `job_id`. Returns `None` if
+/// an in-place rerun, derived job creation, or another cleanup sweep currently
+/// holds `job_id`.
+pub(crate) fn try_lock_job_for_cleanup(job_id: &str) -> Option<CleanupExclusiveJobGuard> {
+    let sync = job_cleanup_sync();
+    let mut map = sync
+        .states
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let entry = map.entry(job_id.to_string()).or_default();
+    if entry.protectors > 0 || entry.cleaning {
+        return None;
+    }
+    entry.cleaning = true;
+    Some(CleanupExclusiveJobGuard {
+        job_id: job_id.to_string(),
+    })
+}
+
+pub(crate) fn cleanup_protected_job_ids_snapshot() -> BTreeSet<String> {
+    let map = job_cleanup_sync()
+        .states
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    map.iter()
+        .filter(|(_, entry)| entry.protectors > 0)
+        .map(|(job_id, _)| job_id.clone())
+        .collect()
+}
+
+#[cfg(test)]
+pub(crate) fn is_job_protected_from_cleanup(job_id: &str) -> bool {
+    let map = job_cleanup_sync()
+        .states
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    map.get(job_id).is_some_and(|entry| entry.protectors > 0)
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct IntermediatesPruned {
@@ -510,5 +640,46 @@ mod tests {
         let refs = job_dirs_referenced_by(&fs.data_root, &active);
         assert!(refs.contains("active-job"));
         assert!(refs.contains("source-job"));
+    }
+
+    #[test]
+    fn cleanup_and_rerun_protection_are_atomically_mutually_exclusive_per_job() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let job_id = format!("job-mutex-{}", fastrand::u64(..));
+        let other_job_id = format!("job-mutex-other-{}", fastrand::u64(..));
+
+        // While cleanup holds exclusive lock on `job_id`, another job is unaffected,
+        // a second cleanup on `job_id` returns None, and `protect_job_from_cleanup`
+        // blocks until cleanup finishes.
+        let cleanup_guard =
+            super::try_lock_job_for_cleanup(&job_id).expect("acquire cleanup lock");
+        assert!(super::try_lock_job_for_cleanup(&job_id).is_none());
+        let other_cleanup =
+            super::try_lock_job_for_cleanup(&other_job_id).expect("other job unaffected");
+        drop(other_cleanup);
+
+        let acquired_protection = Arc::new(AtomicBool::new(false));
+        let flag = acquired_protection.clone();
+        let jid = job_id.clone();
+        let waiter = std::thread::spawn(move || {
+            let _prot = super::protect_job_from_cleanup(&jid);
+            flag.store(true, Ordering::SeqCst);
+            assert!(super::is_job_protected_from_cleanup(&jid));
+            assert!(super::try_lock_job_for_cleanup(&jid).is_none());
+        });
+
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(
+            !acquired_protection.load(Ordering::SeqCst),
+            "rerun/derivation protection must wait while cleanup is actively pruning this job"
+        );
+        drop(cleanup_guard);
+        waiter.join().expect("waiter thread completes");
+        assert!(acquired_protection.load(Ordering::SeqCst));
+        assert!(!super::is_job_protected_from_cleanup(&job_id));
+        assert!(super::try_lock_job_for_cleanup(&job_id).is_some());
     }
 }

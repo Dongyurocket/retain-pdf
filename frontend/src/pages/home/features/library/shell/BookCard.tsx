@@ -286,9 +286,9 @@ function BookCardImpl({
         {coverUrl ? (
           <img src={coverUrl} alt="" className="h-full w-full bg-paper object-contain" />
         ) : (
-          <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-gradient-to-br from-muted/60 to-background text-muted-foreground/50">
+          <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-gradient-to-br from-muted/60 to-background text-muted-foreground/80">
             <IconFile aria-hidden="true" />
-            <span className="text-[10px] text-muted-foreground/60">PDF</span>
+            <span className="text-[10px] text-muted-foreground">PDF</span>
           </div>
         )}
 

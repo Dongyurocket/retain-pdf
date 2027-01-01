@@ -52,6 +52,7 @@ export interface RuntimePollingStartResult {
 export interface RuntimePollingStatePort {
   store: RuntimePollingStore;
   getSnapshot: () => RuntimePollingState;
+  hasActiveTimer: () => boolean;
   stop: () => RuntimePollingState;
   beginPoll: () => number | null;
   finishPoll: () => RuntimePollingState;
@@ -162,6 +163,7 @@ export function createRuntimePollingStatePort(
   return {
     store,
     getSnapshot: () => store.getSnapshot(),
+    hasActiveTimer: () => Boolean(host?.timer),
     stop() {
       if (host?.timer) {
         clearIntervalFn(host.timer);

@@ -41,11 +41,13 @@ import {
   READER_ZOOM_DEFAULT,
 } from "../src/pages/reader/pdf/reader-zoom.ts";
 
-test("clampReaderZoom: 0.25–1 (fraction of full shell)", () => {
+test("clampReaderZoom: 0.25–1.5 (fraction of full shell, memory-safe cap)", () => {
   assert.equal(clampReaderZoom(0.1), READER_ZOOM_MIN);
   assert.equal(clampReaderZoom(9), READER_ZOOM_MAX);
+  assert.equal(clampReaderZoom(2.5), READER_ZOOM_MAX);
   assert.equal(clampReaderZoom(0.75), 0.75);
-  assert.equal(READER_ZOOM_MAX, 1);
+  assert.equal(clampReaderZoom(1.5), 1.5);
+  assert.equal(READER_ZOOM_MAX, 1.5);
   assert.equal(READER_ZOOM_DEFAULT, 0.5);
 });
 

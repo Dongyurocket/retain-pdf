@@ -2,12 +2,14 @@
 
 use std::path::PathBuf;
 
+use crate::db::documents::BeginDocumentDelete;
 use crate::error::AppError;
 use crate::models::api::{
     DocumentDeleteResultView, DocumentListView, DocumentRecord, ListDocumentsQuery,
     PatchDocumentInput,
 };
-use crate::models::domain::UploadRecord;
+use crate::models::domain::{JobSnapshot, JobStatusKind, UploadRecord, WorkflowKind};
+use crate::services::jobs::JobsFacade;
 
 use super::books::{ensure_deletable, remove_job_files_best_effort, remove_path_best_effort};
 use super::LibraryDeps;
@@ -118,45 +120,201 @@ pub fn get_document(
     Ok(with_document_media_urls(document, base_url))
 }
 
-/// 彻底删除一篇文档:文档行 + 名下所有 job(含 -ocr 子 job)+ upload(s) +
-/// 磁盘文件。沿用馆藏删除的收藏保护——被收藏引用则 409(force 不绕过,
-/// 与 delete_library_book 一致;force 仅绕过"运行中 job 不可删")。
-///
-/// "只入库不翻译"进来的文档没有 book job,也能经此彻底删除(是它唯一的
-/// 删除入口)。
-pub fn delete_document(
+fn is_document_owned_ocr_child(
     deps: &LibraryDeps<'_>,
-    document_id: &str,
-    force: bool,
-) -> Result<DocumentDeleteResultView, AppError> {
-    let _document = deps
-        .db
-        .get_document(document_id)
-        .map_err(|_| AppError::not_found(format!("document not found: {document_id}")))?;
-
-    // 收藏保护:文档一删,其锚点全断,拒绝无声销毁用户策展内容
-    let favorites = deps.db.favorites_count_for_document(document_id)?;
-    if favorites > 0 {
-        return Err(AppError::conflict(format!(
-            "document is referenced by {favorites} favorite(s); remove the favorites first"
-        )));
+    document: &DocumentRecord,
+    parent: &JobSnapshot,
+    candidate: &JobSnapshot,
+    explicit_link: bool,
+) -> Result<bool, AppError> {
+    if !matches!(candidate.workflow, WorkflowKind::Ocr) {
+        return Ok(false);
     }
+    let candidate_doc_id = deps.db.get_document_id_for_job(&candidate.job_id)?;
+    if let Some(ref c_doc) = candidate_doc_id {
+        if c_doc != &document.document_id {
+            return Ok(false);
+        }
+        return Ok(true);
+    }
+    if explicit_link {
+        return Ok(true);
+    }
+    // Conventional `{job_id}-ocr` match without explicit `document_id` or
+    // parent `artifacts.ocr_job_id` link applies only to workflows that can
+    // derive OCR children and requires matching non-empty upload_id.
+    if !matches!(parent.workflow, WorkflowKind::Book | WorkflowKind::Translate) {
+        return Ok(false);
+    }
+    let parent_upload_id = parent
+        .upload_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let candidate_upload_id = candidate
+        .upload_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    Ok(parent_upload_id.is_some() && parent_upload_id == candidate_upload_id)
+}
 
-    // 收集名下所有 job:jobs.document_id 关联的 + 每个的 -ocr 子 job
-    let mut job_ids = deps.db.job_ids_for_document(document_id)?;
-    for job_id in job_ids.clone() {
-        let child = format!("{job_id}-ocr");
-        if !job_ids.contains(&child) && deps.db.get_job(&child).is_ok() {
-            job_ids.push(child);
+fn collect_document_jobs(
+    deps: &LibraryDeps<'_>,
+    document: &DocumentRecord,
+) -> Result<Vec<JobSnapshot>, AppError> {
+    let mut job_ids = deps.db.job_ids_for_document(&document.document_id)?;
+    if let Some(active) = document
+        .active_job_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        if !job_ids.iter().any(|id| id == active) {
+            job_ids.push(active.to_string());
         }
     }
 
-    // 逐个校验可删(运行中的 job 需 force)
+    let mut visited = Vec::new();
     let mut jobs = Vec::new();
-    for job_id in &job_ids {
-        if let Ok(job) = deps.db.get_job(job_id) {
-            ensure_deletable(&job, force)?;
-            jobs.push(job);
+    let mut index = 0usize;
+    while index < job_ids.len() {
+        let job_id = job_ids[index].clone();
+        index += 1;
+        if visited.contains(&job_id) {
+            continue;
+        }
+        visited.push(job_id.clone());
+        let Some(job) = deps.db.get_job_optional(&job_id)? else {
+            continue;
+        };
+        if let Some(ocr_job_id) = job
+            .artifacts
+            .as_ref()
+            .and_then(|artifacts| artifacts.ocr_job_id.as_deref())
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            if !job_ids.iter().any(|id| id == ocr_job_id) {
+                if let Some(candidate) = deps.db.get_job_optional(ocr_job_id)? {
+                    if is_document_owned_ocr_child(deps, document, &job, &candidate, true)? {
+                        job_ids.push(ocr_job_id.to_string());
+                    }
+                }
+            }
+        }
+        let conventional_child = format!("{job_id}-ocr");
+        if !job_ids.contains(&conventional_child) {
+            if let Some(candidate) = deps.db.get_job_optional(&conventional_child)? {
+                if is_document_owned_ocr_child(deps, document, &job, &candidate, false)? {
+                    job_ids.push(conventional_child);
+                }
+            }
+        }
+        jobs.push(job);
+    }
+    Ok(jobs)
+}
+
+/// 彻底删除一篇文档:文档行 + 名下所有 job(含已校验归属的 -ocr 子 job)+
+/// upload(s) + 磁盘文件 + 残余 favorites 行。
+///
+/// - 短事务在 `deleting_documents` 表登记删除资格，删除期间阻断该文档新建主任务、
+///   派生任务、OCR 子任务与原地重跑（等待进程退出期间不持 SQLite 写事务）；
+/// - 运行中/排队中 job 默认返回 409，需 `?force=true`；
+/// - `force=true` 先经 `JobsFacade` 取消并等待子进程退出，超时存活直接中止删除；
+/// - 最终删除前复核删除资格与子任务集合，所有 job 行经 `JobsFacade` 删除；
+/// - RetainPDF Lite 已退役内置收藏，不再因历史 `favorites` 行返回 409，删除时
+///   顺带清理残余行。
+pub async fn delete_document(
+    deps: &LibraryDeps<'_>,
+    jobs_facade: &JobsFacade<'_>,
+    document_id: &str,
+    force: bool,
+) -> Result<DocumentDeleteResultView, AppError> {
+    let (delete_guard, document) = match deps.db.begin_document_delete(document_id)? {
+        BeginDocumentDelete::Acquired(guard, doc) => (guard, doc),
+        BeginDocumentDelete::NotFound => {
+            return Err(AppError::not_found(format!(
+                "document not found: {document_id}"
+            )));
+        }
+        BeginDocumentDelete::AlreadyDeleting => {
+            return Err(AppError::conflict_because_with(
+                "document_delete_in_progress",
+                format!("document is already being deleted: {document_id}"),
+                serde_json::json!({ "document_id": document_id }),
+            ));
+        }
+    };
+
+    let mut jobs = collect_document_jobs(deps, &document)?;
+    for job in &jobs {
+        ensure_deletable(job, force)?;
+    }
+    if !force {
+        for job in &jobs {
+            if let Some(pid) = job.pid {
+                if let Some(created_at) = job.pid_created_at {
+                    crate::services::runtime_gateway::restore_runtime_process_creation_time(
+                        pid, created_at,
+                    );
+                }
+                if !crate::services::runtime_gateway::is_runtime_process_alive(pid) {
+                    deps.db
+                        .clear_job_pid_for_generation(&job.job_id, job.execution_generation)?;
+                }
+            }
+        }
+    }
+
+    if force {
+        for job in &jobs {
+            if matches!(job.status, JobStatusKind::Queued | JobStatusKind::Running)
+                || job.pid.is_some()
+            {
+                jobs_facade.cancel_and_wait_for_delete(&job.job_id).await?;
+            }
+        }
+        // Re-verify deletion eligibility and rescan once in case a parent job
+        // spawned an `-ocr` child right before the deleting lock / cancel took effect.
+        if !deps.db.verify_document_delete_guard(&delete_guard)? {
+            return Err(AppError::conflict_because(
+                "document_delete_eligibility_lost",
+                format!("document deletion eligibility lost for {document_id}"),
+            ));
+        }
+        let refreshed_jobs = collect_document_jobs(deps, &document)?;
+        for job in &refreshed_jobs {
+            if !jobs.iter().any(|existing| existing.job_id == job.job_id) {
+                if matches!(job.status, JobStatusKind::Queued | JobStatusKind::Running)
+                    || job.pid.is_some()
+                {
+                    jobs_facade.cancel_and_wait_for_delete(&job.job_id).await?;
+                }
+                jobs.push(job.clone());
+            }
+        }
+    }
+
+    // Final eligibility and job-set recheck before committing irreversible deletes.
+    if !deps.db.verify_document_delete_guard(&delete_guard)? {
+        return Err(AppError::conflict_because(
+            "document_delete_eligibility_lost",
+            format!("document deletion eligibility lost for {document_id}"),
+        ));
+    }
+    let final_jobs = collect_document_jobs(deps, &document)?;
+    for job in &final_jobs {
+        if !force {
+            ensure_deletable(job, false)?;
+        } else if matches!(job.status, JobStatusKind::Queued | JobStatusKind::Running)
+            || job.pid.is_some()
+        {
+            jobs_facade.cancel_and_wait_for_delete(&job.job_id).await?;
+        }
+        if !jobs.iter().any(|existing| existing.job_id == job.job_id) {
+            jobs.push(job.clone());
         }
     }
 
@@ -164,8 +322,11 @@ pub fn delete_document(
     let mut removed_paths = Vec::new();
     let mut unremoved_paths = Vec::new();
     for job in &jobs {
+        // Delete DB row through JobsFacade first so any straggler runtime
+        // progress writer sees row-missing and refuses to resurrect the job,
+        // and clear the cancel flag before removing on-disk artifacts.
+        jobs_facade.delete_job_after_stop(&job.job_id).await?;
         remove_job_files_best_effort(deps, &job.job_id, &mut removed_paths, &mut unremoved_paths);
-        deps.db.delete_job(&job.job_id)?;
         removed_jobs.push(job.job_id.clone());
     }
 
@@ -180,8 +341,10 @@ pub fn delete_document(
         deps.db.delete_upload(&upload.upload_id)?;
     }
 
-    // 最后删文档行(FK 级联 tags/collection_documents;ai_conversations 置 NULL)+ FTS
+    // 最后删残余 favorites + 文档行(FK 级联 tags/collection_documents;
+    // ai_conversations 置 NULL)+ FTS
     let deleted = deps.db.delete_document(document_id)?;
+    drop(delete_guard);
 
     Ok(DocumentDeleteResultView {
         deleted,

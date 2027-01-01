@@ -85,10 +85,13 @@ export function OptionalAssetInstallControl({
       installationRequested.current = false;
       setInstallStatus(preset.readyStatus);
       onReady();
+    } else if (installationRequested.current && latestAsset?.state === "failed") {
+      installationRequested.current = false;
     }
   }, [latestAsset?.state, preset.readyStatus, onReady]);
 
   const failed = latestAsset?.state === "failed";
+  const assetError = `${latestAsset?.error || ""}`.trim();
   const rowClass = preset.rowClassName ? "rpr-install-row " + preset.rowClassName : "rpr-install-row";
   const progressClass = preset.progressClassName ? "rpr-install-progress " + preset.progressClassName : "rpr-install-progress";
 
@@ -97,6 +100,7 @@ export function OptionalAssetInstallControl({
   const nonDownloadableNote = !installed && !blocked && latestAsset && latestAsset.downloadable === false && preset.nonDownloadableNote
     ? <p className="credential-dialog-note">{preset.nonDownloadableNote}</p> : null;
   const alerts = <>
+    {assetError ? <SettingAlert tone="error">{assetError}</SettingAlert> : null}
     {runtime.error ? <SettingAlert tone="error">{runtime.error}</SettingAlert> : null}
     {installStatus ? <SettingAlert tone="success">{installStatus}</SettingAlert> : null}
   </>;

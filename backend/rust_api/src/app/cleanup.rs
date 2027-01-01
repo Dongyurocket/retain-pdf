@@ -28,14 +28,19 @@ use anyhow::Result;
 use tracing::{info, warn};
 
 use crate::db::Db;
+use crate::models::domain::JobStatusKind;
 use crate::services::derived_artifacts::intermediates::{
-    job_dirs_referenced_by, prune_succeeded_job_intermediates, IntermediatesPruned,
+    cleanup_protected_job_ids_snapshot, job_dirs_referenced_by, prune_succeeded_job_intermediates,
+    try_lock_job_for_cleanup, IntermediatesPruned,
 };
 use crate::services::derived_artifacts::retention::prune_succeeded_job_render_cache;
 
 /// How often the recurring sweep runs once the server is up. Deliberately
 /// coarse: this is maintenance, not something latency-sensitive.
 const CLEANUP_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+/// Incoming multipart upload `.part` files older than this are abandoned and
+/// safe to remove.
+const STALE_INCOMING_PART_AGE: Duration = Duration::from_secs(2 * 60 * 60);
 
 #[derive(Clone, Copy, Debug)]
 pub struct RetentionSettings {
@@ -132,11 +137,20 @@ pub fn run_cleanup_once(settings: &RetentionSettings, db: &Db, data_root: &Path)
         }
     }
 
+    let removed_parts = cleanup_stale_incoming_parts(
+        &data_root.join("uploads").join(".incoming"),
+        STALE_INCOMING_PART_AGE,
+    );
+    if removed_parts > 0 {
+        info!("retention cleanup: deleted {removed_parts} stale incoming upload .part file(s)");
+    }
+
     let active_jobs = db.active_jobs_for_cleanup()?;
     let mut busy_job_dirs = BTreeSet::new();
     for job in &active_jobs {
         busy_job_dirs.extend(job_dirs_referenced_by(data_root, job));
     }
+    busy_job_dirs.extend(cleanup_protected_job_ids_snapshot());
     let mut succeeded_jobs = db.succeeded_jobs_for_cleanup()?;
     let mut duplicate_pruned = IntermediatesPruned::default();
     let mut render_cache_pruned = IntermediatesPruned::default();
@@ -151,12 +165,40 @@ pub fn run_cleanup_once(settings: &RetentionSettings, db: &Db, data_root: &Path)
         if busy_job_dirs.contains(&job.job_id) {
             continue;
         }
+        // Acquire exclusive per-job cleanup guard so no concurrent in-place
+        // rerun or derived job creation can race between DB re-check and disk
+        // deletion. Non-blocking: skips immediately if this job is protected.
+        let Some(_job_cleanup_guard) = try_lock_job_for_cleanup(&job.job_id) else {
+            continue;
+        };
+        let Ok(Some(fresh)) = db.get_job_optional(&job.job_id) else {
+            continue;
+        };
+        if fresh.status != JobStatusKind::Succeeded
+            || fresh.execution_generation != job.execution_generation
+        {
+            continue;
+        }
+        if db.active_derived_job(&job.job_id)?.is_some() {
+            continue;
+        }
         let pruned = prune_succeeded_job_intermediates(data_root, job, &busy_job_dirs);
         if pruned.record_changed {
-            db.save_job(job)?;
+            let _ = db.save_job_guarded(job, true)?;
         }
         duplicate_pruned.add(pruned);
         if settings.derived_cache_retention_days > 0 {
+            let Ok(Some(rechecked)) = db.get_job_optional(&job.job_id) else {
+                continue;
+            };
+            if rechecked.status != JobStatusKind::Succeeded
+                || rechecked.execution_generation != job.execution_generation
+            {
+                continue;
+            }
+            if db.active_derived_job(&job.job_id)?.is_some() {
+                continue;
+            }
             render_cache_pruned.add(prune_succeeded_job_render_cache(
                 data_root,
                 job,
@@ -170,6 +212,38 @@ pub fn run_cleanup_once(settings: &RetentionSettings, db: &Db, data_root: &Path)
     }
 
     Ok(())
+}
+
+pub(crate) fn cleanup_stale_incoming_parts(incoming_dir: &Path, max_age: Duration) -> usize {
+    let Ok(entries) = std::fs::read_dir(incoming_dir) else {
+        return 0;
+    };
+    let now = SystemTime::now();
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_part = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("part"));
+        if !is_part {
+            continue;
+        }
+        let Ok(meta) = path.symlink_metadata() else {
+            continue;
+        };
+        if !meta.is_file() || meta.file_type().is_symlink() {
+            continue;
+        }
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        let age = now.duration_since(modified).unwrap_or(Duration::ZERO);
+        if age >= max_age && std::fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
 }
 
 fn log_prune_result(label: &str, pruned: IntermediatesPruned, scope: &str) {
@@ -223,9 +297,100 @@ pub fn spawn_periodic_cleanup(
         interval.tick().await;
         loop {
             interval.tick().await;
-            if let Err(error) = run_cleanup_once(&settings, &db, &data_root) {
-                warn!("retention cleanup sweep failed: {error:#}");
+            let db_clone = db.clone();
+            let root_clone = data_root.clone();
+            match tokio::task::spawn_blocking(move || {
+                run_cleanup_once(&settings, &db_clone, &root_clone)
+            })
+            .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => warn!("retention cleanup sweep failed: {error:#}"),
+                Err(error) => warn!("retention cleanup blocking task panicked: {error:#}"),
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::domain::{JobArtifacts, JobSnapshot};
+    use crate::models::request::CreateJobInput;
+    use crate::services::derived_artifacts::intermediates::protect_job_from_cleanup;
+
+    #[test]
+    fn cleanup_stale_incoming_parts_removes_expired_part_files_only() {
+        let root = std::env::temp_dir().join(format!(
+            "rust-api-cleanup-parts-{}",
+            fastrand::u64(..)
+        ));
+        let incoming = root.join("uploads/.incoming");
+        std::fs::create_dir_all(&incoming).unwrap();
+        let part_file = incoming.join("incoming-1-2.part");
+        let keep_file = incoming.join("keep.pdf");
+        std::fs::write(&part_file, b"partial").unwrap();
+        std::fs::write(&keep_file, b"pdf").unwrap();
+
+        // With max_age = 1 hour, fresh part file survives.
+        assert_eq!(
+            cleanup_stale_incoming_parts(&incoming, Duration::from_secs(3600)),
+            0
+        );
+        assert!(part_file.exists());
+
+        // With max_age = 0, part file is cleaned up while non-.part survives.
+        assert_eq!(cleanup_stale_incoming_parts(&incoming, Duration::ZERO), 1);
+        assert!(!part_file.exists());
+        assert!(keep_file.exists());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn run_cleanup_once_skips_protected_in_place_job_without_global_lock() {
+        let root = std::env::temp_dir().join(format!(
+            "rust-api-cleanup-protected-{}",
+            fastrand::u64(..)
+        ));
+        let data_root = root.join("data");
+        let rendered = data_root.join("jobs/job-prot/rendered");
+        std::fs::create_dir_all(&rendered).unwrap();
+        let out_pdf = rendered.join("book.pdf");
+        let prev_pdf = rendered.join("book.previous.pdf");
+        std::fs::write(&out_pdf, b"new").unwrap();
+        std::fs::write(&prev_pdf, b"prev").unwrap();
+
+        let db = Db::new(data_root.join("db/jobs.db"), data_root.clone());
+        db.init().unwrap();
+        let mut job = JobSnapshot::new("job-prot".into(), CreateJobInput::default(), vec![]);
+        job.status = JobStatusKind::Succeeded;
+        job.artifacts = Some(JobArtifacts {
+            job_root: Some("jobs/job-prot".into()),
+            output_pdf: Some("jobs/job-prot/rendered/book.pdf".into()),
+            previous_output_pdf: Some("jobs/job-prot/rendered/book.previous.pdf".into()),
+            ..JobArtifacts::default()
+        });
+        db.save_job(&job).unwrap();
+
+        let settings = RetentionSettings {
+            events_retention_days: 0,
+            orphan_upload_retention_hours: 0,
+            derived_cache_retention_days: 0,
+        };
+        let guard = protect_job_from_cleanup("job-prot");
+        run_cleanup_once(&settings, &db, &data_root).unwrap();
+        assert!(
+            prev_pdf.exists(),
+            "protected in-place rerun job must not have its .previous.pdf pruned"
+        );
+        drop(guard);
+
+        run_cleanup_once(&settings, &db, &data_root).unwrap();
+        assert!(
+            !prev_pdf.exists(),
+            "once protection guard drops, obsolete .previous.pdf is pruned normally"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

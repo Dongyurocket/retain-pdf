@@ -303,7 +303,10 @@ def test_runtime_ports_discovery_prefers_lite_with_classic_fallback(
             pass
 
         def get(self, path: str) -> httpx.Response:
-            return httpx.Response(200, json={"code": 0, "data": {"status": "up"}})
+            return httpx.Response(
+                200,
+                json={"code": 0, "data": {"status": "up", "db": "ok", "queue_depth": 0, "running_jobs": 0}},
+            )
 
     monkeypatch.setattr("retainpdf_mcp.config.httpx.Client", BothHealthyClient)
     assert load_settings([]).api_base == "http://127.0.0.1:41301"
@@ -312,7 +315,10 @@ def test_runtime_ports_discovery_prefers_lite_with_classic_fallback(
     class ClassicOnlyClient(BothHealthyClient):
         def get(self, path: str) -> httpx.Response:
             if self.base_url == "http://127.0.0.1:41302":
-                return httpx.Response(200, json={"code": 0, "data": {"status": "up"}})
+                return httpx.Response(
+                    200,
+                    json={"code": 0, "data": {"status": "up", "db": "ok", "queue_depth": 0, "running_jobs": 0}},
+                )
             raise httpx.ConnectError("refused")
 
     monkeypatch.setattr("retainpdf_mcp.config.httpx.Client", ClassicOnlyClient)
@@ -356,7 +362,10 @@ def test_zero_config_discovery_uses_runtime_ports_and_default_key(
         def get(self, path: str) -> httpx.Response:
             probed.append((self.base_url, self.headers.get("X-API-Key", "")))
             if self.base_url == "http://127.0.0.1:41234":
-                return httpx.Response(200, json={"code": 0, "data": {"status": "up"}})
+                return httpx.Response(
+                    200,
+                    json={"code": 0, "data": {"status": "up", "db": "ok", "queue_depth": 0, "running_jobs": 0}},
+                )
             raise httpx.ConnectError("refused")
 
     monkeypatch.setattr("retainpdf_mcp.config.httpx.Client", FakeSyncClient)
@@ -368,11 +377,264 @@ def test_zero_config_discovery_uses_runtime_ports_and_default_key(
     assert settings.permission_profile == "full"
     assert settings.allow_raw_api is False
     assert settings.auto_launch_desktop is False
-    assert probed == [("http://127.0.0.1:41234", DEFAULT_DESKTOP_API_KEY)]
+    assert probed == [("http://127.0.0.1:41234", "")]
+
+
+def test_discovery_verifies_keyless_health_loopback_pid_and_edition_and_45s_launch_wait(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    import inspect
+    from retainpdf_mcp.config import _is_loopback_api_base, try_launch_desktop_app
+
+    # Default auto-launch wait must be >= 45s
+    sig = inspect.signature(try_launch_desktop_app)
+    assert sig.parameters["wait_seconds"].default >= 45.0
+
+    # Loopback check rejects remote/poisoned URLs
+    assert _is_loopback_api_base("http://127.0.0.1:41000") is True
+    assert _is_loopback_api_base("http://localhost:41000") is True
+    assert _is_loopback_api_base("http://[::1]:41000") is True
+    assert _is_loopback_api_base("http://evil.example.com:41000") is False
+    assert _is_loopback_api_base("http://10.0.0.5:41000") is False
+
+    # Poisoned non-loopback candidate in runtime-ports.json is skipped before any HTTP call
+    ports_file = tmp_path / "runtime-ports.json"
+    ports_file.write_text(
+        json.dumps({"version": 1, "api_base": "http://evil.example.com:41000"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RETAINPDF_RUNTIME_PORTS_FILE", str(ports_file))
+    assert "http://evil.example.com:41000" not in mcp_mod._candidate_api_bases()
+
+    # Stale dead PID candidate in runtime-ports.json is skipped
+    ports_file.write_text(
+        json.dumps({"version": 1, "api_base": "http://127.0.0.1:41987", "pid": 999999}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("retainpdf_mcp.config._is_pid_alive", lambda pid: False)
+    assert "http://127.0.0.1:41987" not in mcp_mod._candidate_api_bases()
+
+    # Non-RetainPDF 200 OK JSON on /health (missing valid status / bad edition) is rejected
+    ports_file.write_text(
+        json.dumps({"version": 1, "api_base": "http://127.0.0.1:41988", "edition": "lite"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("retainpdf_mcp.config._is_pid_alive", lambda pid: True)
+    seen_headers: list[dict[str, str]] = []
+
+    class WrongIdentityClient:
+        def __init__(self, *, base_url: str, headers: dict[str, str], **kwargs: Any) -> None:
+            self.base_url = base_url
+            seen_headers.append(dict(headers))
+
+        def __enter__(self) -> WrongIdentityClient:
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            pass
+
+        def get(self, path: str) -> httpx.Response:
+            if self.base_url == "http://127.0.0.1:41988":
+                return httpx.Response(200, json={"status": "ok"})
+            return httpx.Response(
+                200,
+                json={"code": 0, "data": {"status": "up", "db": "ok", "edition": "lite"}},
+            )
+
+    monkeypatch.setattr("retainpdf_mcp.config.httpx.Client", WrongIdentityClient)
+    discovered = mcp_mod._discover_api_base("super-secret-key")
+    assert discovered == DEFAULT_API_BASE
+    assert all("X-API-Key" not in h for h in seen_headers)
+
+    # P0-09 counterexample: when ALL auto-discovery candidates fail (including 41000
+    # returning generic non-RetainPDF {"status": "ok"}), load_settings stays unverified
+    # and RetainPdfClient sends ZERO authenticated requests to 41000.
+    monkeypatch.delenv("RETAINPDF_API_BASE", raising=False)
+    monkeypatch.setenv("RETAINPDF_API_KEY", "super-secret-key-py")
+    monkeypatch.delenv("RETAINPDF_MCP_CONFIG", raising=False)
+
+    class AlwaysGenericHealthSync:
+        def __init__(self, *, base_url: str, headers: dict[str, str], **kwargs: Any) -> None:
+            self.base_url = base_url
+            self.headers = dict(headers)
+
+        def __enter__(self) -> AlwaysGenericHealthSync:
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            pass
+
+        def get(self, path: str) -> httpx.Response:
+            assert "X-API-Key" not in self.headers
+            return httpx.Response(200, json={"status": "ok"})
+
+    monkeypatch.setattr("retainpdf_mcp.config.httpx.Client", AlwaysGenericHealthSync)
+    unverified_settings = load_settings([], discover_now=True)
+    assert unverified_settings.api_base_auto is True
+    assert unverified_settings.api_base == ""
+
+    sent_business_requests: list[tuple[str, str]] = []
+
+    class TrackingAsyncClient:
+        def __init__(self, *, base_url: str, headers: dict[str, str] | None = None, **kwargs: Any) -> None:
+            self.base_url = base_url
+            self.headers = dict(headers or {})
+            self.is_closed = False
+
+        async def __aenter__(self) -> TrackingAsyncClient:
+            return self
+
+        async def __aexit__(self, *args: Any) -> None:
+            pass
+
+        async def get(self, path: str, **kwargs: Any) -> httpx.Response:
+            # Keyless /health probe during rediscovery returns generic non-RetainPDF JSON
+            if path == "/health" and "X-API-Key" not in self.headers:
+                return httpx.Response(200, json={"status": "ok"})
+            sent_business_requests.append((self.base_url, path))
+            return httpx.Response(200, json={"code": 0, "data": {}})
+
+        async def request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
+            sent_business_requests.append((self.base_url, path))
+            return httpx.Response(200, json={"code": 0, "data": {}})
+
+        async def aclose(self) -> None:
+            self.is_closed = True
+
+    monkeypatch.setattr("retainpdf_mcp.config.httpx.AsyncClient", TrackingAsyncClient)
+    monkeypatch.setattr("retainpdf_mcp.client.httpx.AsyncClient", TrackingAsyncClient)
+
+    async def verify_no_auth_leak() -> None:
+        client = RetainPdfClient(unverified_settings)
+        with pytest.raises(RetainPdfApiError) as exc_info:
+            await client.get_capabilities()
+        assert exc_info.value.error_code == "desktop_unreachable"
+        assert sent_business_requests == [], (
+            f"Unverified auto-discovery must NEVER send API keys to 41000: {sent_business_requests}"
+        )
+
+    asyncio.run(verify_no_auth_leak())
+
+    # P0-09 Codex counterexamples (Python):
+    # 1. Generic /health payloads must be rejected.
+    from retainpdf_mcp.config import _is_valid_health_response
+
+    for fake_body in (
+        {"status": "ok"},
+        {"status": "ok", "db": "ok"},
+        {"status": "up", "db": "ok"},
+        {"status": "up", "queue_depth": 0},
+        {"status": "up", "db": "ok", "queue_depth": 0},
+        {"status": "ok", "edition": "lite"},
+    ):
+        assert not _is_valid_health_response(httpx.Response(200, json=fake_body)), (
+            f"Over-broad /health payload must be rejected: {fake_body}"
+        )
+    for valid_body in (
+        {"code": 0, "data": {"status": "up", "edition": "lite"}},
+        {"code": 0, "data": {"status": "degraded", "edition": "classic"}},
+        {"code": 0, "data": {"status": "up", "db": "ok", "queue_depth": 0, "running_jobs": 0}},
+    ):
+        assert _is_valid_health_response(httpx.Response(200, json=valid_body)), (
+            f"Valid RetainPDF /health payload must be accepted: {valid_body}"
+        )
+
+    # 2. Initial discovery succeeds -> transport error -> rediscovery fails ->
+    #    next business call sends ZERO authenticated requests (no fallback to old s.api_base).
+    backend_alive = True
+    lifecycle_calls: list[tuple[str, str, str]] = []
+
+    class LifecycleSyncClient:
+        def __init__(self, *, base_url: str, headers: dict[str, str], **kwargs: Any) -> None:
+            self.base_url = base_url
+            self.headers = dict(headers)
+
+        def __enter__(self) -> LifecycleSyncClient:
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            pass
+
+        def get(self, path: str) -> httpx.Response:
+            lifecycle_calls.append((self.base_url, path, self.headers.get("X-API-Key", "")))
+            return httpx.Response(
+                200,
+                json={"code": 0, "data": {"status": "up", "edition": "lite", "db": "ok", "queue_depth": 0, "running_jobs": 0}},
+            )
+
+    class LifecycleAsyncClient:
+        def __init__(self, *, base_url: str, headers: dict[str, str] | None = None, **kwargs: Any) -> None:
+            self.base_url = base_url
+            self.headers = dict(headers or {})
+            self.is_closed = False
+
+        async def __aenter__(self) -> LifecycleAsyncClient:
+            return self
+
+        async def __aexit__(self, *args: Any) -> None:
+            pass
+
+        async def get(self, path: str, **kwargs: Any) -> httpx.Response:
+            lifecycle_calls.append((self.base_url, path, self.headers.get("X-API-Key", "")))
+            if path == "/health" and "X-API-Key" not in self.headers:
+                if backend_alive:
+                    return httpx.Response(
+                        200,
+                        json={"code": 0, "data": {"status": "up", "edition": "lite"}},
+                    )
+                return httpx.Response(200, json={"status": "ok", "db": "ok"})
+            if not backend_alive:
+                raise httpx.ConnectError("connection refused")
+            return httpx.Response(200, json={"code": 0, "data": {"ok": True}})
+
+        async def request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
+            lifecycle_calls.append((self.base_url, path, self.headers.get("X-API-Key", "")))
+            if not backend_alive:
+                raise httpx.ConnectError("connection refused")
+            return httpx.Response(200, json={"code": 0, "data": {"ok": True}})
+
+        async def aclose(self) -> None:
+            self.is_closed = True
+
+    monkeypatch.setattr("retainpdf_mcp.config.httpx.Client", LifecycleSyncClient)
+    monkeypatch.setattr("retainpdf_mcp.config.httpx.AsyncClient", LifecycleAsyncClient)
+    monkeypatch.setattr("retainpdf_mcp.client.httpx.AsyncClient", LifecycleAsyncClient)
+
+    async def verify_rediscovery_failure_never_reuses_old_base() -> None:
+        nonlocal backend_alive
+        settings = load_settings([], discover_now=True)
+        assert settings.api_base_auto is True
+        assert settings.api_base != ""
+
+        client = RetainPdfClient(settings)
+        caps = await client.get_capabilities()
+        assert caps == {"ok": True}
+
+        # Backend dies; port is now occupied by generic non-RetainPDF /health.
+        backend_alive = False
+        with pytest.raises(RetainPdfApiError) as exc1:
+            await client.get_capabilities(refresh=True)
+        assert exc1.value.error_code == "desktop_unreachable"
+        assert client.active_api_base == ""
+        assert client._shared_client is None
+        assert client._capabilities_cache is None
+
+        calls_before_next = len(lifecycle_calls)
+        with pytest.raises(RetainPdfApiError) as exc2:
+            await client.get_capabilities()
+        assert exc2.value.error_code == "desktop_unreachable"
+        next_calls = lifecycle_calls[calls_before_next:]
+        auth_calls = [c for c in next_calls if c[2]]
+        assert auth_calls == [], (
+            f"After failed rediscovery, next call must send 0 authenticated requests: {next_calls}"
+        )
+
+    asyncio.run(verify_rediscovery_failure_never_reuses_old_base())
 
 
 def test_cli_flags_and_invalid_profile(monkeypatch: Any) -> None:
     monkeypatch.delenv("RETAINPDF_MCP_CONFIG", raising=False)
+    monkeypatch.delenv("RETAINPDF_API_BASE", raising=False)
     s = load_settings(
         ["--permission-profile", "readonly", "--allow-raw-api", "--auto-launch-desktop"],
         discover_now=False,
@@ -380,7 +642,8 @@ def test_cli_flags_and_invalid_profile(monkeypatch: Any) -> None:
     assert s.permission_profile == "readonly"
     assert s.allow_raw_api is True
     assert s.auto_launch_desktop is True
-    assert s.api_base == DEFAULT_API_BASE
+    assert s.api_base_auto is True
+    assert s.api_base == ""
 
     with pytest.raises(RuntimeError, match="invalid permission profile"):
         load_settings(["--permission-profile", "superadmin"], discover_now=False)

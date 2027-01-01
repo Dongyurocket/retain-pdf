@@ -22,6 +22,44 @@ from services.rendering.source.prewarm_page_specs import render_page_specs_from_
 from services.rendering.source.render_source import RenderSourcePdf
 
 
+VISUAL_ONLY_INHERITABLE_PAYLOAD_KEYS = frozenset(
+    {
+        "render_color_profile",
+        "visual_profile_path",
+        "pdf_structure_profile_path",
+    }
+)
+LAYOUT_SAFE_INHERITABLE_PAYLOAD_KEYS = frozenset(
+    {
+        "first_line_indent_by_item_id",
+        "effective_inner_bbox_by_item_id",
+        "bbox_text_strip_candidates",
+        "render_color_profile",
+        "visual_profile_path",
+        "pdf_structure_profile_path",
+    }
+)
+
+
+def inheritable_payload_keys_for_tier(cache_tier: str | None) -> frozenset[str] | None:
+    """Return the manifest payload keys that may be inherited from an older cache entry.
+
+    Returns ``None`` only for an exact ``"full"`` fingerprint hit (all keys eligible
+    when the fresh producer explicitly leaves a field ``UNSET``). On ``"visual_only"``
+    or ``"layout_safe"`` hits, restricts inheritance strictly to that tier's safe keys.
+    On a cache miss (``None`` or ``"none"``), returns an empty set so no stale keys
+    from an incompatible previous manifest can leak into the new fingerprint.
+    """
+    normalized = str(cache_tier or "").strip().lower()
+    if normalized == "full":
+        return None
+    if normalized == "visual_only":
+        return VISUAL_ONLY_INHERITABLE_PAYLOAD_KEYS
+    if normalized == "layout_safe":
+        return LAYOUT_SAFE_INHERITABLE_PAYLOAD_KEYS
+    return frozenset()
+
+
 def build_prewarm_manifest(
     *,
     manifest_path: Path,
@@ -64,6 +102,7 @@ def try_load_prewarmed_render_source_pdf(
     end_page: int,
     pdf_compress_dpi: int,
     source_cleanup_strategy: str = "pikepdf_text_strip",
+    typst_font_family: str | None = None,
 ) -> RenderSourcePdf | None:
     manifest = load_matching_manifest(
         manifest_path=manifest_path,
@@ -74,6 +113,7 @@ def try_load_prewarmed_render_source_pdf(
         end_page=end_page,
         pdf_compress_dpi=pdf_compress_dpi,
         source_cleanup_strategy=source_cleanup_strategy,
+        typst_font_family=typst_font_family,
         match_payload=False,
     )
     if manifest is None:
@@ -120,6 +160,7 @@ def try_load_render_payload_prewarm(
     end_page: int,
     pdf_compress_dpi: int,
     source_cleanup_strategy: str = "pikepdf_text_strip",
+    typst_font_family: str | None = None,
 ) -> RenderPayloadPrewarm | None:
     manifest = load_matching_manifest(
         manifest_path=manifest_path,
@@ -130,6 +171,7 @@ def try_load_render_payload_prewarm(
         end_page=end_page,
         pdf_compress_dpi=pdf_compress_dpi,
         source_cleanup_strategy=source_cleanup_strategy,
+        typst_font_family=typst_font_family,
     )
     visual_only = False
     if manifest is None:
@@ -142,6 +184,7 @@ def try_load_render_payload_prewarm(
             end_page=end_page,
             pdf_compress_dpi=pdf_compress_dpi,
             source_cleanup_strategy=source_cleanup_strategy,
+            typst_font_family=typst_font_family,
         )
         visual_only = manifest is not None
     layout_safe_only = False
@@ -155,26 +198,30 @@ def try_load_render_payload_prewarm(
             end_page=end_page,
             pdf_compress_dpi=pdf_compress_dpi,
             source_cleanup_strategy=source_cleanup_strategy,
+            typst_font_family=typst_font_family,
         )
         layout_safe_only = manifest is not None
     if manifest is None:
         return None
     payload = dict(manifest.get("payload_prewarm") or {})
+    cache_tier = "full"
     if visual_only:
+        cache_tier = "visual_only"
         payload = {
-            "render_color_profile": payload.get("render_color_profile"),
+            key: payload.get(key)
+            for key in VISUAL_ONLY_INHERITABLE_PAYLOAD_KEYS
         }
-    if layout_safe_only:
+    elif layout_safe_only:
+        cache_tier = "layout_safe"
         payload = {
-            "first_line_indent_by_item_id": payload.get("first_line_indent_by_item_id"),
-            "effective_inner_bbox_by_item_id": payload.get("effective_inner_bbox_by_item_id"),
-            "bbox_text_strip_candidates": payload.get("bbox_text_strip_candidates"),
-            "render_color_profile": payload.get("render_color_profile"),
+            key: payload.get(key)
+            for key in LAYOUT_SAFE_INHERITABLE_PAYLOAD_KEYS
         }
     payload["_manifest_path"] = str(manifest_path)
     return render_payload_prewarm_from_manifest_payload(
         payload,
         document_analysis=document_analysis_from_manifest(manifest.get("document_analysis")),
+        cache_tier=cache_tier,
     )
 
 
@@ -182,6 +229,7 @@ def render_payload_prewarm_from_manifest_payload(
     payload: dict[str, Any],
     *,
     document_analysis: RenderDocumentAnalysis | None = None,
+    cache_tier: str = "full",
 ) -> RenderPayloadPrewarm | None:
     first_line_indent_lookup = {
         str(key): float(value)
@@ -254,6 +302,7 @@ def render_payload_prewarm_from_manifest_payload(
         ),
         overlay_source_path=overlay_source_path if overlay_source_path and overlay_source_path.exists() else None,
         document_analysis=document_analysis,
+        cache_tier=cache_tier,
     )
 
 
@@ -287,6 +336,7 @@ def load_matching_manifest(
     end_page: int,
     pdf_compress_dpi: int,
     source_cleanup_strategy: str = "pikepdf_text_strip",
+    typst_font_family: str | None = None,
     match_payload: bool = True,
 ) -> dict[str, Any] | None:
     if manifest_path is None or not Path(manifest_path).exists():
@@ -304,6 +354,7 @@ def load_matching_manifest(
             end_page=end_page,
             pdf_compress_dpi=pdf_compress_dpi,
             source_cleanup_strategy=source_cleanup_strategy,
+            typst_font_family=typst_font_family,
         )
         actual = dict(manifest.get("fingerprint") or {})
         if not match_payload:
@@ -319,7 +370,12 @@ def load_matching_manifest(
 
 
 def _source_fingerprint(value: dict[str, Any]) -> dict[str, Any]:
-    ignored = {"payload_structure_hash", "render_payload_hash", "payload_render_algorithm"}
+    ignored = {
+        "payload_structure_hash",
+        "render_payload_hash",
+        "payload_render_algorithm",
+        "layout_tuning",
+    }
     return {key: item for key, item in value.items() if key not in ignored}
 
 
@@ -333,6 +389,7 @@ def load_visual_payload_matching_manifest(
     end_page: int,
     pdf_compress_dpi: int,
     source_cleanup_strategy: str = "pikepdf_text_strip",
+    typst_font_family: str | None = None,
 ) -> dict[str, Any] | None:
     if manifest_path is None or not Path(manifest_path).exists():
         return None
@@ -349,6 +406,7 @@ def load_visual_payload_matching_manifest(
             end_page=end_page,
             pdf_compress_dpi=pdf_compress_dpi,
             source_cleanup_strategy=source_cleanup_strategy,
+            typst_font_family=typst_font_family,
         )
         actual = dict(manifest.get("fingerprint") or {})
         if _visual_payload_fingerprint(actual) != _visual_payload_fingerprint(expected):
@@ -369,6 +427,7 @@ def load_layout_safe_payload_matching_manifest(
     end_page: int,
     pdf_compress_dpi: int,
     source_cleanup_strategy: str = "pikepdf_text_strip",
+    typst_font_family: str | None = None,
 ) -> dict[str, Any] | None:
     if manifest_path is None or not Path(manifest_path).exists():
         return None
@@ -385,6 +444,7 @@ def load_layout_safe_payload_matching_manifest(
             end_page=end_page,
             pdf_compress_dpi=pdf_compress_dpi,
             source_cleanup_strategy=source_cleanup_strategy,
+            typst_font_family=typst_font_family,
         )
         actual = dict(manifest.get("fingerprint") or {})
         if _layout_safe_payload_fingerprint(actual) != _layout_safe_payload_fingerprint(expected):
@@ -578,10 +638,13 @@ def deletion_contracts_from_manifest(value: object) -> dict[int, tuple[dict[str,
 
 
 __all__ = [
+    "LAYOUT_SAFE_INHERITABLE_PAYLOAD_KEYS",
+    "VISUAL_ONLY_INHERITABLE_PAYLOAD_KEYS",
     "bbox_candidates_from_manifest",
     "bbox_candidates_to_manifest",
     "build_prewarm_manifest",
     "document_analysis_from_manifest",
+    "inheritable_payload_keys_for_tier",
     "load_matching_manifest",
     "load_visual_payload_matching_manifest",
     "load_layout_safe_payload_matching_manifest",

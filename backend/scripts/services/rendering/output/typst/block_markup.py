@@ -106,6 +106,45 @@ def typst_plain_text_expr(
     )
 
 
+def typst_plain_text_fit_call(
+    text_name: str,
+    *,
+    max_font_size_pt: float,
+    min_font_size_pt: float,
+    max_leading_em: float,
+    min_leading_em: float,
+    fit_height_pt: float,
+    font_weight: str,
+    first_line_indent_pt: float,
+    justify_text: str,
+) -> str:
+    return (
+        f'pdftr_fit_plain_text({text_name}, max_size: {max_font_size_pt}pt, '
+        f'min_size: {min_font_size_pt}pt, max_leading: {max_leading_em}em, '
+        f'min_leading: {min_leading_em}em, fit_height: {fit_height_pt}pt, '
+        f'weight: "{font_weight}", first_line_indent: {first_line_indent_pt}pt, justify: {justify_text})'
+    )
+
+
+def typst_preserved_lines_fit_call(
+    lines_name: str,
+    *,
+    max_font_size_pt: float,
+    min_font_size_pt: float,
+    max_leading_em: float,
+    min_leading_em: float,
+    fit_height_pt: float,
+    font_weight: str,
+    justify_text: str,
+) -> str:
+    return (
+        f'pdftr_fit_preserved_lines({lines_name}, max_size: {max_font_size_pt}pt, '
+        f'min_size: {min_font_size_pt}pt, max_leading: {max_leading_em}em, '
+        f'min_leading: {min_leading_em}em, fit_height: {fit_height_pt}pt, '
+        f'weight: "{font_weight}", justify: {justify_text})'
+    )
+
+
 def typst_preserved_lines_expr(
     lines_name: str,
     *,
@@ -124,7 +163,7 @@ def typst_preserved_lines_expr(
     return (
         f"set text({', '.join(text_args)}); "
         f"set par(leading: {leading_em}em, justify: {justify_text}); "
-        f"stack(dir: ttb, spacing: {gap_em}em, ..{lines_name}.map(line => block(line)))"
+        f"stack(dir: ttb, spacing: {gap_em}em, ..{lines_name}.map(line => block(cmarker.render(line, math: mitex))))"
     )
 
 

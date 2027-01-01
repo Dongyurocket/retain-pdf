@@ -69,10 +69,11 @@ def translate_uncached_items_single(
                 result,
                 model=model,
                 base_url=base_url,
-                domain_guidance=item_context.cache_guidance,
+                domain_guidance=context.cache_guidance,
                 mode=item_context.mode,
                 target_lang=item_context.target_lang,
                 target_language_name=item_context.target_language_name,
+                bypass_cache=item_context.force_full_reprocess,
             )
         return item, result, ""
 
@@ -158,10 +159,11 @@ def _translate_uncached_items_single_sequential(
                 result,
                 model=model,
                 base_url=base_url,
-                domain_guidance=item_context.cache_guidance,
+                domain_guidance=context.cache_guidance,
                 mode=item_context.mode,
                 target_lang=item_context.target_lang,
                 target_language_name=item_context.target_language_name,
+                bypass_cache=item_context.force_full_reprocess,
             )
         merged.update(result)
     return merged, deferred_transport_items
@@ -255,10 +257,11 @@ def retry_deferred_transport_items(
                 result,
                 model=model,
                 base_url=base_url,
-                domain_guidance=item_context.cache_guidance,
+                domain_guidance=context.cache_guidance,
                 mode=item_context.mode,
                 target_lang=item_context.target_lang,
                 target_language_name=item_context.target_language_name,
+                bypass_cache=item_context.force_full_reprocess,
             )
         merged.update(result)
     return merged
@@ -379,10 +382,11 @@ def _run_non_transport_tail_item(
             result,
             model=model,
             base_url=base_url,
-            domain_guidance=item_context.cache_guidance,
+            domain_guidance=context.cache_guidance,
             mode=item_context.mode,
             target_lang=item_context.target_lang,
             target_language_name=item_context.target_language_name,
+            bypass_cache=item_context.force_full_reprocess,
         )
     return result
 

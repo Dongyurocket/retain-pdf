@@ -6,7 +6,8 @@
 // 绝不能按「当前栏宽 × 百分比」再算一次，否则对照 50% 会变成整屏 25%。
 
 export const READER_ZOOM_MIN = 0.25;
-export const READER_ZOOM_MAX = 1;
+// 暂回稳至 1.5（150%）安全上限，待后续真机像素内存压力验收后再开放更高倍率
+export const READER_ZOOM_MAX = 1.5;
 export const READER_ZOOM_STEP = 0.05;
 /** 默认 50%：半屏宽，对照两侧刚好铺满 */
 export const READER_ZOOM_DEFAULT = 0.5;
@@ -24,7 +25,7 @@ export function defaultZoomForMode(_mode?: ReaderZoomMode | string): number {
   return READER_ZOOM_DEFAULT;
 }
 
-/** 内部 zoom 即「占 shell 全宽的比例」0.25–1 */
+/** 内部 zoom 即「占 shell 全宽的比例」0.25–1.5 */
 export function clampReaderZoom(value: number): number {
   if (!Number.isFinite(value)) {
     return READER_ZOOM_DEFAULT;
@@ -37,7 +38,7 @@ export function stepReaderZoom(current: number, direction: 1 | -1): number {
   return Math.round(next * 100) / 100;
 }
 
-/** UI 显示百分比 = zoom × 100（最大 100） */
+/** UI 显示百分比 = zoom × 100（最大 150） */
 export function zoomToDisplayPercent(zoom: number): number {
   return Math.round(clampReaderZoom(zoom) * 100);
 }

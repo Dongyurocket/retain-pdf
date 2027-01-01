@@ -1,11 +1,48 @@
 use std::collections::HashSet;
 use std::fs;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use axum::body::to_bytes;
 
 use crate::app::build_state;
 use crate::config::AppConfig;
+
+fn env_var_test_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+/// Process-wide serialized env-var guard for tests that rely on credential
+/// rehydration env vars (`RETAIN_TRANSLATION_API_KEY`, `RETAIN_PADDLE_API_TOKEN`).
+pub(crate) struct ScopedEnvVars {
+    _lock: MutexGuard<'static, ()>,
+    saved: Vec<(&'static str, Option<String>)>,
+}
+
+impl ScopedEnvVars {
+    pub(crate) fn set_many(vars: &[(&'static str, &str)]) -> Self {
+        let lock = env_var_test_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut saved = Vec::with_capacity(vars.len());
+        for (name, value) in vars {
+            saved.push((*name, std::env::var(name).ok()));
+            std::env::set_var(name, value);
+        }
+        Self { _lock: lock, saved }
+    }
+}
+
+impl Drop for ScopedEnvVars {
+    fn drop(&mut self) {
+        for (name, previous) in self.saved.iter().rev() {
+            match previous {
+                Some(value) => std::env::set_var(name, value),
+                None => std::env::remove_var(name),
+            }
+        }
+    }
+}
 pub(crate) fn test_state(test_name: &str) -> crate::AppState {
     let root = std::env::temp_dir().join(format!(
         "rust-api-query-routes-{test_name}-{}",

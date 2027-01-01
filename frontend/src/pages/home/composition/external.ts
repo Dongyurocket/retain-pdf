@@ -3,7 +3,17 @@ export { fetchCapabilities } from "../../../js/api/capabilities.js";
 export { fetchRuntimeAssets, downloadRuntimeAssets } from "../../../js/api/runtime-assets.js";
 export type { RuntimeAsset, RuntimeAssets } from "../../../js/api/runtime-assets.js";
 export { normalizeAiAskConfig, normalizeDesktopRuntimeSettings } from "../../../js/config/runtime-settings.js";
-export { isDesktopMode as isDesktopRuntime, loadPersistedConfig, persistedDesktopSnapshot, savePersistedDesktopConfig, restartDesktopBackend } from "../../../js/config/desktop-persistence.js";
+export {
+  isDesktopMode as isDesktopRuntime,
+  bootstrapDesktopRuntime,
+  DESKTOP_API_BASE_CHANGED_EVENT,
+  DESKTOP_API_BASE_MESSAGE,
+  loadPersistedConfig,
+  normalizeLoopbackApiBase,
+  persistedDesktopSnapshot,
+  savePersistedDesktopConfig,
+  restartDesktopBackend,
+} from "../../../js/config/desktop-persistence.js";
 export type { Capabilities } from "../../../js/api/capabilities.js";
 export {
   RENDER_DEFAULTS, normalizeRenderConfig, TRANSLATION_OPTIONS_DEFAULTS, normalizeTranslationOptions,
@@ -130,7 +140,7 @@ export {
   resolveSourcePdfDownloadName,
   resolveTranslatedPdfDownloadName,
 } from "../../../js/job/artifacts.js";
-export { resolveJobActions } from "../../../js/job/actions.js";
+export { resolveJobActions, resolveJobMarkdownBundleAction } from "../../../js/job/actions.js";
 export { buildElapsedViewModel } from "../../../js/job/elapsed-view-model.js";
 export {
   resolveStageHistory,

@@ -16,11 +16,14 @@ from services.rendering.output.typst.block_markup import typst_markdown_fit_call
 from services.rendering.output.typst.block_markup import typst_place_context
 from services.rendering.output.typst.block_markup import typst_plain_markdown_expr
 from services.rendering.output.typst.block_markup import typst_plain_text_expr
+from services.rendering.output.typst.block_markup import typst_plain_text_fit_call
 from services.rendering.output.typst.block_markup import typst_preserved_lines_expr
+from services.rendering.output.typst.block_markup import typst_preserved_lines_fit_call
 from services.rendering.output.typst.block_markup import typst_single_line_fit_call
 from services.rendering.output.typst.shared import escape_typst_string
 
 PLAIN_LINE_FIT_MAX_CHARS = 40
+PLAIN_TEXT_MIN_FONT_PT = 5.0
 TOC_ENTRY_FONT_PT = 9.6
 TOC_ENTRY_MIN_FONT_PT = 6.8
 TOC_PAGE_COLUMN_MIN_PT = 20.0
@@ -28,6 +31,19 @@ TOC_PAGE_COLUMN_MAX_PT = 36.0
 TOC_TITLE_PAGE_GAP_PT = 4.0
 TOC_LEADER_DOT_WIDTH_RATIO = 0.26
 BRACKETED_AT_RE = re.compile(r"(?<!\\)\[(\s*)@")
+PRESERVED_LINE_LIST_BULLET_RE = re.compile(r"^(\s*)([-*+])(\s+)")
+PRESERVED_LINE_ORDERED_LIST_RE = re.compile(r"^(\s*)(\d+)\.(\s+)")
+PRESERVED_LINE_HEADING_RE = re.compile(r"^(\s*)(#{1,6})(\s+)")
+PRESERVED_LINE_QUOTE_RE = re.compile(r"^(\s*)>(\s+)")
+
+
+def escape_preserved_line_markdown_prefix(line: str) -> str:
+    value = str(line or "")
+    value = PRESERVED_LINE_HEADING_RE.sub(r"\1\\\2\3", value)
+    value = PRESERVED_LINE_LIST_BULLET_RE.sub(r"\1\\\2\3", value)
+    value = PRESERVED_LINE_ORDERED_LIST_RE.sub(r"\1\2\\.\3", value)
+    value = PRESERVED_LINE_QUOTE_RE.sub(r"\1\\>\2", value)
+    return value
 
 
 def _toc_text_units(text: str) -> float:
@@ -201,9 +217,12 @@ def _build_toc_entry_typst(block_id: str, block: RenderBlock, *, text_fill: str,
                 "layout(size => { "
                 f"let page-body = box[#{{ {page_name} }}]; "
                 "let page-size = measure(page-body); "
-                f"let title-body = box[#{{ cmarker.render({title_name}, math: mitex) }}]; "
-                "let title-size = measure(title-body); "
                 "let title-max = calc.max(8pt, size.width - page-size.width - 8pt); "
+                f'let render-title(sz) = box[#{{ set text(size: sz, weight: "{font_weight}", fill: {text_fill}); cmarker.render({title_name}, math: mitex) }}]; '
+                f"let title-fits(sz) = {{ let m = measure(render-title(sz)); m.width <= title-max and m.height <= {height}pt }}; "
+                f"let chosen-size = if title-fits({max_font_pt}pt) {{ {max_font_pt}pt }} else {{ pdftr_fit_size({min_font_pt}pt, {max_font_pt}pt, 0.08pt, sz => title-fits(sz)) }}; "
+                "let title-body = render-title(chosen-size); "
+                "let title-size = measure(title-body); "
                 "let title-width = calc.min(title-size.width, title-max); "
                 "let leader-start = title-width + 2pt; "
                 "let leader-end = size.width - page-size.width - 4pt; "
@@ -249,15 +268,33 @@ def build_typst_block(
 
     if block.render_kind in {"plain", "plain_line"}:
         plain_text = block.plain_text
-        if len(plain_text) > PLAIN_LINE_FIT_MAX_CHARS:
+        min_plain_font = round(
+            max(
+                typst_config.FIT_EMERGENCY_MIN_SIZE_PT,
+                min(fields.font_size, block.fit_min_font_size_pt or PLAIN_TEXT_MIN_FONT_PT),
+            ),
+            2,
+        )
+        if len(plain_text) > PLAIN_LINE_FIT_MAX_CHARS or "\n" in plain_text:
             text_name = f"{fields.var_prefix}_txt"
             body_name = f"{fields.var_prefix}_body"
-            body_expr = typst_plain_text_expr(
+            fit = fit_dimensions(
+                width=fields.width,
+                height=fields.height,
+                font_size=fields.font_size,
+                leading=fields.leading,
+                fit_min_font_size_pt=min_plain_font,
+                fit_min_leading_em=block.fit_min_leading_em or max(0.24, fields.leading * 0.55),
+                fit_max_height_pt=min(fields.height, block.fit_max_height_pt or fields.height),
+            )
+            fit_call = typst_plain_text_fit_call(
                 text_name,
-                font_size_pt=fields.font_size,
-                leading_em=fields.leading,
+                max_font_size_pt=fields.font_size,
+                min_font_size_pt=fit["fit_min_font"],
+                max_leading_em=fields.leading,
+                min_leading_em=fit["fit_min_leading"],
+                fit_height_pt=fit["fit_target_height"],
                 font_weight=fields.font_weight,
-                text_fill=text_fill,
                 first_line_indent_pt=typst_config.first_line_indent_pt(block.first_line_indent_pt),
                 justify_text=typst_config.typst_bool(block.justify_text),
             )
@@ -266,10 +303,10 @@ def build_typst_block(
                 f'#let {text_name} = "{escape_typst_string(plain_text)}"',
                 typst_markdown_block(
                     body_name,
-                    width_pt=fields.width,
+                    width_pt=fit["width"],
                     height_pt=fields.height,
                     block_fill=block_fill,
-                    body_expr=body_expr,
+                    body_expr=f"set text(fill: {text_fill}); {fit_call}",
                 ),
                 typst_place_context(x_pt=fields.x0, y_pt=fields.y0, body_name=body_name),
             ]
@@ -283,7 +320,7 @@ def build_typst_block(
             f'#let {base_name} = box[#{{ set text(size: {fields.font_size}pt, weight: "{fields.font_weight}", fill: {text_fill}); {text_name} }}]',
             "#context {",
             f"  let base-size = measure({base_name})",
-            f"  let scaled-font = if base-size.width > {fields.width}pt {{ {fields.font_size}pt * ({fields.width}pt / base-size.width) }} else {{ {fields.font_size}pt }}",
+            f"  let scaled-font = if base-size.width > {fields.width}pt {{ calc.max({min_plain_font}pt, {fields.font_size}pt * ({fields.width}pt / base-size.width)) }} else {{ {fields.font_size}pt }}",
             f'  let {scaled_name} = block(width: {fields.width}pt, height: {fields.height}pt{block_fill})[#{{ set text(size: scaled-font, weight: "{fields.font_weight}", fill: {text_fill}); {text_name} }}]',
             f"  place(top + left, dx: {fields.x0}pt, dy: {fields.y0}pt, {scaled_name})",
             "}",
@@ -320,13 +357,28 @@ def build_typst_block(
         )
     if block.preserve_line_breaks and "\n" in markdown:
         lines_name = f"{fields.var_prefix}_lines"
-        line_values = [line.strip() for line in markdown.splitlines() if line.strip()]
-        body_expr = typst_preserved_lines_expr(
+        line_values = [
+            escape_preserved_line_markdown_prefix(line.strip())
+            for line in markdown.splitlines()
+            if line.strip()
+        ]
+        fit = fit_dimensions(
+            width=fields.width,
+            height=content_fit_height,
+            font_size=fields.font_size,
+            leading=fields.leading,
+            fit_min_font_size_pt=block.fit_min_font_size_pt or max(typst_config.FIT_EMERGENCY_MIN_SIZE_PT, fields.font_size * 0.65),
+            fit_min_leading_em=block.fit_min_leading_em or max(0.22, fields.leading * 0.5),
+            fit_max_height_pt=min(content_fit_height, block.fit_max_height_pt or content_fit_height),
+        )
+        fit_call = typst_preserved_lines_fit_call(
             lines_name,
-            font_size_pt=fields.font_size,
-            leading_em=fields.leading,
+            max_font_size_pt=fields.font_size,
+            min_font_size_pt=fit["fit_min_font"],
+            max_leading_em=fields.leading,
+            min_leading_em=fit["fit_min_leading"],
+            fit_height_pt=fit["fit_target_height"],
             font_weight=fields.font_weight,
-            text_fill=text_fill,
             justify_text="false",
         )
         parts = [
@@ -334,18 +386,23 @@ def build_typst_block(
             f"#let {lines_name} = {_typst_string_array(line_values)}",
             typst_markdown_block(
                 body_name,
-                width_pt=fields.width,
+                width_pt=fit["width"],
                 height_pt=fields.height,
                 block_fill=block_fill,
-                body_expr=body_expr,
+                body_expr=f"set text(fill: {text_fill}); {fit_call}",
                 content_top_inset_pt=formula_insets.top_pt,
                 content_bottom_inset_pt=formula_insets.bottom_pt,
             ),
             typst_place_context(x_pt=fields.x0, y_pt=fields.y0, body_name=body_name),
         ]
-        return "\n".join(parts) + "\n"
+        return "\n".join(part for part in parts if part) + "\n"
     if block.fit_to_box:
         if block.fit_single_line:
+            expanded_target_height = (
+                max(typst_config.MIN_BLOCK_SIZE_PT, float(block.fit_target_height_pt) - formula_insets.total_pt)
+                if block.fit_target_height_pt
+                else 0.0
+            )
             single_line_fit = typst_config.single_line_fit_config(
                 width_pt=fields.width,
                 height_pt=content_fit_height,
@@ -354,7 +411,7 @@ def build_typst_block(
                 fit_max_font_size_pt=block.fit_max_font_size_pt,
                 fit_max_height_pt=min(content_fit_height, block.fit_max_height_pt or content_fit_height),
                 fit_target_width_pt=block.fit_target_width_pt,
-                fit_target_height_pt=min(content_fit_height, block.fit_target_height_pt or content_fit_height),
+                fit_target_height_pt=expanded_target_height,
                 fit_shift_up_pt=block.fit_shift_up_pt,
             )
             fit_call = typst_single_line_fit_call(
@@ -363,14 +420,15 @@ def build_typst_block(
                 font_weight=fields.font_weight,
                 justify_text=justify_text,
             )
+            outer_height_pt = max(fields.height, single_line_fit.height_pt + formula_insets.total_pt)
             parts = [
                 fill_rect(fields.x0, fields.y0 - single_line_fit.shift_up_pt,
-                          single_line_fit.width_pt, fields.height),
+                          single_line_fit.width_pt, outer_height_pt),
                 f'#let {markdown_name} = "{escape_typst_string(markdown)}"',
                 typst_markdown_block(
                     body_name,
                     width_pt=single_line_fit.width_pt,
-                    height_pt=fields.height,
+                    height_pt=outer_height_pt,
                     block_fill=block_fill,
                     body_expr=f"set text(fill: {text_fill}); {fit_call}",
                     content_top_inset_pt=formula_insets.top_pt,

@@ -21,10 +21,26 @@ import {
 
 const TICK_DELAY_MS = 120;
 
+function areProgressOptionsEqual(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (!Object.is(a[key], b[key])) return false;
+  }
+  return true;
+}
+
 export function useStagedProgressAnimation({ selected, selectedIsCurrent, snapshot, selectedProgress, jobId }) {
   const displayedProgressByStageRef = useRef({});
   const timerRef = useRef(null);
   const [renderOptions, setRenderOptions] = useState(null);
+
+  function commitRenderOptions(nextOptions) {
+    setRenderOptions((previous) => (areProgressOptionsEqual(previous, nextOptions) ? previous : nextOptions));
+  }
 
   function clear() {
     if (timerRef.current) {
@@ -61,7 +77,7 @@ export function useStagedProgressAnimation({ selected, selectedIsCurrent, snapsh
     if (!shouldAnimate) {
       clear();
       rememberProgress(selected, targetCurrent, targetTotal);
-      setRenderOptions(buildProgressOptions({ selected, selectedIsCurrent, snapshot, selectedProgress }));
+      commitRenderOptions(buildProgressOptions({ selected, selectedIsCurrent, snapshot, selectedProgress }));
       return undefined;
     }
 
@@ -70,7 +86,7 @@ export function useStagedProgressAnimation({ selected, selectedIsCurrent, snapsh
     const tick = () => {
       displayedCurrent = Math.min(targetCurrent, displayedCurrent + 1);
       rememberProgress(selected, displayedCurrent, targetTotal);
-      setRenderOptions(buildProgressOptions({
+      commitRenderOptions(buildProgressOptions({
         selected, selectedIsCurrent, snapshot, selectedProgress, displayedCurrent,
       }));
       if (displayedCurrent < targetCurrent) {

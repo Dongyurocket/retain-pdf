@@ -190,6 +190,7 @@ mod tests {
     #[test]
     fn apply_line_keeps_upload_done_in_processing_stage() {
         let mut job = build_job();
+        job.request_payload.ocr.provider = "mineru".to_string();
         apply_line(&mut job, "upload done: /tmp/source.pdf");
         assert_eq!(job.stage.as_deref(), Some("mineru_processing"));
         assert_eq!(
@@ -201,6 +202,7 @@ mod tests {
     #[test]
     fn apply_line_updates_provider_diagnostics_for_batch_state() {
         let mut job = build_job();
+        job.request_payload.ocr.provider = "mineru".to_string();
         apply_line(&mut job, "batch_id: batch-123");
         apply_line(&mut job, "batch batch-123: state=running");
 
@@ -220,6 +222,28 @@ mod tests {
     }
 
     #[test]
+    fn apply_line_ignores_mineru_heuristics_for_non_mineru_or_non_ocr_stages() {
+        let mut paddle_job = build_job();
+        paddle_job.request_payload.ocr.provider = "paddle".to_string();
+        paddle_job.stage = Some(job_stage_str(JobStage::OcrProcessing).to_string());
+        apply_line(&mut paddle_job, "upload done: /tmp/source.pdf");
+        apply_line(&mut paddle_job, "batch batch-999: state=running");
+        assert_eq!(paddle_job.stage.as_deref(), Some("ocr_processing"));
+        assert!(paddle_job
+            .artifacts
+            .as_ref()
+            .and_then(|a| a.ocr_provider_diagnostics.as_ref())
+            .is_none());
+
+        let mut translating_mineru = build_job();
+        translating_mineru.request_payload.ocr.provider = "mineru".to_string();
+        translating_mineru.stage = Some(job_stage_str(JobStage::Translating).to_string());
+        apply_line(&mut translating_mineru, "upload done: /tmp/source.pdf");
+        apply_line(&mut translating_mineru, "task task-1: state=running");
+        assert_eq!(translating_mineru.stage.as_deref(), Some("translating"));
+    }
+
+    #[test]
     fn apply_line_no_longer_guesses_translation_stage_from_text_progress() {
         let mut job = build_job();
         apply_line(&mut job, "book: completed batch 2/10");
@@ -233,6 +257,7 @@ mod tests {
     #[test]
     fn attach_provider_failure_surfaces_expired_token_detail() {
         let mut job = build_job();
+        job.request_payload.ocr.provider = "mineru".to_string();
         job.stage = Some(job_stage_str(JobStage::MineruProcessing).to_string());
         attach_provider_failure(
             &mut job,
@@ -248,6 +273,7 @@ mod tests {
     #[test]
     fn attach_provider_failure_surfaces_invalid_token_detail() {
         let mut job = build_job();
+        job.request_payload.ocr.provider = "mineru".to_string();
         job.stage = Some(job_stage_str(JobStage::MineruProcessing).to_string());
         attach_provider_failure(
             &mut job,
@@ -263,6 +289,7 @@ mod tests {
     #[test]
     fn attach_provider_failure_preserves_expired_token_detail_against_generic_fallback() {
         let mut job = build_job();
+        job.request_payload.ocr.provider = "mineru".to_string();
         job.stage = Some(job_stage_str(JobStage::MineruProcessing).to_string());
         attach_provider_failure(
             &mut job,
@@ -278,6 +305,7 @@ mod tests {
     #[test]
     fn attach_provider_failure_preserves_invalid_token_detail_against_generic_fallback() {
         let mut job = build_job();
+        job.request_payload.ocr.provider = "mineru".to_string();
         job.stage = Some(job_stage_str(JobStage::MineruProcessing).to_string());
         attach_provider_failure(
             &mut job,
@@ -288,5 +316,34 @@ mod tests {
             .as_deref()
             .unwrap_or_default()
             .contains("Token 无效"));
+    }
+
+    #[test]
+    fn attach_provider_failure_ignores_non_mineru_and_non_ocr_stages() {
+        let mut paddle_job = build_job();
+        paddle_job.request_payload.ocr.provider = "paddle".to_string();
+        paddle_job.stage = Some(job_stage_str(JobStage::OcrProcessing).to_string());
+        attach_provider_failure(
+            &mut paddle_job,
+            r#"MinerU {"code":"A0211","msg":"token expired","trace_id":"trace-1"}"#,
+        );
+        assert!(paddle_job
+            .artifacts
+            .as_ref()
+            .and_then(|a| a.ocr_provider_diagnostics.as_ref())
+            .is_none());
+
+        let mut translating_job = build_job();
+        translating_job.request_payload.ocr.provider = "mineru".to_string();
+        translating_job.stage = Some(job_stage_str(JobStage::Translating).to_string());
+        attach_provider_failure(
+            &mut translating_job,
+            r#"MinerU {"code":"A0211","msg":"token expired","trace_id":"trace-1"}"#,
+        );
+        assert!(translating_job
+            .artifacts
+            .as_ref()
+            .and_then(|a| a.ocr_provider_diagnostics.as_ref())
+            .is_none());
     }
 }

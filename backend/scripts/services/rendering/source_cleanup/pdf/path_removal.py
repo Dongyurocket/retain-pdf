@@ -15,6 +15,7 @@ from services.rendering.source_cleanup.planning.drawing_classifier import rect_i
 PATH_CONSTRUCTION_OPERATORS = frozenset({"m", "l", "c", "v", "y", "h", "re"})
 PATH_PAINT_OPERATORS = frozenset({"f", "F", "f*", "B", "B*", "b", "b*", "S", "s", "n"})
 TEXT_LIKE_PATH_PAINT_OPERATORS = frozenset({"f", "F", "f*"})
+MIN_PATH_STRIP_OVERLAP_RATIO = 0.60
 
 
 @dataclass(frozen=True)
@@ -77,7 +78,10 @@ def decide_path_paint_rewrite(
         return PathPaintRewriteDecision(remove=False, rect=path_rect)
     if not rect_is_text_like_fill_path(fitz.Rect(path_rect)):
         return PathPaintRewriteDecision(remove=False, rect=path_rect)
-    remove = strip_index.intersects(path_rect) and not protected_index.intersects(path_rect)
+    remove = (
+        strip_index.overlap_ratio(path_rect) >= MIN_PATH_STRIP_OVERLAP_RATIO
+        and not protected_index.intersects(path_rect)
+    )
     return PathPaintRewriteDecision(remove=remove, rect=path_rect)
 
 

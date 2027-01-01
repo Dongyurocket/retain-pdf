@@ -30,7 +30,13 @@ pub(crate) use runtime_state::{
     register_job_retry, sync_runtime_state,
 };
 pub use worker_process::terminate_job_process_tree;
-pub(crate) use worker_process::{terminate_job_process_tree_blocking, worker_process_exists};
+#[cfg(all(test, windows))]
+pub(crate) use worker_process::{
+    query_process_creation_time, unregister_worker_creation_time_for_test,
+};
+pub(crate) use worker_process::{
+    restore_worker_creation_time, terminate_job_process_tree_blocking, worker_process_exists,
+};
 
 pub(crate) fn format_error_chain(err: &anyhow::Error) -> String {
     let causes: Vec<String> = err

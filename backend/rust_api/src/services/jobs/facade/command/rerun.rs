@@ -28,6 +28,17 @@ impl<'a> JobsFacade<'a> {
     ) -> Result<JobSubmissionView, AppError> {
         let _rerun_guard = lock_in_place_rerun()?;
         let source_job = load_job_or_404(self.command.db, source_job_id)?;
+        if let Some(document_id) = self
+            .command
+            .db
+            .is_document_deleting_for_job(source_job_id)?
+        {
+            return Err(AppError::conflict_because_with(
+                "document_deleting",
+                format!("document is currently being deleted: {document_id}"),
+                serde_json::json!({ "document_id": document_id }),
+            ));
+        }
         let plan = resume_plan_with_root(&source_job, self.command.control.data_root);
         if !plan.can_resume {
             let reason = plan
@@ -42,6 +53,10 @@ impl<'a> JobsFacade<'a> {
             return Err(AppError::bad_request(reason));
         }
         if plan.resume_workflow == Some(WorkflowKind::Render) {
+            let _cleanup_guard =
+                crate::services::derived_artifacts::intermediates::protect_job_from_cleanup(
+                    source_job_id,
+                );
             let job = prepare_in_place_render_job(source_job, self.command.control.data_root)?;
             let job = match start_job_execution(&self.command.submit.launcher, job.clone()) {
                 Ok(job) => job,
@@ -108,6 +123,7 @@ pub(super) fn prepare_in_place_render_job(
     job.started_at = None;
     job.finished_at = None;
     job.pid = None;
+    job.pid_created_at = None;
     job.command.clear();
     job.error = None;
     job.stage = Some("queued".to_string());

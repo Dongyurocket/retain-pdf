@@ -5,7 +5,10 @@ from concurrent.futures import as_completed
 from dataclasses import dataclass
 
 from services.translation.core.payload import apply_translated_text_map
+from services.translation.core.payload.parts.apply import apply_group_translated_entry
+from services.translation.core.payload.parts.common import effective_translation_unit_id
 from services.translation.core.payload.parts.diagnostics import record_translation_diagnostics
+from services.translation.core.reading_order import continuation_reading_order
 from services.translation.services.agents.coordinator import TranslationAgentCoordinator
 from services.translation.services.agents.repair import TranslationRepairRequest
 from services.translation.services.agents.repair import RepairAgent
@@ -56,6 +59,73 @@ class AgentRepairPipelineResult:
         }
 
 
+def _group_members_by_key(payload: list[dict]) -> dict[str, list[dict]]:
+    groups: dict[str, list[dict]] = {}
+    for item in payload:
+        group_key = _continuation_group_key(item)
+        if group_key:
+            groups.setdefault(group_key, []).append(item)
+    return {key: continuation_reading_order(members) for key, members in groups.items()}
+
+
+def _continuation_group_key(item: dict) -> str:
+    group_id = str(item.get("continuation_group", "") or "").strip()
+    if group_id:
+        return f"cg:{group_id}"
+    unit_id = str(item.get("translation_unit_id", "") or "").strip()
+    if unit_id.startswith("__cg__:") or unit_id.startswith("group:"):
+        return unit_id
+    return ""
+
+
+def _build_group_repair_representative(
+    members: list[dict],
+    translated_results: dict[str, dict[str, str]],
+) -> tuple[dict, dict[str, str]]:
+    head = members[0]
+    unit_id = effective_translation_unit_id(head) or str(head.get("item_id", "") or "")
+    combined_source = str(
+        head.get("translation_unit_protected_source_text")
+        or head.get("group_protected_source_text")
+        or ""
+    ).strip()
+    if not combined_source:
+        combined_source = " ".join(
+            str(m.get("protected_source_text") or m.get("source_text") or "").strip()
+            for m in members
+            if str(m.get("protected_source_text") or m.get("source_text") or "").strip()
+        ).strip()
+    representative = dict(head)
+    representative["item_id"] = unit_id
+    representative["translation_unit_protected_source_text"] = combined_source
+    representative["protected_source_text"] = combined_source
+    representative["source_text"] = str(head.get("translation_unit_original_source_text") or combined_source)
+    representative["translation_unit_member_ids"] = [str(m.get("item_id", "") or "") for m in members]
+
+    unit_result = translated_results.get(unit_id)
+    if isinstance(unit_result, dict):
+        combined_result = dict(unit_result)
+    else:
+        member_texts: list[str] = []
+        for member in members:
+            mid = str(member.get("item_id", "") or "")
+            entry = translated_results.get(mid) or {}
+            text = str(entry.get("translated_text", "") or "").strip()
+            if text:
+                member_texts.append(text)
+        unit_text = str(
+            head.get("translation_unit_protected_translated_text")
+            or head.get("group_protected_translated_text")
+            or " ".join(member_texts)
+            or ""
+        ).strip()
+        combined_result = {
+            "decision": "translate",
+            "translated_text": unit_text,
+        }
+    return representative, combined_result
+
+
 def run_agent_repair_pipeline(
     *,
     payload: list[dict],
@@ -67,9 +137,13 @@ def run_agent_repair_pipeline(
     model: str = "",
     base_url: str = "",
 ) -> AgentRepairPipelineResult:
-    candidates: list[tuple[dict, dict[str, str], list[TranslationQualityIssue]]] = []
+    # Each candidate carries: (review_item, target_members_for_apply, translated_result, issues)
+    candidates: list[tuple[dict, list[dict], dict[str, str], list[TranslationQualityIssue]]] = []
     reviewed = 0
     skipped = 0
+    grouped_members = _group_members_by_key(payload)
+    processed_groups: set[str] = set()
+
     for item in payload:
         item_id = str(item.get("item_id", "") or "")
         if not item_id or item_id not in translated_results:
@@ -79,8 +153,45 @@ def run_agent_repair_pipeline(
             _record_agent_repair_skip(item, "policy_keep_origin_item", [])
             continue
         if _is_group_member_item(item):
-            skipped += 1
-            _record_agent_repair_skip(item, "continuation_group_member", [])
+            group_key = _continuation_group_key(item)
+            members = grouped_members.get(group_key, [item])
+            # Only repair a continuation group when all present members form a real group (>= 2 members);
+            # an isolated orphan fragment without its sibling members cannot be safely re-split.
+            if len(members) < 2:
+                skipped += 1
+                _record_agent_repair_skip(item, "continuation_group_member", [])
+                continue
+            if group_key in processed_groups:
+                continue
+            processed_groups.add(group_key)
+            if any(_should_skip_policy_keep_origin_item(member) for member in members):
+                skipped += 1
+                for member in members:
+                    _record_agent_repair_skip(member, "policy_keep_origin_item", [])
+                continue
+            if any(_already_repaired_in_flight(member) for member in members):
+                skipped += 1
+                for member in members:
+                    _record_agent_repair_skip(member, "already_repaired_in_flight", [])
+                continue
+            rep_item, rep_translated = _build_group_repair_representative(members, translated_results)
+            rep_id = str(rep_item.get("item_id", "") or "")
+            review = coordinator.review_batch([rep_item], {rep_id: rep_translated})
+            reviewed += review.reviewed_item_count
+            if _has_blocking_issue(review.issues):
+                skipped += 1
+                for member in members:
+                    _record_agent_repair_skip(member, "blocking_quality_issue", review.issues)
+                continue
+            issues = _repairable_review_issues(review)
+            if not issues:
+                continue
+            if _is_exhausted_residue_candidate(members[0], issues):
+                skipped += 1
+                for member in members:
+                    _record_agent_repair_skip(member, "residue_retries_exhausted", issues)
+                continue
+            candidates.append((rep_item, members, rep_translated, issues))
             continue
         if _already_repaired_in_flight(item):
             # 重试链的定界符修复/乱码重建已经成功处理过,不再追打
@@ -104,7 +215,7 @@ def run_agent_repair_pipeline(
             skipped += 1
             _record_agent_repair_skip(item, "residue_retries_exhausted", issues)
             continue
-        candidates.append((item, translated_result, issues))
+        candidates.append((item, [item], translated_result, issues))
 
     if max_items is not None:
         skipped += max(0, len(candidates) - max(0, max_items))
@@ -113,11 +224,13 @@ def run_agent_repair_pipeline(
     repaired = 0
     failed = 0
     repaired_results: dict[str, dict[str, object]] = {}
+    repaired_groups: list[tuple[list[dict], dict[str, object]]] = []
     repair_workers = _agent_repair_worker_count(len(candidates))
     if repair_workers <= 1:
         repair_outputs = [
             _run_single_agent_repair(
-                item=item,
+                item=rep_item,
+                target_members=target_members,
                 translated_result=translated_result,
                 issues=issues,
                 coordinator=coordinator,
@@ -126,7 +239,7 @@ def run_agent_repair_pipeline(
                 model=model,
                 base_url=base_url,
             )
-            for item, translated_result, issues in candidates
+            for rep_item, target_members, translated_result, issues in candidates
         ]
     else:
         repair_outputs = []
@@ -134,7 +247,8 @@ def run_agent_repair_pipeline(
             futures = [
                 executor.submit(
                     _run_single_agent_repair,
-                    item=item,
+                    item=rep_item,
+                    target_members=target_members,
                     translated_result=translated_result,
                     issues=issues,
                     coordinator=coordinator,
@@ -143,23 +257,31 @@ def run_agent_repair_pipeline(
                     model=model,
                     base_url=base_url,
                 )
-                for item, translated_result, issues in candidates
+                for rep_item, target_members, translated_result, issues in candidates
             ]
             for future in as_completed(futures):
                 repair_outputs.append(future.result())
 
-    for item, repair_result, exc in repair_outputs:
-        item_id = str(item.get("item_id", "") or "")
+    effective_glossary = glossary_entries if glossary_entries is not None else getattr(coordinator, "_glossary_entries", None)
+    for rep_item, target_members, target_issues, repair_result, exc in repair_outputs:
+        item_id = str(rep_item.get("item_id", "") or "")
         if exc is not None or repair_result is None:
             failed += 1
-            _record_agent_repair_failure(item, exc or RuntimeError("empty repair result"))
+            for member in target_members:
+                _record_agent_repair_failure(member, exc or RuntimeError("empty repair result"))
             continue
-        validation_issues = _validate_repair_result(item, repair_result.repaired_text)
+        validation_issues = _validate_repair_result(
+            rep_item,
+            repair_result.repaired_text,
+            target_issues=target_issues,
+            glossary_entries=effective_glossary,
+        )
         if validation_issues:
             failed += 1
-            _record_agent_repair_rejected(item, validation_issues)
+            for member in target_members:
+                _record_agent_repair_rejected(member, validation_issues)
             continue
-        repaired_results[item_id] = {
+        repaired_entry: dict[str, object] = {
             "decision": "translate",
             "translated_text": repair_result.repaired_text,
             "final_status": "translated",
@@ -170,12 +292,23 @@ def run_agent_repair_pipeline(
                 "confidence": repair_result.confidence,
                 "needs_manual_review": repair_result.needs_manual_review,
                 "notes": repair_result.notes,
+                "dead_letter": False,
+                "unresolved_dead_letter": False,
+                "retained_failed_origin_chunks": False,
+                "degraded_chunk_count": 0,
+                "partial_export_kept_origin": False,
             },
         }
+        if len(target_members) > 1:
+            repaired_groups.append((target_members, repaired_entry))
+        else:
+            repaired_results[item_id] = repaired_entry
         repaired += 1
 
     if repaired_results:
         apply_translated_text_map(payload, repaired_results)
+    for group_members, repaired_entry in repaired_groups:
+        apply_group_translated_entry(group_members, repaired_entry)
     return AgentRepairPipelineResult(
         reviewed_items=reviewed,
         candidate_items=len(candidates),
@@ -194,6 +327,7 @@ def _agent_repair_worker_count(candidate_count: int) -> int:
 def _run_single_agent_repair(
     *,
     item: dict,
+    target_members: list[dict],
     translated_result: dict[str, str],
     issues: list[TranslationQualityIssue],
     coordinator: TranslationAgentCoordinator,
@@ -205,6 +339,8 @@ def _run_single_agent_repair(
     try:
         return (
             item,
+            target_members,
+            issues,
             coordinator.run_repair(
                 TranslationRepairRequest(
                     item=item,
@@ -219,7 +355,7 @@ def _run_single_agent_repair(
             None,
         )
     except Exception as exc:
-        return item, None, exc
+        return item, target_members, issues, None, exc
 
 
 def _repairable_review_issues(report: TranslationQualityReport) -> list[TranslationQualityIssue]:
@@ -281,7 +417,13 @@ def _record_agent_repair_failure(item: dict, exc: Exception) -> None:
     )
 
 
-def _validate_repair_result(item: dict, repaired_text: str) -> list[TranslationQualityIssue]:
+def _validate_repair_result(
+    item: dict,
+    repaired_text: str,
+    *,
+    target_issues: list[TranslationQualityIssue] | None = None,
+    glossary_entries: list | None = None,
+) -> list[TranslationQualityIssue]:
     item_id = str(item.get("item_id", "") or "")
     review = review_translation_item(
         item,
@@ -289,11 +431,14 @@ def _validate_repair_result(item: dict, repaired_text: str) -> list[TranslationQ
             "decision": "translate",
             "translated_text": repaired_text,
         },
+        glossary_entries=glossary_entries,
     )
+    target_kinds = {issue.kind for issue in (target_issues or [])}
     return [
         issue
         for issue in review.issues
-        if issue.item_id == item_id and issue.severity == "error"
+        if issue.item_id == item_id
+        and (issue.severity == "error" or issue.kind in target_kinds)
     ]
 
 

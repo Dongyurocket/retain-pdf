@@ -300,12 +300,12 @@
   }
 
   & code {
-    font-family: 'SFMono-Regular', 'JetBrains Mono', 'Consolas', monospace;
+    font-family: var(--font-mono);
   }
 
   & pre {
-    background: var(--ink);
-    color: var(--paper);
+    background: var(--code-bg);
+    color: var(--code-fg);
     padding: 16px 18px;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
@@ -330,9 +330,9 @@
   max-height: 78vh;
   border-radius: 14px;
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--shadow-color) 6%, transparent);
-  font-family: 'SFMono-Regular', 'JetBrains Mono', 'Consolas', monospace;
-  background: var(--ink);
-  color: var(--paper);
+  font-family: var(--font-mono);
+  background: var(--code-bg);
+  color: var(--code-fg);
   padding: 16px 18px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;

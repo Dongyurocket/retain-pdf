@@ -3,7 +3,6 @@ import {
   loadPersistedConfig,
   savePersistedDesktopConfig,
 } from "../config/desktop-persistence.js";
-import { savePersistedBrowserStoredConfig } from "../config/persisted-config.js";
 import {
   applyDefaultCredentialInputs,
 } from "../features/credentials/default-state-port.js";
@@ -68,21 +67,25 @@ export async function bootstrapDesktop(initialConfig = null) {
   }
 }
 
-export async function saveDesktopConfig(browserConfig: any = {}, afterSave) {
+export async function saveDesktopConfig(browserConfig: any = {}, afterSave?: () => unknown) {
   const source = (typeof browserConfig === "object" && browserConfig !== null) ? browserConfig : {};
   const nextBrowserConfig = { ...(source.browserConfig || source) };
-  const markConfigured = !!source.markConfigured;
-  const callback = afterSave;
-  let persisted = await savePersistedBrowserStoredConfig({
-    ...nextBrowserConfig,
+  const markConfigured = Boolean(source.markConfigured || source.firstRunCompleted);
+  const nextDeveloperConfig = source.developerConfig && typeof source.developerConfig === "object"
+    ? { ...getDeveloperConfig(state), ...source.developerConfig }
+    : undefined;
+  delete nextBrowserConfig.markConfigured;
+  delete nextBrowserConfig.developerConfig;
+  delete nextBrowserConfig.firstRunCompleted;
+
+  // 单次原子 IPC：同步落盘凭证、开发配置与 firstRunCompleted，避免多次串行覆盖。
+  const persisted = await savePersistedDesktopConfig({
+    browserConfig: nextBrowserConfig,
+    ...(nextDeveloperConfig ? { developerConfig: nextDeveloperConfig } : {}),
+    ...(markConfigured ? { firstRunCompleted: true } : {}),
   });
   setDeveloperConfig(state, persisted.developerConfig || getDeveloperConfig(state));
   applyDefaultCredentialInputs(persisted.browserConfig || {});
-  if (markConfigured && !persisted.firstRunCompleted) {
-    persisted = await savePersistedDesktopConfig({ firstRunCompleted: true });
-    setDeveloperConfig(state, persisted.developerConfig || getDeveloperConfig(state));
-    applyDefaultCredentialInputs(persisted.browserConfig || {});
-  }
   setDesktopConfigured(state, persisted.firstRunCompleted);
   if (isDesktopConfigured(state)) {
     closeSetupDialog();
@@ -92,12 +95,12 @@ export async function saveDesktopConfig(browserConfig: any = {}, afterSave) {
       errorBox.classList?.add("hidden");
     }
   }
-  if (callback) {
+  if (afterSave) {
     try {
-      await callback();
+      await afterSave();
     } catch (error) {
       if (isDesktopConfigured(state)) {
-        const message = error?.message || String(error);
+        const message = (error as { message?: string })?.message || String(error);
         throw new Error(`首次配置已保存，但当前无法连接本地后端。${message}`);
       }
       throw error;
@@ -105,5 +108,8 @@ export async function saveDesktopConfig(browserConfig: any = {}, afterSave) {
   }
   setDeveloperConfig(state, persisted.developerConfig || getDeveloperConfig(state));
   applyDefaultCredentialInputs(persisted.browserConfig || {});
-  return persisted;
+  return {
+    ...persisted,
+    taskOptionsSaved: Boolean(nextDeveloperConfig),
+  };
 }

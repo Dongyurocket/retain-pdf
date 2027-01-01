@@ -236,7 +236,19 @@ export class RetainPdfClient {
 
   get activeApiBase() {
     const s = this.getSettings();
+    if (s.apiBaseAuto) {
+      return (this._activeApiBase || "").replace(/\/+$/, "");
+    }
     return (this._activeApiBase || s.apiBase || DEFAULT_API_BASE).replace(/\/+$/, "");
+  }
+
+  _invalidateConnectionState() {
+    const s = this.getSettings();
+    if (s.apiBaseAuto) {
+      this._activeApiBase = "";
+    }
+    this._capabilitiesCache = null;
+    this._capabilitiesCachedAt = 0;
   }
 
   _headers(current = null, { idempotencyKey = "", extraHeaders = null } = {}) {
@@ -281,13 +293,16 @@ export class RetainPdfClient {
       "Start the RetainPDF desktop application (or local Rust API server) and retry. " +
       "If using a non-default URL or key, set RETAINPDF_API_BASE / RETAINPDF_API_KEY or pass --config. " +
       "For unattended Windows setups, pass --auto-launch-desktop or RETAINPDF_MCP_AUTO_LAUNCH_DESKTOP=1.";
+    const targetLabel = base
+      ? `at ${base}`
+      : "(auto-discovery failed; no verified RetainPDF backend found)";
     return new RetainPdfApiError(
-      `RetainPDF API unreachable at ${base}: ${redactText(causeMsg, s.secretValues())}`,
+      `RetainPDF API unreachable ${targetLabel}: ${redactText(causeMsg, s.secretValues())}`,
       {
         errorCode: "desktop_unreachable",
         retryable: true,
         hint,
-        details: { api_base: base, api_base_auto: s.apiBaseAuto },
+        details: { api_base: base, api_base_auto: s.apiBaseAuto, verified: Boolean(base) },
       },
     );
   }
@@ -352,6 +367,13 @@ export class RetainPdfClient {
     const s = this.getSettings();
     const timeoutMs = Math.max(1000, Math.round(s.timeoutSeconds * 1000));
 
+    // In auto-discovery mode, never transmit X-API-Key to any unverified base URL.
+    if (s.apiBaseAuto && !this.activeApiBase) {
+      if (!(await this.rediscoverApiBase())) {
+        throw this._unreachableError(new Error("no verified RetainPDF backend discovered"));
+      }
+    }
+
     const doFetch = async () => {
       const url = buildUrl(this.activeApiBase, urlPath, params);
       const reqHeaders = this._headers(s, { idempotencyKey, extraHeaders: headers });
@@ -374,6 +396,7 @@ export class RetainPdfClient {
       if (!isTransportError(err)) {
         throw err;
       }
+      this._invalidateConnectionState();
       if (!(await this.rediscoverApiBase())) {
         throw this._unreachableError(err);
       }
@@ -381,6 +404,7 @@ export class RetainPdfClient {
         return await doFetch();
       } catch (retryErr) {
         if (isTransportError(retryErr)) {
+          this._invalidateConnectionState();
           throw this._unreachableError(retryErr);
         }
         throw retryErr;

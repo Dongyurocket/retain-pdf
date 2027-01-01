@@ -22,32 +22,47 @@
   desktop-body 的覆盖,原规则已删除。
 */
 @utility detail-timeline-overlay {
-  @apply fixed inset-0 z-[100];
-  background: color-mix(in srgb, var(--shadow-color) 32%, transparent);
-  backdrop-filter: blur(8px);
+  @apply fixed inset-0;
+  z-index: var(--z-dialog, 100);
+  background: var(--dialog-scrim);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
 }
 
 @utility detail-timeline-dialog {
+  display: flex;
+  flex-direction: column;
   width: min(920px, calc(100vw - 24px));
+  height: min(82vh, 920px);
   max-height: min(82vh, 920px);
-  border-radius: 28px;
+  border-radius: var(--panel-radius);
 
   & .desktop-shell {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+    height: 100%;
     border: 1px solid var(--line);
-    border-radius: 28px;
+    border-radius: var(--panel-radius);
     box-shadow: 0 24px 64px color-mix(in srgb, var(--shadow-color) 18%, transparent);
+    overflow: hidden;
   }
 
   & .desktop-head {
+    flex: 0 0 auto;
     padding: 18px 20px;
     border-color: var(--line);
   }
 
   & .desktop-body {
     display: block;
+    flex: 1 1 auto;
+    min-height: 0;
     padding: 18px 20px 20px;
     background: var(--bg);
-    overflow: auto;
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
 }
 
@@ -63,14 +78,28 @@
 }
 
 .detail-body .detail-modal-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 34px;
   height: 34px;
-  border: 1px solid var(--line);
+  border: 0;
   border-radius: 999px;
-  background: var(--paper);
-  color: var(--ink);
-  font-size: 20px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 22px;
   line-height: 1;
+  cursor: pointer;
+  transition: background-color 150ms var(--ease-out), color 150ms var(--ease-out), transform 160ms var(--ease-out);
+}
+
+.detail-body .detail-modal-close:hover {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  color: var(--ink);
+}
+
+.detail-body .detail-modal-close:active {
+  transform: scale(0.94);
 }
 
 .detail-body .detail-modal-status {

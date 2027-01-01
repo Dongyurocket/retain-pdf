@@ -34,6 +34,7 @@ from foundation.config import fonts
 from foundation.config.toc_mode import TOC_MODE_REFLOW
 from foundation.config.toc_mode import resolve_toc_mode
 from services.rendering.document.metadata import copy_toc_for_page_map
+from services.rendering.document.page_map import RenderPageMap
 from services.rendering.document.pikepdf_overlay import overlay_pdf_pages_with_pikepdf
 from services.rendering.layout.inline_content.mode_router import build_item_render_markdown
 from services.rendering.layout.payload.render_item import seed_render_fields
@@ -230,6 +231,7 @@ def _keep_reader_layout(
     source_pdf_path: Path,
     original_pdf_path: Path | None,
     restored_regions: list[tuple[int, list[float]]],
+    page_map: RenderPageMap | None = None,
 ) -> dict[str, object]:
     """最后一遍排版的 layout.json 按页存到译文 PDF 旁边，连同底图（reader_layout.py），给阅读页的 HTML 页照着画。
 
@@ -247,10 +249,14 @@ def _keep_reader_layout(
             restored_regions=restored_regions,
             # 引擎的 --font-path，再加引擎自带的后备字体（engine/data/fonts/fallback，src/output/pdf/fonts.js 的 BUNDLED_FONT_DIRS）
             font_dirs=[*fonts.typst_font_dirs(), Path(runtime.entry).parent.parent / "data" / "fonts" / "fallback"],
+            page_map=page_map,
         )
-    except Exception as exc:  # noqa: BLE001 - 版面是附带产物，坏了不连累译文
+    except Exception as exc:
         print(f"rpr_fit reader layout not kept: {type(exc).__name__}: {exc}", flush=True)
-        return {"kept": False, "error": f"{type(exc).__name__}: {exc}"[:500]}
+        raise RprEngineFailed(
+            "reader_layout_save_failed",
+            f"rpr_fit reader-layout save failed: {type(exc).__name__}: {exc}",
+        ) from exc
     return {"kept": True, **saved}
 
 
@@ -521,12 +527,16 @@ def build_book_rpr_fit_pdf(
                 output_pdf_path=base_subset,
                 page_indices=output_page_indices,
             )
-            position = {page: offset for offset, page in enumerate(output_page_indices)}
+            subset_page_map = RenderPageMap.from_source_page_indices(output_page_indices)
             merge = overlay_pdf_pages_with_pikepdf(
                 source_pdf_path=base_subset,
                 overlay_pdf_path=run.overlay_pdf,
                 output_pdf_path=output_pdf_path,
-                source_page_indices=[position[page] for page in page_indices],
+                source_page_indices=[
+                    target_index
+                    for page in page_indices
+                    if (target_index := subset_page_map.target_page_index_for_source(page)) is not None
+                ],
             )
         else:
             # overlay：在渲染源上叠加，其余页原样保留，目录随原件（与 overlay 路线一致）。
@@ -541,8 +551,90 @@ def build_book_rpr_fit_pdf(
         diagnostics["rpr_merge_elapsed_seconds"] = round(time.perf_counter() - merge_started, 3)
         return run
 
+    def _merge_localized_layout(base_out_dir: Path, patch_out_dir: Path) -> None:
+        base_layout_path = base_out_dir / "layout.json"
+        patch_layout_path = patch_out_dir / "layout.json"
+        if not base_layout_path.is_file() or not patch_layout_path.is_file():
+            return
+        base_layout = json.loads(base_layout_path.read_text(encoding="utf-8"))
+        patch_layout = json.loads(patch_layout_path.read_text(encoding="utf-8"))
+        patched_by_index = {
+            int(page["index"]): page
+            for page in patch_layout.get("pages") or []
+            if isinstance(page, dict) and page.get("index") is not None
+        }
+        merged_pages: list[dict] = []
+        seen_indices: set[int] = set()
+        for page in base_layout.get("pages") or []:
+            idx = int(page["index"])
+            seen_indices.add(idx)
+            merged_pages.append(patched_by_index.get(idx, page))
+        for idx, page in sorted(patched_by_index.items()):
+            if idx not in seen_indices:
+                merged_pages.append(page)
+        base_layout["pages"] = sorted(merged_pages, key=lambda p: int(p["index"]))
+        existing_font_keys = {str(f.get("key") or "") for f in base_layout.get("fonts") or [] if isinstance(f, dict)}
+        for font in patch_layout.get("fonts") or []:
+            if isinstance(font, dict) and str(font.get("key") or "") not in existing_font_keys:
+                base_layout.setdefault("fonts", []).append(font)
+                existing_font_keys.add(str(font.get("key") or ""))
+        patch_math_dir = patch_out_dir / "math"
+        if patch_math_dir.is_dir():
+            base_math_dir = base_out_dir / "math"
+            base_math_dir.mkdir(parents=True, exist_ok=True)
+            for svg in patch_math_dir.glob("*.svg"):
+                shutil.copy2(svg, base_math_dir / svg.name)
+        base_layout_path.write_text(json.dumps(base_layout, ensure_ascii=False), encoding="utf-8")
+
+    def render_localized_pass(out_name: str, subset_pages: list[int]):
+        (engine_dir / "translations.json").write_text(json.dumps(items, ensure_ascii=False), encoding="utf-8")
+        subset_input_path = engine_dir / f"rpr-fit-input-{out_name}.json"
+        subset_payload = {**payload, "pages": list(subset_pages)}
+        subset_input_path.write_text(json.dumps(subset_payload, ensure_ascii=False), encoding="utf-8")
+        patch_run = run_engine(runtime, input_path=subset_input_path, out_dir=engine_dir / out_name)
+        overlay_pages = _pdf_page_count(patch_run.overlay_pdf)
+        if overlay_pages != len(subset_pages):
+            raise RprEngineFailed(
+                "engine_output_invalid",
+                f"rpr_fit 局部重排叠加层页数 {overlay_pages} 与受影响页数 {len(subset_pages)} 不一致",
+            )
+        patch_base = engine_dir / f"rpr-fit-patch-base-{out_name}.pdf"
+        patch_merged = engine_dir / f"rpr-fit-patch-merged-{out_name}.pdf"
+        _extract_page_indices_with_pikepdf(
+            source_pdf_path=source_pdf_path,
+            output_pdf_path=patch_base,
+            page_indices=subset_pages,
+        )
+        patch_merge = overlay_pdf_pages_with_pikepdf(
+            source_pdf_path=patch_base,
+            overlay_pdf_path=patch_run.overlay_pdf,
+            output_pdf_path=patch_merged,
+            source_page_indices=list(range(len(subset_pages))),
+        )
+        if patch_merge.pages_merged != len(subset_pages):
+            raise RprEngineFailed("merge_incomplete", f"局部重排只合并了 {patch_merge.pages_merged}/{len(subset_pages)} 页")
+        position_of_page = {page: offset for offset, page in output_pages.items()}
+        splice_tmp = output_pdf_path.with_name(output_pdf_path.name + ".splice.pdf")
+        try:
+            with pikepdf.Pdf.open(output_pdf_path) as full_doc, pikepdf.Pdf.open(patch_merged) as patch_doc:
+                for patch_idx, source_page_idx in enumerate(subset_pages):
+                    target_pos = position_of_page.get(source_page_idx)
+                    if target_pos is not None and 0 <= target_pos < len(full_doc.pages):
+                        full_doc.pages[target_pos] = patch_doc.pages[patch_idx]
+                full_doc.save(
+                    splice_tmp,
+                    object_stream_mode=pikepdf.ObjectStreamMode.generate,
+                    compress_streams=True,
+                )
+            splice_tmp.replace(output_pdf_path)
+        except Exception:
+            splice_tmp.unlink(missing_ok=True)
+            raise
+        _merge_localized_layout(Path(run.overlay_pdf).parent, Path(patch_run.overlay_pdf).parent)
+        return patch_run
+
     run = render_pass("out")
-    # 查公式：没排成公式的块改成保留原文、重排一次、盖回原件的那一块
+    # 查公式：没排成公式的块改成保留原文、仅局部重排受影响页并合并、盖回原件的那一块
     output_pages = (
         {offset: page for offset, page in enumerate(output_page_indices)} if background_mode else {page: page for page in page_indices}
     )
@@ -558,11 +650,30 @@ def build_book_rpr_fit_pdf(
         output_pdf_path, output_pages=output_pages, items=items, bboxes=bboxes, mathjax_failed=first_failed
     )
     kept: list[dict] = []
+    reflowed_pages: list[int] = []
     if failed and original_pdf_path is not None and Path(original_pdf_path).is_file():
+        affected_flows: set[str] = set()
+        affected_page_set: set[int] = set()
         for entry in items:
             if str(entry.get("item_id") or "") in failed:
                 entry["translated_text"] = ""
-        run = render_pass("out-formula-kept")
+                affected_page_set.add(int(entry.get("page_idx") or 0))
+                flow = entry.get("flow")
+                if isinstance(flow, dict) and flow.get("group"):
+                    affected_flows.add(str(flow["group"]))
+        if affected_flows:
+            for entry in items:
+                flow = entry.get("flow")
+                if isinstance(flow, dict) and str(flow.get("group") or "") in affected_flows:
+                    entry.pop("flow", None)
+                    affected_page_set.add(int(entry.get("page_idx") or 0))
+        reflowed_pages = [page for page in page_indices if page in affected_page_set]
+        if 0 < len(reflowed_pages) < len(page_indices):
+            patch_run = render_localized_pass("out-formula-kept", reflowed_pages)
+            second_mathjax_failed = list((patch_run.report.get("math") or {}).get("failed") or [])
+        else:
+            run = render_pass("out-formula-kept")
+            second_mathjax_failed = list((run.report.get("math") or {}).get("failed") or [])
         position_of = {page: offset for offset, page in output_pages.items()}
         regions = []
         for entry in items:
@@ -577,7 +688,7 @@ def build_book_rpr_fit_pdf(
             output_pages=output_pages,
             items=items,
             bboxes=bboxes,
-            mathjax_failed=list((run.report.get("math") or {}).get("failed") or []),
+            mathjax_failed=second_mathjax_failed,
         )
     else:
         remaining = failed
@@ -585,6 +696,7 @@ def build_book_rpr_fit_pdf(
         "elapsed_seconds": round(time.perf_counter() - check_started, 3),
         "mathjax_failed": len(first_failed),
         "kept_origin": kept,
+        "reflowed_pages": reflowed_pages,
         "remaining": [{"item_id": item_id, "reasons": reasons} for item_id, reasons in sorted(remaining.items())],
     }
     if background_mode:
@@ -605,6 +717,11 @@ def build_book_rpr_fit_pdf(
     engine_info = dict(report.get("engine") or {})
     # 正文用的字重：引擎报告 font.weight（--pdf-font-weight，细体），没写就是常规体 400
     diagnostics["rpr_fit_pdf_font_weight"] = int((report.get("font") or {}).get("weight") or 400)
+    rendered_page_map = (
+        RenderPageMap.from_source_page_indices(output_page_indices)
+        if background_mode
+        else RenderPageMap.from_source_page_indices(range(_pdf_page_count(output_pdf_path)))
+    )
     diagnostics["rpr_fit_reader_layout"] = _keep_reader_layout(
         run,
         output_pdf_path,
@@ -613,6 +730,7 @@ def build_book_rpr_fit_pdf(
         source_pdf_path=source_pdf_path,
         original_pdf_path=original_pdf_path,
         restored_regions=[(int(kept_item["page"]) - 1, bboxes[kept_item["item_id"]]) for kept_item in kept],
+        page_map=rendered_page_map,
     )
     fit_payload = build_rpr_fit_fit_report_payload(
         report,

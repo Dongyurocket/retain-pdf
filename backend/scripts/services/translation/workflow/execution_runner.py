@@ -129,6 +129,7 @@ def run_translation_execution_plan(
                 base_url=request.base_url,
                 glossary_entries=plan.glossary_entries,
                 mode="agent",
+                force_full_reprocess=request.force_full_reprocess,
             )
         except Exception as error:  # noqa: BLE001 - the original table stays available to rendering.
             _LOG.warning("table-agent stage failed; retaining original tables (%s: %s)", type(error).__name__, error)

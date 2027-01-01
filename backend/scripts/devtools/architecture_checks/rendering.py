@@ -15,6 +15,25 @@ RENDERING_ROOT = SCRIPTS_ROOT / "services" / "rendering"
 
 RENDER_STAGE_PIPELINE = PIPELINE_ROOT / "render_stage.py"
 RENDER_EXECUTION_PIPELINE = PIPELINE_ROOT / "render_execution.py"
+# Exact legacy baseline for forbidden rendering-internal imports under runtime/pipeline/**.
+# Zero-growth ratchet: do NOT add new entries here; remove entries as files are migrated.
+PIPELINE_RENDER_FACADE_FORBIDDEN_IMPORTS: tuple[str, ...] = (
+    "fitz",
+    "services.rendering.source.render_source",
+    "services.rendering.source.preparation.hidden_text_strip",
+    "services.rendering.output.typst",
+    "services.rendering.source.cleanup",
+    "services.rendering.layout",
+    "services.rendering.legacy.typst_page_renderer",
+    "services.rendering.legacy.pdf_overlay",
+    "services.rendering.legacy.pdf_compress",
+)
+PIPELINE_RENDER_FACADE_LEGACY_BASELINE: dict[str, frozenset[str]] = {
+    "runtime/pipeline/render_mode.py": frozenset({"fitz"}),
+}
+# Exact legacy baseline for mutable function-attribute state passing (fn.attr = ...).
+# Currently zero; any new function-attribute state transfer fails immediately.
+FUNCTION_ATTR_STATE_BASELINE: frozenset[tuple[str, str]] = frozenset()
 RENDERING_WORKFLOW_ROOT = RENDERING_ROOT / "workflow"
 RENDERING_ANALYSIS_ROOT = RENDERING_ROOT / "analysis"
 RENDERING_PROFILE_ROOT = RENDERING_ANALYSIS_ROOT / "profile"
@@ -198,29 +217,130 @@ def rendering_layer_for(path: Path) -> str | None:
 
 
 def check_render_pipeline_facade_boundary(errors: list[str]) -> None:
-    stage_text = read_text(RENDER_STAGE_PIPELINE)
     execution_text = read_text(RENDER_EXECUTION_PIPELINE)
     if "from services.rendering.workflow import execute_render_plan" not in execution_text:
         errors.append(
             "runtime/pipeline/render_execution.py: must delegate to services.rendering.workflow.execute_render_plan"
         )
-    forbidden = (
-        "import fitz",
-        "from services.rendering.source.render_source import",
-        "from services.rendering.source.preparation.hidden_text_strip import",
-        "from services.rendering.output.typst",
-        "from services.rendering.source.cleanup",
-        "from services.rendering.layout",
-        "from services.rendering.legacy.typst_page_renderer import",
-        "from services.rendering.legacy.pdf_overlay import",
-        "from services.rendering.legacy.pdf_compress import build_image_compressed_pdf_copy",
-        "from services.rendering.legacy.pdf_compress import compress_pdf_images_only",
-    )
-    for item in forbidden:
-        if item in stage_text or item in execution_text:
-            errors.append(
-                f"runtime/pipeline render facade must not import rendering internals directly: '{item}'"
-            )
+    for path in scan_py_files(PIPELINE_ROOT):
+        rel_path = rel(path).as_posix()
+        allowed_baseline = PIPELINE_RENDER_FACADE_LEGACY_BASELINE.get(rel_path, frozenset())
+        for module in imported_modules(path):
+            for forbidden_prefix in PIPELINE_RENDER_FACADE_FORBIDDEN_IMPORTS:
+                if module_allowed(module, (forbidden_prefix,)):
+                    if forbidden_prefix in allowed_baseline:
+                        continue
+                    errors.append(
+                        f"{rel_path}: runtime/pipeline render facade must not import rendering internals directly: '{module}'"
+                    )
+                    break
+
+
+def _iter_assignment_targets(node):
+    import ast
+
+    if isinstance(node, (ast.Tuple, ast.List)):
+        for elt in node.elts:
+            yield from _iter_assignment_targets(elt)
+    else:
+        yield node
+
+
+def _collect_defined_function_names(tree) -> set[str]:
+    """Collect module-level and nested non-method function names defined in ``tree``."""
+    import ast
+
+    names: set[str] = set()
+
+    def _visit(statements, *, in_class: bool) -> None:
+        for stmt in statements:
+            if isinstance(stmt, ast.ClassDef):
+                _visit(stmt.body, in_class=True)
+                continue
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if not in_class:
+                    names.add(stmt.name)
+                _visit(stmt.body, in_class=False)
+                continue
+            for attr in ("body", "orelse", "finalbody"):
+                child = getattr(stmt, attr, None)
+                if isinstance(child, list):
+                    _visit(child, in_class=in_class)
+            for handler in getattr(stmt, "handlers", []) or []:
+                _visit(getattr(handler, "body", []), in_class=in_class)
+
+    _visit(getattr(tree, "body", []), in_class=False)
+    return names
+
+
+def find_function_attribute_state_violations(tree, *, rel_path: str) -> list[str]:
+    """Detect mutable function-attribute state passing across assignments and ``setattr``."""
+    import ast
+
+    violations: list[str] = []
+    func_names = _collect_defined_function_names(tree)
+    if not func_names:
+        return violations
+
+    def _record(lineno: int, target_label: str) -> None:
+        key = (rel_path, target_label)
+        if key in FUNCTION_ATTR_STATE_BASELINE:
+            return
+        violations.append(
+            f"{rel_path}:{lineno}: forbidden mutable function attribute state passing "
+            f"'{target_label}'; return structured results instead"
+        )
+
+    def _check_target(target, lineno: int) -> None:
+        for leaf in _iter_assignment_targets(target):
+            if (
+                isinstance(leaf, ast.Attribute)
+                and isinstance(leaf.value, ast.Name)
+                and leaf.value.id in func_names
+            ):
+                _record(lineno, f"{leaf.value.id}.{leaf.attr}")
+            elif (
+                isinstance(leaf, ast.Subscript)
+                and isinstance(leaf.value, ast.Attribute)
+                and leaf.value.attr == "__dict__"
+                and isinstance(leaf.value.value, ast.Name)
+                and leaf.value.value.id in func_names
+            ):
+                _record(lineno, f"{leaf.value.value.id}.__dict__[...]")
+
+    for node in ast.walk(tree):
+        lineno = getattr(node, "lineno", 0)
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                _check_target(target, lineno)
+        elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+            _check_target(node.target, lineno)
+        elif isinstance(node, ast.Call):
+            if (
+                isinstance(node.func, ast.Name)
+                and node.func.id == "setattr"
+                and len(node.args) >= 2
+                and isinstance(node.args[0], ast.Name)
+                and node.args[0].id in func_names
+            ):
+                attr_node = node.args[1]
+                attr_name = (
+                    str(attr_node.value)
+                    if isinstance(attr_node, ast.Constant) and isinstance(attr_node.value, str)
+                    else "<dynamic>"
+                )
+                _record(lineno, f"{node.args[0].id}.{attr_name}")
+    return violations
+
+
+def check_no_function_attribute_state_passing(errors: list[str]) -> None:
+    from devtools.architecture_checks.common import parse_python_file
+
+    for root in (PIPELINE_ROOT, RENDERING_ROOT):
+        for path in scan_py_files(root):
+            rel_path = rel(path).as_posix()
+            tree = parse_python_file(path)
+            errors.extend(find_function_attribute_state_violations(tree, rel_path=rel_path))
 
 
 def check_rendering_internal_boundaries(errors: list[str]) -> None:

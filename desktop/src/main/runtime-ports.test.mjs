@@ -26,6 +26,7 @@ test("write then read round-trips the resolved Lite ports without ai_port", () =
   assert.equal(written.api_base, "http://127.0.0.1:41200");
   assert.equal(written.edition, "lite");
   assert.equal(written.mcp_compatible, true);
+  assert.match(written.runtime_id, /^[0-9a-f]{32}$/);
   assert.equal(Object.hasOwn(written, "ai_port"), false);
 
   const parsed = readRuntimePorts(filePath);
@@ -34,7 +35,12 @@ test("write then read round-trips the resolved Lite ports without ai_port", () =
   assert.equal(parsed.apiBase, "http://127.0.0.1:41200");
   assert.equal(parsed.edition, "lite");
   assert.equal(parsed.mcpCompatible, true);
+  assert.equal(parsed.runtimeId, written.runtime_id);
   assert.equal(typeof parsed.updatedAt, "string");
+
+  // Two launches without explicit runtimeId produce distinct random runtime_id
+  const written2 = writeRuntimePorts(filePath, { apiPort: 41200, simplePort: 42000 });
+  assert.notEqual(written2.runtime_id, written.runtime_id);
 });
 
 test("write leaves no temp file behind (atomic rename)", () => {

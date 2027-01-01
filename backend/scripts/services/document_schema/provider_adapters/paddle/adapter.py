@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from services.document_schema.postprocess import attach_reference_heading_markers
 from services.document_schema.providers import PROVIDER_PADDLE
 from services.document_schema.provider_adapters.common import build_document_record
 from services.document_schema.provider_adapters.common import build_page_record
@@ -36,6 +37,7 @@ def build_paddle_document(
     )
     document.setdefault("derived", {})
     document["derived"]["provider_signals"] = summarize_document_column_signals(pages)
+    attach_reference_heading_markers(document)
     return document
 
 

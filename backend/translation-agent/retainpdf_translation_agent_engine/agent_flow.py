@@ -107,10 +107,15 @@ SUB_TYPE_CLASS = {
     "table_html": "table",
     "footnote": "footnote",
     "reference": "reference_entry",
+    "reference_entry": "reference_entry",
     "list_item": "list_item",
     "abstract": "abstract",
     "code": "code_block",
+    "code_block": "code_block",
     "algorithm": "algorithm",
+    "table_of_contents": "table_of_contents",
+    "toc_entry": "toc_entry",
+    "symbol_entry": "symbol_entry",
 }
 HEADING_NUMBER_RE = re.compile(r"^\s*(\d+(?:\.\d+)*)\s+\S")
 # OCR 把参考文献的上标角标写成公式 "$ ^{48-50} $"：交给 agent 前换成脚注标记（受保护、丢了查得出），写回时换回原样。
@@ -633,14 +638,61 @@ def _mark_unanswered(page_payloads: dict[int, list[dict]]) -> set[int]:
 # ---- 状态目录 ----
 
 
-def _prepare_state_dir(state_dir: Path, pages: list[PageInput], model: str) -> None:
-    """状态目录对应这份文档和这个引擎版本：块 id、原文、模型、版本有一样变了就清掉重来（不沿用别的输入的进度）。
+def _glossary_fingerprint_items(glossary_entries: list | None) -> list[dict[str, str]]:
+    items: list[dict[str, str]] = []
+    for entry in glossary_entries or []:
+        if isinstance(entry, dict):
+            source = str(entry.get("source") or "").strip()
+            target = str(entry.get("target") or "").strip()
+            level = str(entry.get("level") or "").strip().lower()
+            action = str(entry.get("action") or "").strip().lower()
+            match_mode = str(entry.get("match_mode") or "").strip().lower()
+            context = str(entry.get("context") or "").strip()
+        else:
+            source = str(getattr(entry, "source", "") or "").strip()
+            target = str(getattr(entry, "target", "") or "").strip()
+            level = str(getattr(entry, "level", "") or "").strip().lower()
+            action = str(getattr(entry, "action", "") or "").strip().lower()
+            match_mode = str(getattr(entry, "match_mode", "") or "").strip().lower()
+            context = str(getattr(entry, "context", "") or "").strip()
+        if not source and not target:
+            continue
+        items.append(
+            {
+                "source": source,
+                "target": target,
+                "level": level,
+                "action": action,
+                "match_mode": match_mode,
+                "context": context,
+            }
+        )
+    items.sort(key=lambda row: (row["source"], row["target"], row["level"], row["action"], row["match_mode"], row["context"]))
+    return items
+
+
+def _prepare_state_dir(
+    state_dir: Path,
+    pages: list[PageInput],
+    model: str,
+    *,
+    glossary_entries: list | None = None,
+) -> None:
+    """状态目录对应这份文档和这个引擎版本：块 id、原文、模型、版本、术语表有一样变了就清掉重来（不沿用别的输入的进度）。
     请求缓存不在这里（各任务共用），不受影响。"""
     digest = hashlib.sha256()
     for page in pages:
         for block in page.blocks:
             digest.update(json.dumps([page.page_label, block.id, block.text, block.translate, block.group, block.formula_before], ensure_ascii=False, sort_keys=True).encode("utf-8"))
-    fingerprint = {"pages": digest.hexdigest(), "model": model, **agent_engine_identity()}
+    glossary_digest = hashlib.sha256(
+        json.dumps(_glossary_fingerprint_items(glossary_entries), ensure_ascii=False, sort_keys=True).encode("utf-8")
+    ).hexdigest()
+    fingerprint = {
+        "pages": digest.hexdigest(),
+        "model": model,
+        "glossary": glossary_digest,
+        **agent_engine_identity(),
+    }
     path = state_dir / STATE_FINGERPRINT
     try:
         current = json.loads(path.read_text(encoding="utf-8"))
@@ -931,7 +983,7 @@ def translate_book_with_agent(
         {"model": model, "structure": structure, "read_first": read_first, "review": review},
         sort_keys=True,
     )
-    _prepare_state_dir(state_dir, pages, run_identity)
+    _prepare_state_dir(state_dir, pages, run_identity, glossary_entries=glossary_entries)
     run_dir = state_dir / RUN_DIR
     if force_full_reprocess and run_dir.exists():
         shutil.rmtree(run_dir)

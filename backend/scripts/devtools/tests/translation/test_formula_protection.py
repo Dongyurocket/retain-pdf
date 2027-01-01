@@ -96,7 +96,7 @@ def test_segment_formula_protection_skips_pseudo_inline_equations() -> None:
     assert protected_map == []
 
 
-def test_segment_formula_protection_degrades_merged_left_fragment_to_plain_text() -> None:
+def test_segment_formula_protection_keeps_merged_left_fragment_protected() -> None:
     protected_text, formula_map, protected_map = protect_inline_formulas_in_segments(
         [
             {"type": "text", "content": "converted to"},
@@ -106,11 +106,10 @@ def test_segment_formula_protection_degrades_merged_left_fragment_to_plain_text(
         ]
     )
 
-    assert protected_text == (
-        r"converted to Ph(i- \mathrm { P r O } ) _ { 2 } S _ { \mathrm { i } } ^ { \mathrm { i } } \mathrm { H } (11), traces of"
-    )
-    assert formula_map == []
-    assert protected_map == []
+    assert "<f1-" in protected_text
+    assert len(formula_map) == 1
+    assert len(protected_map) == 1
+    assert r"\mathrm { P r O }" in formula_map[0]["formula_text"]
 
 
 def test_segment_formula_protection_keeps_left_right_latex_structures_protected() -> None:

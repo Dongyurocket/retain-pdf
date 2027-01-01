@@ -189,6 +189,8 @@ def item_will_render_translated_overlay(item: dict) -> bool:
 
 
 def item_is_marked_non_translated(item: dict) -> bool:
+    if item.get("partial_export_marker") is True:
+        return False
     status = str(item.get("final_status") or item.get("translation_status") or item.get("status") or "").strip().lower()
     if status in NON_TRANSLATED_FINAL_STATUSES:
         return True

@@ -32,6 +32,7 @@ TRANSLATE_STAGE_SCHEMA_VERSION = "translate.stage.v1"
 RENDER_STAGE_SCHEMA_VERSION = "render.stage.v1"
 PROVIDER_STAGE_SCHEMA_VERSION = "provider.stage.v1"
 BOOK_STAGE_SCHEMA_VERSION = "book.stage.v1"
+DOMAIN_PREWARM_STAGE_SCHEMA_VERSION = "domain-prewarm.stage.v1"
 
 
 def build_stage_invocation_metadata(
@@ -364,6 +365,7 @@ class RenderStageParams:
     model: str
     base_url: str
     credential_ref: str
+    url: str = ""
     toc_mode: str | None = None
     symbol_replace: bool | None = None
     rpr_font_weight: int | None = None
@@ -430,6 +432,7 @@ class RenderStageSpec:
             model=str(params_payload.get("model", "") or ""),
             base_url=str(params_payload.get("base_url", "") or ""),
             credential_ref=str(params_payload.get("credential_ref", "") or ""),
+            url=str(params_payload.get("url", "") or ""),
         )
         return cls(
             schema_version=schema_version,
@@ -810,6 +813,79 @@ class BookStageSpec:
             inputs=inputs,
             translation=translation,
             render=render,
+        )
+
+    @property
+    def job_dirs(self) -> JobDirs:
+        return resolve_job_dirs(self.job.job_root)
+
+
+@dataclass(frozen=True)
+class DomainPrewarmStageInputs:
+    source_pdf: Path
+
+
+@dataclass(frozen=True)
+class DomainPrewarmStageParams:
+    mode: str
+    model: str
+    base_url: str
+    url: str
+    credential_ref: str
+    no_cache: bool
+    force_full_reprocess: bool
+
+
+@dataclass(frozen=True)
+class DomainPrewarmStageSpec:
+    schema_version: str
+    stage: str
+    job: StageJobRef
+    inputs: DomainPrewarmStageInputs
+    params: DomainPrewarmStageParams
+
+    @classmethod
+    def load(cls, path: Path) -> "DomainPrewarmStageSpec":
+        spec_path = path.resolve()
+        if not spec_path.exists():
+            raise RuntimeError(f"stage spec not found: {spec_path}")
+        payload = _load_json(spec_path)
+        schema_version = _require_text(payload, "schema_version")
+        if schema_version != DOMAIN_PREWARM_STAGE_SCHEMA_VERSION:
+            raise RuntimeError(
+                f"unsupported domain_prewarm stage schema_version: {schema_version}"
+            )
+        stage = _require_text(payload, "stage")
+        if stage != "domain_prewarm":
+            raise RuntimeError(f"unexpected stage spec kind: {stage}")
+        job_payload = _require_object(payload, "job")
+        inputs_payload = _require_object(payload, "inputs")
+        params_payload = _require_object(payload, "params")
+        job = StageJobRef(
+            job_id=_require_text(job_payload, "job_id"),
+            job_root=Path(_require_text(job_payload, "job_root")).resolve(),
+            workflow=_require_text(job_payload, "workflow"),
+        )
+        inputs = DomainPrewarmStageInputs(
+            source_pdf=Path(_require_text(inputs_payload, "source_pdf")).resolve(),
+        )
+        if not inputs.source_pdf.exists():
+            raise RuntimeError(f"source pdf not found: {inputs.source_pdf}")
+        params = DomainPrewarmStageParams(
+            mode=str(params_payload.get("mode", "sci") or "sci"),
+            model=str(params_payload.get("model", "") or ""),
+            base_url=str(params_payload.get("base_url", "") or ""),
+            url=str(params_payload.get("url", "") or ""),
+            credential_ref=str(params_payload.get("credential_ref", "") or ""),
+            no_cache=bool(params_payload.get("no_cache", False)),
+            force_full_reprocess=bool(params_payload.get("force_full_reprocess", False)),
+        )
+        return cls(
+            schema_version=schema_version,
+            stage=stage,
+            job=job,
+            inputs=inputs,
+            params=params,
         )
 
     @property

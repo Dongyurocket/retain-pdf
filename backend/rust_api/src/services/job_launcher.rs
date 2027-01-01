@@ -1,8 +1,10 @@
 use std::path::Path;
 
-use crate::db::{Db, DerivedRunWrite};
+use crate::db::{Db, DerivedRunWrite, ReserveJobOutcome};
 use crate::error::AppError;
-use crate::job_events::{persist_derived_job_with_resources, persist_job_with_resources};
+use crate::job_events::{
+    persist_derived_job_with_resources, persist_job_with_resources_guarded,
+};
 use crate::models::domain::JobSnapshot;
 use crate::services::job_snapshot_factory::materialize_job_snapshot_files;
 use crate::storage_paths::JobPaths;
@@ -42,12 +44,22 @@ pub fn start_new_job_execution(
     mut job: JobSnapshot,
     job_paths: &JobPaths,
 ) -> Result<JobSnapshot, AppError> {
-    if !deps.db.reserve_new_job(&job)? {
-        return Err(AppError::conflict_because_with(
-            "job_id_conflict",
-            format!("job_id already exists: {}", job.job_id),
-            serde_json::json!({ "job_id": job.job_id }),
-        ));
+    match deps.db.reserve_new_job_checked(&job)? {
+        ReserveJobOutcome::Reserved => {}
+        ReserveJobOutcome::JobIdConflict => {
+            return Err(AppError::conflict_because_with(
+                "job_id_conflict",
+                format!("job_id already exists: {}", job.job_id),
+                serde_json::json!({ "job_id": job.job_id }),
+            ));
+        }
+        ReserveJobOutcome::DocumentDeleting { document_id } => {
+            return Err(AppError::conflict_because_with(
+                "document_deleting",
+                format!("document is currently being deleted: {document_id}"),
+                serde_json::json!({ "document_id": document_id }),
+            ));
+        }
     }
     if let Err(err) = materialize_job_snapshot_files(&mut job, job_paths) {
         let _ = deps.db.delete_job(&job.job_id);
@@ -60,7 +72,22 @@ pub fn start_job_execution(
     deps: &JobLaunchDeps<'_>,
     job: JobSnapshot,
 ) -> Result<JobSnapshot, AppError> {
-    persist_job_with_resources(deps.db, deps.data_root, deps.output_root, &job)?;
+    let applied =
+        persist_job_with_resources_guarded(deps.db, deps.data_root, deps.output_root, &job)?;
+    if !applied {
+        if let Ok(Some(document_id)) = deps.db.is_document_deleting_for_job(&job.job_id) {
+            return Err(AppError::conflict_because_with(
+                "document_deleting",
+                format!("document is currently being deleted: {document_id}"),
+                serde_json::json!({ "document_id": document_id }),
+            ));
+        }
+        return Err(AppError::conflict_because_with(
+            "job_state_conflict",
+            format!("job could not be started in current state: {}", job.job_id),
+            serde_json::json!({ "job_id": job.job_id }),
+        ));
+    }
     // 提交即链文档：主页卡片靠 documents.active_job_id 找运行中任务。
     // 以前只在终态回填，运行中刷新主页就丢转圈。这里尽力而为，失败只记日志，
     // 绝不影响提交；终态 lifecycle 会再次对账（成功覆盖、删除时 reconcile）。
@@ -106,6 +133,20 @@ pub fn start_derived_job_execution(
                 "derived_job_active",
                 "this source job already has an active derived job",
                 serde_json::json!({ "active_job_id": active_job_id }),
+            ));
+        }
+        DerivedRunWrite::DocumentDeleting { document_id } => {
+            return Err(AppError::conflict_because_with(
+                "document_deleting",
+                format!("document is currently being deleted: {document_id}"),
+                serde_json::json!({ "document_id": document_id }),
+            ));
+        }
+        DerivedRunWrite::JobIdConflict => {
+            return Err(AppError::conflict_because_with(
+                "job_id_conflict",
+                format!("job_id already exists: {}", job.job_id),
+                serde_json::json!({ "job_id": job.job_id }),
             ));
         }
     }

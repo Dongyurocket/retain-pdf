@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 
 use crate::models::domain::{
     JobFailureInfo, JobRuntimeInfo, JobSnapshot, JobStatusKind, WorkflowKind,
@@ -10,6 +10,11 @@ use super::{Db, JobProcessRecord};
 
 impl Db {
     pub fn get_job(&self, job_id: &str) -> Result<JobSnapshot> {
+        self.get_job_optional(job_id)?
+            .with_context(|| format!("job not found: {job_id}"))
+    }
+
+    pub fn get_job_optional(&self, job_id: &str) -> Result<Option<JobSnapshot>> {
         let conn = self.connect()?;
         let job = conn
             .query_row(
@@ -17,7 +22,7 @@ impl Db {
                 params![job_id],
                 row_to_job_snapshot,
             )
-            .with_context(|| format!("job not found: {job_id}"))?;
+            .optional()?;
         Ok(job)
     }
 
@@ -187,6 +192,7 @@ impl Db {
         let conn = self.connect()?;
         conn.execute("DELETE FROM events WHERE job_id = ?1", params![job_id])?;
         let changed = conn.execute("DELETE FROM jobs WHERE job_id = ?1", params![job_id])?;
+        super::job_writes::forget_session_ocr_secrets(job_id);
         Ok(changed > 0)
     }
 
@@ -198,7 +204,7 @@ impl Db {
         let status_json = serde_json::to_string(status)?;
         let mut stmt = conn.prepare(
             r#"
-            SELECT job_id, pid, stage, updated_at
+            SELECT job_id, pid, pid_created_at, stage, updated_at
             FROM jobs
             WHERE status_json = ?1
             ORDER BY updated_at DESC
@@ -208,8 +214,9 @@ impl Db {
             Ok(JobProcessRecord {
                 job_id: row.get(0)?,
                 pid: row.get::<_, Option<i64>>(1)?.map(|value| value as u32),
-                stage: row.get(2)?,
-                updated_at: row.get(3)?,
+                pid_created_at: row.get::<_, Option<i64>>(2)?.map(|value| value as u64),
+                stage: row.get(3)?,
+                updated_at: row.get(4)?,
             })
         })?;
         let mut jobs = Vec::new();
@@ -217,6 +224,26 @@ impl Db {
             jobs.push(row?);
         }
         Ok(jobs)
+    }
+
+    /// Clears `pid` and `pid_created_at` only if the job row is still at
+    /// `execution_generation`, preventing a completed termination wait from
+    /// clearing a newer generation's worker PID.
+    pub fn clear_job_pid_for_generation(
+        &self,
+        job_id: &str,
+        execution_generation: i64,
+    ) -> Result<bool> {
+        let conn = self.connect()?;
+        let changed = conn.execute(
+            r#"
+            UPDATE jobs
+            SET pid = NULL, pid_created_at = NULL
+            WHERE job_id = ?1 AND execution_generation = ?2
+            "#,
+            params![job_id, execution_generation],
+        )?;
+        Ok(changed > 0)
     }
 
     pub fn recover_stale_running_job(
@@ -265,6 +292,7 @@ impl Db {
                 updated_at = ?2,
                 finished_at = ?3,
                 pid = NULL,
+                pid_created_at = NULL,
                 error = ?4,
                 stage = 'failed',
                 stage_detail = 'startup stale running job recovered',

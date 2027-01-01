@@ -7,13 +7,14 @@
 
 import { MetaRow } from "./JobSummaryCard.jsx";
 
-function ActionLink({ id, link, onClick, children }: any) {
+function ActionLink({ id, link, primary = false, onClick, children }: any) {
   const enabled = Boolean(link?.enabled);
   const href = enabled && link?.url ? link.url : "#";
+  const base = primary ? "button-link" : "button-link secondary";
   return (
     <a
       id={id}
-      className={enabled ? "button-link secondary" : "button-link secondary disabled"}
+      className={enabled ? base : `${base} disabled`}
       href={href}
       target="_blank"
       rel="noopener noreferrer"
@@ -25,16 +26,32 @@ function ActionLink({ id, link, onClick, children }: any) {
   );
 }
 
-export function DetailHeader({ t, links, onProtectedDownload }) {
+export function DetailHeader({ t, links, onProtectedDownload, onRefresh, refreshing = false }: any) {
   return (
     <section className="detail-hero">
+      <div className="detail-back-row">
+        <a id="detail-back-home-link" className="detail-back-link" href="./index.html">
+          ← 返回主页
+        </a>
+        {onRefresh ? (
+          <button
+            id="detail-refresh-btn"
+            type="button"
+            className="detail-trigger-btn"
+            disabled={refreshing}
+            onClick={() => onRefresh()}
+          >
+            {refreshing ? "刷新中…" : "刷新状态"}
+          </button>
+        ) : null}
+      </div>
       <div className="detail-hero-top">
         <div>
           <h1>任务详情</h1>
           <p id="detail-head-note">{t("detail-head-note", "通过 `detail.html?job_id=...` 可直接分享当前任务详情。")}</p>
         </div>
         <div className="detail-actions">
-          <ActionLink id="detail-reader-btn" link={links["detail-reader-btn"]}>对照阅读</ActionLink>
+          <ActionLink id="detail-reader-btn" primary link={links["detail-reader-btn"]}>对照阅读</ActionLink>
           <ActionLink
             id="detail-pdf-btn"
             link={links["detail-pdf-btn"]}

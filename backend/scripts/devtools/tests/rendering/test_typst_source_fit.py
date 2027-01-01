@@ -205,8 +205,10 @@ def test_long_plain_fallback_wraps_instead_of_single_line_scaling() -> None:
         )
 
     assert "scaled-font" not in source
-    assert "set par(leading: 0.56em, justify: true)" in source
-    assert "h(18.0pt)" in source
+    assert "pdftr_fit_plain_text(" in source
+    assert "max_leading: 0.56em" in source
+    assert "first_line_indent: 18.0pt" in source
+    assert "justify: true" in source
     plain_block_start = source.index("#let rp0_plain_long_0_body")
     plain_block_end = source.index("#context", plain_block_start)
     assert "cmarker.render" not in source[plain_block_start:plain_block_end]

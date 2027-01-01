@@ -56,6 +56,8 @@ def atomic_write_bytes(path: Path, data: bytes, *, durable: bool = False) -> Non
     temporary.replace(target)
 
 READER_LAYOUT_DIR = "reader-layout"
+READER_LAYOUT_PREVIOUS_DIR = "reader-layout.previous"
+READER_LAYOUT_PREVIOUS_ABSENT = "reader-layout.previous.absent"
 READER_LAYOUT_MANIFEST = "manifest.json"
 READER_LAYOUT_SCHEMA = "reader_layout_v1"
 LAYOUT_SCHEMA = "rpr_layout_v1"
@@ -85,6 +87,14 @@ TABLE_COVER_MARGIN_PT = 2.0
 
 def reader_layout_dir(output_pdf_path: Path) -> Path:
     return Path(output_pdf_path).parent / READER_LAYOUT_DIR
+
+
+def reader_layout_previous_dir(output_pdf_path: Path) -> Path:
+    return Path(output_pdf_path).parent / READER_LAYOUT_PREVIOUS_DIR
+
+
+def reader_layout_previous_absent_path(output_pdf_path: Path) -> Path:
+    return Path(output_pdf_path).parent / READER_LAYOUT_PREVIOUS_ABSENT
 
 
 def page_file_name(index: int) -> str:
@@ -420,12 +430,16 @@ def _replace_directory_atomically(staging: Path, target: Path) -> None:
         os.replace(target, backup)
     try:
         os.replace(staging, target)
-    except Exception:
+    except Exception as exc:
         if backup is not None and backup.exists() and not target.exists():
             try:
                 os.replace(backup, target)
-            except OSError:
-                pass
+            except OSError as restore_exc:
+                raise RuntimeError(
+                    f"Failed to replace reader-layout ({type(exc).__name__}: {exc}) "
+                    f"and failed to restore previous directory from {backup} "
+                    f"({type(restore_exc).__name__}: {restore_exc}); backup preserved."
+                ) from exc
         raise
     if backup is not None and backup.exists():
         shutil.rmtree(backup, ignore_errors=True)
@@ -441,6 +455,7 @@ def save_reader_layout(
     original_pdf_path: Path | None = None,
     restored_regions: list[tuple[int, list[float]]] | None = None,
     font_dirs: list[Path] | None = None,
+    page_map=None,
 ) -> dict[str, object]:
     """把引擎这次写的 layout.json 按页存到译文 PDF 旁边，连同底图。返回写进渲染诊断的几项。
 
@@ -473,6 +488,10 @@ def save_reader_layout(
         for page in layout.get("pages") or []:
             page = {**page, "erase": erase.get(int(page["index"]), []), "tables": []}
             entry, raw, stored = _write_page(staging, page)
+            if page_map is not None:
+                target_idx = page_map.target_page_index_for_source(int(page["index"]))
+                if target_idx is not None:
+                    entry["target_page_index"] = target_idx
             pages.append(entry)
             raw_bytes += raw
             stored_bytes += stored
@@ -488,6 +507,7 @@ def save_reader_layout(
             "pages": sorted(pages, key=lambda page: int(page["index"])),
             "background": background,
             "fonts": _manifest_fonts(fonts),
+            **({"page_map": list(page_map.source_page_indices)} if page_map is not None else {}),
         }
         _write_manifest(staging, manifest)
         background_bytes = (staging / BACKGROUND_FILE).stat().st_size if background else 0
@@ -563,14 +583,21 @@ def add_reader_layout_tables(
     if not by_page:
         return {"tables": 0}
     entries = {int(entry["index"]): entry for entry in manifest.get("pages") or []}
+    page_map_list = manifest.get("page_map") if isinstance(manifest.get("page_map"), list) else None
     for index, tables in by_page.items():
+        existing_entry = entries.get(index)
         page = _read_page(target, index) if index in entries else None
         if page is None:
             # 只有表格、没有正文版面的页：另起一页
             width, height = sizes[index]
             page = {"index": index, "width": width, "height": height, "covers": [], "blocks": [], "erase": []}
         page["tables"] = tables
-        entries[index], _, _ = _write_page(target, page)
+        new_entry, _, _ = _write_page(target, page)
+        if existing_entry is not None and existing_entry.get("target_page_index") is not None:
+            new_entry["target_page_index"] = int(existing_entry["target_page_index"])
+        elif page_map_list is not None and index in page_map_list:
+            new_entry["target_page_index"] = page_map_list.index(index)
+        entries[index] = new_entry
     _save_math(target, table_layout, Path(table_layout_path).parent, clear=False)
     # 字体子集按全书（正文加表格）用到的字重切：表格可能用到正文没有的字、粗体
     fonts, fonts_skipped = _refresh_fonts(target, manifest, entries, table_layout.get("fonts") or [], font_dirs)
@@ -653,18 +680,38 @@ def add_reader_layout_toc(
     main_key = str(regular.get("key") or "") if regular else ""
     lead = [regular] if regular and not any(face.get("key") == main_key for face in manifest.get("fonts") or []) else []
     entries = {int(entry["index"]): entry for entry in manifest.get("pages") or []}
+    page_map_list = manifest.get("page_map") if isinstance(manifest.get("page_map"), list) else None
     original = fitz.open(original_pdf_path) if original_pdf_path is not None and Path(original_pdf_path).is_file() else None
     written_blocks = 0
+    touched_source_pages: set[int] = set()
+    touched_output_pages: set[int] = set()
     try:
         for placement in placements:
-            index = int(placement["page_index"])
-            page = _read_page(target, index) if index in entries else None
-            source_page = original[index] if original is not None and index < len(original) else None
+            source_index = int(
+                placement["source_page_index"]
+                if placement.get("source_page_index") is not None
+                else placement["page_index"]
+            )
+            output_index = (
+                int(placement["output_page_index"])
+                if placement.get("output_page_index") is not None
+                else None
+            )
+            existing_entry = entries.get(source_index)
+            page = _read_page(target, source_index) if source_index in entries else None
+            source_page = original[source_index] if original is not None and 0 <= source_index < len(original) else None
             if page is None:
                 if source_page is None:
                     continue
-                page = {"index": index, "width": round(source_page.rect.width, 3), "height": round(source_page.rect.height, 3),
-                        "covers": [], "blocks": [], "erase": [], "tables": []}
+                page = {
+                    "index": source_index,
+                    "width": round(source_page.rect.width, 3),
+                    "height": round(source_page.rect.height, 3),
+                    "covers": [],
+                    "blocks": [],
+                    "erase": [],
+                    "tables": [],
+                }
             erase = list(page.get("erase") or [])
             for paint in placement.get("erase") or []:
                 rect = fitz.Rect(paint["rect"])
@@ -682,13 +729,23 @@ def add_reader_layout_toc(
                 written_blocks += 1
             page.update({"erase": erase, "blocks": blocks})
             page.setdefault("tables", [])
-            entries[index], _, _ = _write_page(target, page)
+            new_entry, _, _ = _write_page(target, page)
+            if output_index is not None:
+                new_entry["target_page_index"] = output_index
+                touched_output_pages.add(output_index)
+            elif existing_entry is not None and existing_entry.get("target_page_index") is not None:
+                new_entry["target_page_index"] = int(existing_entry["target_page_index"])
+            elif page_map_list is not None and source_index in page_map_list:
+                new_entry["target_page_index"] = page_map_list.index(source_index)
+            entries[source_index] = new_entry
+            touched_source_pages.add(source_index)
     finally:
         if original is not None:
             original.close()
     fonts, fonts_skipped = _refresh_fonts(target, manifest, entries, [], font_dirs, lead)
     return {
-        "pages": sorted(int(placement["page_index"]) for placement in placements),
+        "pages": sorted(touched_source_pages),
+        "output_pages": sorted(touched_output_pages),
         "blocks": written_blocks,
         "fonts": [{key: face[key] for key in ("key", "chars", "bytes")} for face in fonts],
         "fonts_skipped": fonts_skipped,
@@ -706,6 +763,8 @@ __all__ = [
     "FEATURES",
     "READER_LAYOUT_DIR",
     "READER_LAYOUT_MANIFEST",
+    "READER_LAYOUT_PREVIOUS_ABSENT",
+    "READER_LAYOUT_PREVIOUS_DIR",
     "READER_LAYOUT_SCHEMA",
     "add_reader_layout_tables",
     "add_reader_layout_toc",
@@ -713,5 +772,7 @@ __all__ = [
     "page_erase",
     "page_file_name",
     "reader_layout_dir",
+    "reader_layout_previous_absent_path",
+    "reader_layout_previous_dir",
     "save_reader_layout",
 ]

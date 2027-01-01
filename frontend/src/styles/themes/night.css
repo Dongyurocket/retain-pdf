@@ -24,6 +24,8 @@
   --chrome: #0e1012;
   --reader-page: #1a1d21;
   --shadow-color: #000000;
+  --code-bg: #111316;
+  --code-fg: #e8e6e3;
 
   /* L3（原 ambient-surface 特例块迁入）：深底纸台更透、影更沉 */
   --stage-veil: 62%;

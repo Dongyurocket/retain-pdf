@@ -104,7 +104,7 @@
 }
 
 @utility recent-job-hover-btn {
-  @apply inline-flex h-10 min-h-10 w-10 min-w-10 items-center justify-center rounded-full border border-white/80 bg-white/95 p-0 text-[var(--ink)];
+  @apply inline-flex h-10 min-h-10 w-10 min-w-10 items-center justify-center rounded-full border border-[var(--line)] bg-paper/95 p-0 text-[var(--ink)];
   box-shadow: 0 12px 28px color-mix(in srgb, var(--shadow-color) 18%, transparent);
   transition:
     transform 0.16s ease,
@@ -214,21 +214,21 @@
 }
 
 @utility recent-job-status {
-  @apply absolute bottom-2 left-2 inline-flex min-h-[22px] items-center justify-center whitespace-nowrap rounded-full bg-white/95 px-2 text-[10px] font-semibold text-[var(--ink)];
+  @apply absolute bottom-2 left-2 inline-flex min-h-[22px] items-center justify-center whitespace-nowrap rounded-full bg-paper/95 px-2 text-[10px] font-semibold text-[var(--ink)];
 
   .recent-job-item.is-active-job & {
-    @apply bg-[var(--ink)]/80 text-white;
+    @apply bg-[var(--ink)]/80 text-[var(--paper)];
   }
 }
 
 @utility is-active-job {
   &.recent-job-item .recent-job-status {
-    @apply bg-[var(--ink)]/80 text-white;
+    @apply bg-[var(--ink)]/80 text-[var(--paper)];
   }
 }
 
 @utility recent-job-delete {
-  @apply absolute right-2 top-2 z-[5] inline-flex h-7 min-h-7 w-7 min-w-7 items-center justify-center rounded-full border border-white/75 bg-white/95 p-0 text-[var(--ink)] opacity-0;
+  @apply absolute right-2 top-2 z-[5] inline-flex h-7 min-h-7 w-7 min-w-7 items-center justify-center rounded-full border border-[var(--line)] bg-paper/95 p-0 text-[var(--ink)] opacity-0;
   box-shadow: 0 8px 18px color-mix(in srgb, var(--shadow-color) 12%, transparent);
   transition:
     opacity 0.16s ease,
@@ -280,7 +280,7 @@
 }
 
 @utility recent-job-delete-popover {
-  @apply pointer-events-none absolute right-0 top-9 z-[6] rounded-[10px] bg-white/95 p-[7px] text-left text-[11px] font-semibold text-[var(--ink)] opacity-0;
+  @apply pointer-events-none absolute right-0 top-9 z-[6] rounded-[10px] bg-paper/95 p-[7px] text-left text-[11px] font-semibold text-[var(--ink)] opacity-0;
   width: min(142px, 100%);
   box-shadow: 0 14px 32px color-mix(in srgb, var(--shadow-color) 16%, transparent);
   transform: translateY(-4px);
@@ -303,17 +303,17 @@
   @apply mt-2 flex justify-end gap-1.5;
 
   & button {
-    @apply h-[26px] min-h-0 min-w-0 rounded-full border border-[var(--ink)]/10 bg-white px-[9px] py-0 text-[11px] font-semibold text-[var(--ink)];
+    @apply h-[26px] min-h-0 min-w-0 rounded-full border border-[var(--ink)]/10 bg-paper px-[9px] py-0 text-[11px] font-semibold text-[var(--ink)];
   }
 
   & .recent-job-delete-confirm {
-    @apply border-[var(--ink)] bg-[var(--ink)] text-white;
+    @apply border-[var(--ink)] bg-[var(--ink)] text-[var(--paper)];
   }
 }
 
 @utility recent-job-delete-confirm {
   .recent-job-delete-actions & {
-    @apply border-[var(--ink)] bg-[var(--ink)] text-white;
+    @apply border-[var(--ink)] bg-[var(--ink)] text-[var(--paper)];
   }
 }
 
@@ -397,25 +397,13 @@
 }
 
 @utility status-detail-dialog {
-  /* 阶段 C(shadcn 改造):z-index 从共享的 desktop-dialog(101)提到 111——
-     StatusDetailDialog 的唯一打开入口(StatusCard 的"详情"按钮)必然嵌在已经
-     打开的 TranslationWorkflowDialog(Content z-101/Overlay z-100)内部,两者
-     都换成 Radix Dialog(常规 DOM 层叠,不再是原生 <dialog> 的浏览器 top-layer
-     promotion)后,若沿用相同的 101/100,StatusDetailDialog 自己的背板
-     (Overlay z-100)会因为 z-index 小于 TranslationWorkflowDialog 的 Content
-     (101)而盖不住它,导致"嵌套打开时背景应叠加变暗"这个原生 <dialog> 免费带来
-     的视觉效果丢失(fresh Playwright + 12 条视觉基线复现过:status-dialog-failed/
-     status-dialog-translation 差异一度达到 40%)。这里连同下面新增的
-     status-detail-dialog-overlay 一起垫高层级,确保永远盖过
-     TranslationWorkflowDialog(以及其余仍是 101/100 的 Credentials/Glossaries/
-     SettingsHub/AppUpdate,留出余量以防万一同时打开)。 */
-  z-index: 111;
+  z-index: calc(var(--z-dialog-nested, 110) + 1);
   width: min(960px, calc(100vw - 32px));
   height: min(760px, calc(100vh - 48px));
   max-width: none;
   max-height: none;
   border: none;
-  border-radius: 24px;
+  border-radius: var(--panel-radius);
   padding: 0;
   background: transparent;
 
@@ -424,7 +412,7 @@
     height: 100%;
     display: grid;
     grid-template-rows: auto minmax(0, 1fr);
-    border-radius: 24px;
+    border-radius: var(--panel-radius);
     overflow: hidden;
     background: var(--bg);
   }

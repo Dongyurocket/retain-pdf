@@ -23,7 +23,8 @@
 }
 
 @utility desktop-dialog {
-  @apply fixed inset-0 z-[101] m-auto overflow-visible border-0 bg-transparent p-0;
+  @apply fixed inset-0 m-auto overflow-visible border-0 bg-transparent p-0;
+  z-index: calc(var(--z-dialog, 100) + 1);
   width: min(720px, calc(100vw - 24px));
   max-height: calc(100vh - 24px);
   border-radius: var(--panel-radius);
@@ -50,7 +51,8 @@
 @utility desktop-dialog-overlay {
   /* 全站统一背板：浅色纸感模糊（--dialog-scrim 真值在 themes/_component-defaults.css）。
      此前三种背板并存（深色 36% / 浅色模糊 / 深色 z110）是弹窗观感割裂的最大来源。 */
-  @apply fixed inset-0 z-[100];
+  @apply fixed inset-0;
+  z-index: var(--z-dialog, 100);
   background: var(--dialog-scrim);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
@@ -63,7 +65,8 @@
   /* StatusDetailDialog 专属背板(阶段 C)——z-index 垫高到 110(高于
      desktop-dialog-overlay 的 100),确保嵌套在已打开的 TranslationWorkflowDialog
      之上时能正确盖住它,视觉与 desktop-dialog-overlay 同源(--dialog-scrim)。 */
-  @apply fixed inset-0 z-[110];
+  @apply fixed inset-0;
+  z-index: var(--z-dialog-nested, 110);
   background: var(--dialog-scrim);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
@@ -73,7 +76,8 @@
 }
 
 @utility desktop-shell {
-  @apply overflow-hidden rounded-[28px] border p-0 shadow-panel;
+  @apply overflow-hidden border p-0 shadow-panel;
+  border-radius: var(--panel-radius);
   background: var(--paper);
   border-color: var(--line);
   color: var(--ink);

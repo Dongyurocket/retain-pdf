@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 import os
 from pathlib import Path
 import time
@@ -13,6 +14,9 @@ from foundation.config.toc_mode import resolve_toc_mode
 from runtime.pipeline.render_plan import RenderPlan
 from services.rendering.workflow.context import RenderExecutionContext
 from services.rendering.workflow.engine_dispatch import dispatch_with_render_engine
+from services.rendering.workflow.engine_dispatch import preserve_render_artifacts_on_failure
+from services.rendering.workflow.engine_dispatch import staged_render_publish
+from services.rendering.output.rpr_fit.reader_layout import clear_reader_layout
 from services.rendering.workflow.cover_fallback import TypstCoverFallbackPlan
 from services.rendering.workflow.document_analysis import document_analysis_diagnostics
 from services.rendering.workflow.document_analysis import document_analysis_prewarm_hit
@@ -22,17 +26,21 @@ from services.rendering.workflow.modes import run_background_typst_render
 from services.rendering.workflow.modes import run_dual_render
 from services.rendering.workflow.modes import run_overlay_render
 from services.rendering.workflow.modes import run_selected_pages_overlay_render
+from services.rendering.workflow.prewarm_cache import UNSET
 from services.rendering.workflow.prewarm_cache import build_full_sync_payload_prewarm
 from services.rendering.workflow.prewarm_cache import build_sync_payload_prewarm
+from services.rendering.workflow.prewarm_cache import existing_payload_prewarm
 from services.rendering.workflow.prewarm_cache import has_material_payload_prewarm
 from services.rendering.workflow.prewarm_cache import persist_sync_render_source_prewarm
 from services.rendering.source.render_source import build_render_source_pdf
 from services.rendering.source_cleanup.protected_blocks import protected_pages_from_document_path
 from services.rendering.source.prewarm import try_load_prewarmed_render_source_pdf
 from services.rendering.source.prewarm import try_load_render_payload_prewarm
+from services.rendering.source.prewarm_manifest_io import inheritable_payload_keys_for_tier
 from services.rendering.source.prewarm_manifest_io import render_payload_prewarm_from_manifest_payload
 from services.rendering.source.prewarm_payload import ensure_pdf_structure_profile
 from services.rendering.document.link_relocation import relocate_translated_links
+from services.rendering.document.page_map import RenderPageMap
 from services.rendering.layout.title_source_size import annotate_title_source_font_sizes
 from services.rendering.output.toc_replace import apply_toc_replace
 from services.rendering.output.toc_replace import plan_toc_replace
@@ -87,32 +95,73 @@ def execute_render_plan(
     source_cleanup_strategy: str | None = None,
     render_prewarm_manifest_path: Path | None = None,
 ) -> int:
+    pages_rendered, _diagnostics = execute_render_plan_with_diagnostics(
+        render_plan=render_plan,
+        output_pdf_path=output_pdf_path,
+        start_page=start_page,
+        end_page=end_page,
+        compile_workers=compile_workers,
+        extract_selected_pages=extract_selected_pages,
+        render_engine=render_engine,
+        api_key=api_key,
+        model=model,
+        base_url=base_url,
+        typst_font_family=typst_font_family,
+        pdf_compress_dpi=pdf_compress_dpi,
+        source_cleanup_strategy=source_cleanup_strategy,
+        render_prewarm_manifest_path=render_prewarm_manifest_path,
+    )
+    return pages_rendered
+
+
+def execute_render_plan_with_diagnostics(
+    *,
+    render_plan: RenderPlan,
+    output_pdf_path: Path,
+    start_page: int,
+    end_page: int,
+    compile_workers: int | None = None,
+    extract_selected_pages: bool = False,
+    render_engine: str | None = None,
+    api_key: str = "",
+    model: str = "",
+    base_url: str = "",
+    typst_font_family: str = fonts.TYPST_DEFAULT_FONT_FAMILY,
+    pdf_compress_dpi: int = runtime.DEFAULT_PDF_COMPRESS_DPI,
+    source_cleanup_strategy: str | None = None,
+    render_prewarm_manifest_path: Path | None = None,
+) -> tuple[int, dict[str, object]]:
     toc_mode = resolve_toc_mode()
     selected_pages = render_plan.selected_pages
     toc_replace_plan = None
-    symbol_replace_enabled = resolve_symbol_replace_enabled()
+    is_dual_mode = str(render_plan.effective_render_mode or "").strip().lower() == "dual"
+    symbol_replace_enabled = False if is_dual_mode else resolve_symbol_replace_enabled()
     symbol_replace_diagnostics: dict[str, object] = {
         "enabled": symbol_replace_enabled,
         "mode": "in_place" if symbol_replace_enabled else "overlay_fallback",
     }
     toc_replace_diagnostics: dict[str, object] = {
         "mode": toc_mode,
-        "enabled": toc_mode == TOC_MODE_REPLACE,
+        "enabled": (not is_dual_mode) and toc_mode == TOC_MODE_REPLACE,
     }
+    if is_dual_mode:
+        toc_replace_diagnostics["skipped_reason"] = "dual_mode_disabled"
+        symbol_replace_diagnostics["skipped_reason"] = "dual_mode_disabled"
     document_path = (
         render_plan.render_inputs.translations_dir.parent
         / "ocr"
         / "normalized"
         / "document.v1.json"
     )
-    toc_replace_plan = plan_in_place_replacements(
-        render_plan.selected_pages,
-        source_pdf_path=render_plan.render_inputs.source_pdf_path,
-        document_path=document_path,
-        font_path=fonts.SOURCE_HAN_SERIF_SC_REGULAR_FONT_PATH,
-        toc_mode=toc_mode,
-        symbol_replace_enabled=symbol_replace_enabled,
-    )
+    if not is_dual_mode:
+        toc_replace_plan = plan_in_place_replacements(
+            render_plan.selected_pages,
+            source_pdf_path=render_plan.render_inputs.source_pdf_path,
+            document_path=document_path,
+            font_path=fonts.SOURCE_HAN_SERIF_SC_REGULAR_FONT_PATH,
+            toc_mode=toc_mode,
+            symbol_replace_enabled=symbol_replace_enabled,
+        )
     if toc_replace_plan is not None:
         all_replacement_diagnostics = toc_replace_plan.diagnostics()
         if toc_mode == TOC_MODE_REPLACE:
@@ -146,7 +195,7 @@ def execute_render_plan(
     if any(title_font_stats.values()):
         print(f"title source font sizes: {title_font_stats}", flush=True)
     start = max(0, start_page)
-    stop = max(render_plan.selected_pages) if end_page < 0 else end_page
+    stop = (max(render_plan.selected_pages) if render_plan.selected_pages else 0) if end_page < 0 else end_page
     cleanup_strategy = layout.normalize_source_cleanup_strategy(source_cleanup_strategy)
     no_cache = render_no_cache_enabled()
     if no_cache:
@@ -161,6 +210,7 @@ def execute_render_plan(
             end_page=stop,
             pdf_compress_dpi=pdf_compress_dpi,
             source_cleanup_strategy=cleanup_strategy,
+            typst_font_family=typst_font_family,
         )
         if render_prewarm_manifest_path is not None
         else None
@@ -175,6 +225,7 @@ def execute_render_plan(
             end_page=stop,
             pdf_compress_dpi=pdf_compress_dpi,
             source_cleanup_strategy=cleanup_strategy,
+            typst_font_family=typst_font_family,
         )
         if render_prewarm_manifest_path is not None
         else None
@@ -251,6 +302,25 @@ def execute_render_plan(
                 source_cleanup_strategy=cleanup_strategy,
             )
         )
+        inheritable_keys = inheritable_payload_keys_for_tier(
+            payload_prewarm.cache_tier if payload_prewarm is not None else None
+        )
+        # Only when the disk manifest is an exact FULL-fingerprint match (e.g. only
+        # the cleaned source PDF file went missing while strategy/font/tuning/text are
+        # identical) may already-persisted keys fill gaps without overwriting existing
+        # exact-fingerprint entries. On partial hits (visual_only / layout_safe) or
+        # cache misses, freshly computed values (including empty collections) MUST win.
+        if (
+            not no_cache
+            and payload_prewarm is not None
+            and payload_prewarm.cache_tier == "full"
+            and render_prewarm_manifest_path is not None
+        ):
+            existing_prewarm = existing_payload_prewarm(render_prewarm_manifest_path)
+            sync_payload_prewarm = {
+                key: (UNSET if key in existing_prewarm else value)
+                for key, value in sync_payload_prewarm.items()
+            }
         merged_sync_payload_prewarm = (
             {}
             if no_cache
@@ -258,6 +328,7 @@ def execute_render_plan(
                 manifest_path=render_prewarm_manifest_path,
                 prepared=render_source_pdf,
                 payload_prewarm=sync_payload_prewarm,
+                inheritable_keys=inheritable_keys,
             )
         )
         render_source_sync_cache_written = (
@@ -275,12 +346,18 @@ def execute_render_plan(
                 source_cleanup_strategy=cleanup_strategy,
                 elapsed=time.perf_counter() - sync_prepare_started,
                 payload_prewarm=merged_sync_payload_prewarm,
+                typst_font_family=typst_font_family,
+                inheritable_keys=inheritable_keys,
             )
         )
-        if payload_prewarm is None and not no_cache:
+        if not no_cache and (payload_prewarm is None or payload_prewarm.cache_tier != "full"):
+            refreshed_payload = dict(merged_sync_payload_prewarm)
+            if render_prewarm_manifest_path is not None:
+                refreshed_payload["_manifest_path"] = str(render_prewarm_manifest_path)
             payload_prewarm = render_payload_prewarm_from_manifest_payload(
-                merged_sync_payload_prewarm,
+                refreshed_payload,
                 document_analysis=getattr(render_source_pdf, "document_analysis", None),
+                cache_tier="full",
             )
     elif payload_prewarm is None and not no_cache and render_prewarm_manifest_path is not None:
         sync_prepare_started = time.perf_counter()
@@ -292,10 +369,12 @@ def execute_render_plan(
             effective_render_mode=render_plan.effective_render_mode,
             source_cleanup_strategy=cleanup_strategy,
         )
+        inheritable_keys = inheritable_payload_keys_for_tier(None)
         merged_sync_payload_prewarm = build_sync_payload_prewarm(
             manifest_path=render_prewarm_manifest_path,
             prepared=render_source_pdf,
             payload_prewarm=sync_payload_prewarm,
+            inheritable_keys=inheritable_keys,
         )
         render_source_sync_cache_written = persist_sync_render_source_prewarm(
             manifest_path=render_prewarm_manifest_path,
@@ -309,10 +388,15 @@ def execute_render_plan(
             source_cleanup_strategy=cleanup_strategy,
             elapsed=time.perf_counter() - sync_prepare_started,
             payload_prewarm=merged_sync_payload_prewarm,
+            typst_font_family=typst_font_family,
+            inheritable_keys=inheritable_keys,
         )
+        refreshed_payload = dict(merged_sync_payload_prewarm)
+        refreshed_payload["_manifest_path"] = str(render_prewarm_manifest_path)
         payload_prewarm = render_payload_prewarm_from_manifest_payload(
-            merged_sync_payload_prewarm,
+            refreshed_payload,
             document_analysis=getattr(render_source_pdf, "document_analysis", None),
+            cache_tier="full",
         )
 
     cover_fallback_plan = TypstCoverFallbackPlan.build(
@@ -397,78 +481,143 @@ def execute_render_plan(
         ),
     )
     render_diagnostics: dict[str, object] = {}
+    reflowed_toc_entries: dict[str, dict[str, str]] = {}
     try:
-        pages_rendered, render_diagnostics = dispatch_with_render_engine(
-            mode=render_plan.effective_render_mode,
-            source_pdf_path=render_source_pdf.path,
-            translated_pages=cover_fallback_plan.apply_to_translated_pages(selected_pages),
-            context=context,
-            extract_selected_pages=extract_selected_pages,
-            typst_dispatch=lambda: _dispatch_render_mode(
-                mode=render_plan.effective_render_mode,
-                source_pdf_path=render_source_pdf.path,
-                translated_pages=cover_fallback_plan.apply_to_translated_pages(selected_pages),
-                context=context,
-                extract_selected_pages=extract_selected_pages,
-            ),
-        )
-        if toc_replace_plan is not None and toc_replace_plan.pages:
-            try:
-                replacement_diagnostics = apply_toc_replace(
-                    output_pdf_path=output_pdf_path,
-                    source_pdf_path=render_plan.render_inputs.source_pdf_path,
-                    plan=toc_replace_plan,
-                    page_indices=sorted(render_plan.selected_pages),
+        with staged_render_publish(output_pdf_path) as staged:
+            staged_context = replace(context, output_pdf_path=staged.output_pdf_path)
+            for attempt in range(2):
+                active_translated_pages = cover_fallback_plan.apply_to_translated_pages(selected_pages)
+                pages_rendered, render_diagnostics = dispatch_with_render_engine(
+                    mode=render_plan.effective_render_mode,
+                    source_pdf_path=render_source_pdf.path,
+                    translated_pages=active_translated_pages,
+                    context=staged_context,
                     extract_selected_pages=extract_selected_pages,
-                    page_offset=start,
+                    defer_reader_layout_cleanup=True,
+                    typst_dispatch=lambda _pages=active_translated_pages: _dispatch_render_mode(
+                        mode=render_plan.effective_render_mode,
+                        source_pdf_path=render_source_pdf.path,
+                        translated_pages=_pages,
+                        context=staged_context,
+                        extract_selected_pages=extract_selected_pages,
+                    ),
                 )
-            except Exception as exc:  # noqa: BLE001 - optional enhancement; preserve the rendered PDF
-                replacement_diagnostics = {
-                    **toc_replace_plan.diagnostics(),
-                    "error": f"{type(exc).__name__}: {exc}"[:500],
-                }
-                render_diagnostics["toc_replace"] = replacement_diagnostics
-                render_diagnostics["symbol_replace"] = {
+                rendered_page_map = _build_rendered_page_map(
+                    source_pdf_path=render_plan.render_inputs.source_pdf_path,
+                    output_pdf_path=staged.output_pdf_path,
+                    selected_page_indices=sorted(render_plan.selected_pages),
+                    extract_selected_pages=extract_selected_pages,
+                    start_page=start,
+                    end_page=stop,
+                    dual_mode=is_dual_mode,
+                )
+                has_active_toc_replacements = (
+                    toc_replace_plan is not None
+                    and bool(toc_replace_plan.pages)
+                    and any(
+                        (page_plan.replaced() if hasattr(page_plan, "replaced") else True)
+                        for page_plan in toc_replace_plan.pages.values()
+                    )
+                )
+                if not has_active_toc_replacements:
+                    if toc_replace_plan is None or toc_mode != TOC_MODE_REPLACE:
+                        render_diagnostics["symbol_replace"] = symbol_replace_diagnostics
+                    break
+                try:
+                    replacement_diagnostics = apply_toc_replace(
+                        output_pdf_path=staged.output_pdf_path,
+                        source_pdf_path=render_plan.render_inputs.source_pdf_path,
+                        plan=toc_replace_plan,
+                        page_indices=sorted(render_plan.selected_pages),
+                        extract_selected_pages=extract_selected_pages,
+                        page_offset=start,
+                        page_map=rendered_page_map,
+                    )
+                except Exception as exc:  # noqa: BLE001 - preserve prior output on failure
+                    replacement_diagnostics = {
+                        **toc_replace_plan.diagnostics(),
+                        "error": f"{type(exc).__name__}: {exc}"[:500],
+                    }
+                    render_diagnostics["toc_replace"] = replacement_diagnostics
+                    render_diagnostics["symbol_replace"] = {
+                        **symbol_replace_diagnostics,
+                        "error": replacement_diagnostics["error"],
+                    }
+                    raise RuntimeError(
+                        "In-place replacement failed after source items were held; "
+                        f"refusing to report an incomplete PDF as successful: {replacement_diagnostics['error']}"
+                    ) from exc
+
+                needs_reflow = dict(replacement_diagnostics.get("needs_reflow_entries") or {})
+                if needs_reflow:
+                    if attempt == 0 and _unhold_failed_toc_entries(toc_replace_plan, needs_reflow):
+                        for page_idx, entries in needs_reflow.items():
+                            reflowed_toc_entries[str(page_idx)] = dict(entries)
+                        selected_pages = toc_replace_plan.without_replaced_items(render_plan.selected_pages)
+                        staged.output_pdf_path.unlink(missing_ok=True)
+                        clear_reader_layout(staged.output_pdf_path)
+                        print(
+                            f"TOC in-place replacement erase-check failed; reflowing entries into main render: {needs_reflow}",
+                            flush=True,
+                        )
+                        continue
+                    raise RuntimeError(
+                        "In-place replacement erase-check failed and could not reflow held entries: "
+                        f"{needs_reflow}"
+                    )
+
+                if reflowed_toc_entries:
+                    replacement_diagnostics["reflowed_entries"] = reflowed_toc_entries
+                if toc_mode == TOC_MODE_REPLACE:
+                    toc_replace_diagnostics = replacement_diagnostics
+                    render_diagnostics["toc_replace"] = replacement_diagnostics
+                    print(f"TOC in-place replacement: {replacement_diagnostics}", flush=True)
+                symbol_replace_diagnostics = {
                     **symbol_replace_diagnostics,
-                    "error": replacement_diagnostics["error"],
+                    "checks": replacement_diagnostics.get("checks", {}),
+                    "placed_ids": {
+                        page_index: [
+                            entry["block_id"]
+                            for entry in entries
+                            if entry.get("role") == "symbol_entry"
+                        ]
+                        for page_index, entries in replacement_diagnostics.get("page_replacements", {}).items()
+                    },
                 }
-                raise RuntimeError(
-                    "In-place replacement failed after source items were held; "
-                    f"refusing to report an incomplete PDF as successful: {replacement_diagnostics['error']}"
-                ) from exc
-            if toc_mode == TOC_MODE_REPLACE:
-                toc_replace_diagnostics = replacement_diagnostics
-                render_diagnostics["toc_replace"] = replacement_diagnostics
-                print(f"TOC in-place replacement: {replacement_diagnostics}", flush=True)
-            symbol_replace_diagnostics = {
-                **symbol_replace_diagnostics,
-                "checks": replacement_diagnostics.get("checks", {}),
-                "placed_ids": {
-                    page_index: [
-                        entry["block_id"]
-                        for entry in entries
-                        if entry.get("role") == "symbol_entry"
-                    ]
-                    for page_index, entries in replacement_diagnostics.get("page_replacements", {}).items()
-                },
-            }
-            render_diagnostics["symbol_replace"] = symbol_replace_diagnostics
-            print(f"Symbol in-place replacement: {symbol_replace_diagnostics}", flush=True)
-        elif toc_replace_plan is None or toc_mode != TOC_MODE_REPLACE:
-            render_diagnostics["symbol_replace"] = symbol_replace_diagnostics
-        try:
-            link_diagnostics = relocate_translated_links(
-                output_pdf_path,
-                render_plan.render_inputs.source_pdf_path,
-                cover_fallback_plan.apply_to_translated_pages(selected_pages),
+                render_diagnostics["symbol_replace"] = symbol_replace_diagnostics
+                print(f"Symbol in-place replacement: {symbol_replace_diagnostics}", flush=True)
+                break
+
+            if reflowed_toc_entries and "toc_replace" not in render_diagnostics:
+                toc_replace_diagnostics = {
+                    **toc_replace_diagnostics,
+                    "reflowed_entries": reflowed_toc_entries,
+                }
+                render_diagnostics["toc_replace"] = toc_replace_diagnostics
+
+            if staged.output_pdf_path.is_file():
+                try:
+                    link_diagnostics = relocate_translated_links(
+                        staged.output_pdf_path,
+                        render_plan.render_inputs.source_pdf_path,
+                        cover_fallback_plan.apply_to_translated_pages(selected_pages),
+                        page_map=rendered_page_map,
+                        dual_mode=is_dual_mode,
+                    )
+                except Exception as exc:
+                    render_diagnostics["link_relocation"] = {"error": f"{type(exc).__name__}: {exc}"}
+                    raise RuntimeError(
+                        "Link relocation failed during staged render post-processing; "
+                        f"aborting publish to preserve prior artifacts: {type(exc).__name__}: {exc}"
+                    ) from exc
+            else:
+                link_diagnostics = {"skipped": "no_staged_output_pdf"}
+            render_diagnostics["link_relocation"] = link_diagnostics
+            print(f"link relocation: {link_diagnostics}", flush=True)
+            staged.clear_reader_layout_on_commit = bool(
+                render_diagnostics.pop("_clear_reader_layout_on_commit", False)
             )
-        except Exception as exc:  # noqa: BLE001 - a link failure must not fail the rendered PDF
-            link_diagnostics = {"error": f"{type(exc).__name__}: {exc}"}
-        render_diagnostics["link_relocation"] = link_diagnostics
-        print(f"link relocation: {link_diagnostics}", flush=True)
-        return pages_rendered
-    finally:
-        execute_render_plan.last_render_diagnostics = {
+        combined_diagnostics = {
             **render_diagnostics,
             "render_source_prewarm_hit": render_source_prewarm_hit,
             "render_payload_prewarm_hit": has_material_payload_prewarm(payload_prewarm),
@@ -496,6 +645,8 @@ def execute_render_plan(
             **cover_fallback_plan.diagnostics(),
             **document_analysis_diagnostics(document_analysis),
         }
+        return pages_rendered, combined_diagnostics
+    finally:
         for temp_source_path in render_source_pdf.temp_paths:
             temp_source_path.unlink(missing_ok=True)
 
@@ -542,6 +693,66 @@ def _dispatch_render_mode(
         translated_pages=translated_pages,
         context=context,
     )
+
+
+def _build_rendered_page_map(
+    *,
+    source_pdf_path: Path,
+    output_pdf_path: Path,
+    selected_page_indices: list[int],
+    extract_selected_pages: bool,
+    start_page: int,
+    end_page: int,
+    dual_mode: bool,
+) -> RenderPageMap | None:
+    if not Path(source_pdf_path).is_file() or not Path(output_pdf_path).is_file():
+        return None
+    try:
+        import fitz
+
+        with fitz.open(source_pdf_path) as source_doc, fitz.open(output_pdf_path) as output_doc:
+            return RenderPageMap.for_rendered_pdf(
+                source_page_count=len(source_doc),
+                output_page_count=len(output_doc),
+                selected_page_indices=selected_page_indices,
+                extract_selected_pages=extract_selected_pages,
+                start_page=start_page,
+                end_page=end_page,
+                dual_mode=dual_mode,
+            )
+    except Exception:
+        return None
+
+
+def _unhold_failed_toc_entries(toc_replace_plan, failed_by_page: dict[int, dict[str, str]]) -> bool:
+    """Release erase-check-failed entries back into main rendering so no block is silently dropped."""
+    changed = False
+    for raw_page_index, failed_map in failed_by_page.items():
+        page_plan = toc_replace_plan.pages.get(int(raw_page_index))
+        if page_plan is None or not failed_map:
+            continue
+        for entry in page_plan.entries:
+            reason = failed_map.get(entry.block_id)
+            if reason and entry.replaced:
+                entry.status = str(reason)
+                entry.detail = "erase_check_failed_reflowed"
+                changed = True
+        replaced_ids = {entry.block_id for entry in page_plan.replaced()}
+        retained_labels = [
+            label
+            for label in page_plan.page_labels
+            if str(label.get("entry_block_id") or "") in replaced_ids
+        ]
+        new_held_ids = replaced_ids | {
+            str(label.get("item_id") or "")
+            for label in retained_labels
+            if str(label.get("item_id") or "")
+        }
+        if new_held_ids != page_plan.held_ids:
+            page_plan.held_ids = new_held_ids
+            page_plan.page_labels = retained_labels
+            changed = True
+    return changed
 
 
 def _protected_pages_for_render(translations_dir: Path) -> dict[int, list[dict]]:

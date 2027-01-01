@@ -93,6 +93,7 @@ def try_raw_plain_text_fallback(
     )
     if request_label:
         print(f"{request_label}: raw plain-text single-item ok in {time.perf_counter() - raw_started:.2f}s", flush=True)
+    result = restore_runtime_term_tokens(result, item=item)
     return attach_result_metadata(
         result,
         item=item,

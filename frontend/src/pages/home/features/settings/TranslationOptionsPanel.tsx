@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { useHomeServices } from "../../home-services-context.js";
 import {
   CONTEXT_MODE_OPTIONS,
@@ -37,9 +37,11 @@ const MATH_MODE_CHOICES = MATH_MODE_OPTIONS.map((opt) => [opt.value, opt.label] 
 const CONTEXT_MODE_CHOICES = CONTEXT_MODE_OPTIONS.map((opt) => [opt.value, opt.label] as const);
 const GLOSSARY_MODE_CHOICES = GLOSSARY_MODE_OPTIONS.map((opt) => [opt.value, opt.label] as const);
 
-export function TranslationOptionsPanel({ active = true, onOpenApiTab }: {
+export function TranslationOptionsPanel({ active = true, onOpenApiTab, onDirtyChange, resetToken = 0 }: {
   active?: boolean;
   onOpenApiTab?: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
+  resetToken?: number;
 } = {}) {
   const feature = useHomeServices().features.workflowFeature;
   const read = () => {
@@ -57,9 +59,21 @@ export function TranslationOptionsPanel({ active = true, onOpenApiTab }: {
     } as Record<string, any>;
   };
   const [value, setValue] = useState(read);
+  const [baseline, setBaseline] = useState(read);
   const [status, setStatus] = useState("");
   const [pending, setPending] = useState(false);
-  useLayoutEffect(() => { if (active) { setValue(read()); setStatus(""); } }, [active]);
+  useLayoutEffect(() => {
+    if (active || resetToken > 0) {
+      const next = read();
+      setValue(next);
+      setBaseline(next);
+      setStatus("");
+      onDirtyChange?.(false);
+    }
+  }, [active, resetToken]);
+  useEffect(() => {
+    onDirtyChange?.(JSON.stringify(value) !== JSON.stringify(baseline));
+  }, [value, baseline, onDirtyChange]);
   const update = (patch: Record<string, unknown>) => setValue((current) => ({ ...current, ...patch }));
   const options = value.translationOptions;
   const effectiveOptions: Record<string, any> = { ...TRANSLATION_OPTIONS_DEFAULTS, ...normalizeTranslationOptions(options) };
@@ -126,6 +140,8 @@ export function TranslationOptionsPanel({ active = true, onOpenApiTab }: {
         customRulesText: typeof customRulesText === "string" ? customRulesText : "",
         translationOptions: normalizeTranslationOptions(options),
       });
+      setBaseline(value);
+      onDirtyChange?.(false);
       setStatus("翻译与 Agent 设置已保存。");
     } catch (error) { setStatus(error.message); }
     finally { setPending(false); }
@@ -245,7 +261,7 @@ export function TranslationOptionsPanel({ active = true, onOpenApiTab }: {
       </> : null}
       <ToggleField
         label="启用表格专项精翻 Agent（实验性）"
-        description="实验性 · 显著增加耗时与 Token：逐表串行精翻，任一单元格失败将整表回退经典译文。"
+        description="实验性 · 仅生成诊断产物：逐表串行精翻并输出 tables.v1.json 诊断产物，当前尚未写入最终译文 PDF。"
         value={effectiveOptions.tables === "agent"}
         onChange={(enabled) => option({ tables: enabled ? "agent" : "off" })}
       />

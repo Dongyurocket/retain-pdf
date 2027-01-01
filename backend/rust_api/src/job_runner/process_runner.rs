@@ -24,6 +24,7 @@ use self::completion::ProcessCompletionKind;
 use self::completion::{classify_process_completion, should_treat_shutdown_noise_as_success};
 use self::completion_pipeline::finalize_completed_process;
 use self::execution::{collect_process_execution, ProcessExecution};
+pub(super) use self::failure_ai_diagnosis::spawn_async_ai_failure_diagnosis;
 #[cfg(test)]
 use self::failure_ai_diagnosis::maybe_attach_ai_failure_diagnosis;
 #[cfg(test)]
@@ -188,6 +189,7 @@ mod tests {
             downloads_lock: Arc::new(Mutex::new(())),
             canceled_jobs: Arc::new(RwLock::new(HashSet::new())),
             job_slots: Arc::new(Semaphore::new(1)),
+            runtime_id: crate::app::instance_lock::generate_runtime_id(),
         }
     }
 
@@ -234,37 +236,108 @@ mod tests {
     }
 
     #[test]
-    fn shutdown_noise_requires_known_patterns() {
+    fn shutdown_noise_requires_known_patterns_and_excludes_tracebacks() {
         assert!(is_shutdown_noise("Exception ignored in sys.unraisablehook"));
         assert!(is_shutdown_noise("Exception ignored in"));
         assert!(!is_shutdown_noise("normal stderr"));
-    }
-
-    #[test]
-    fn shutdown_noise_success_requires_written_artifacts() {
-        let mut job = build_job();
-        job.artifacts = Some(JobArtifacts {
-            output_pdf: Some("/definitely/missing.pdf".to_string()),
-            summary: Some("/definitely/missing.json".to_string()),
-            ..JobArtifacts::default()
-        });
-        assert!(!should_treat_shutdown_noise_as_success(
-            &job,
-            "Exception ignored in sys.unraisablehook"
+        assert!(!is_shutdown_noise(
+            "Traceback (most recent call last):\nRuntimeError: real crash\nException ignored in sys.unraisablehook"
         ));
     }
 
     #[test]
-    fn timeout_detail_distinguishes_normalizing_stage() {
+    fn shutdown_noise_success_resolves_relative_artifacts_and_requires_fresh_evidence() {
+        let state = test_state("shutdown-noise-freshness");
+        let data_root = &state.config.data_root;
+        let rendered_dir = data_root.join("jobs/job-sn/rendered");
+        let artifacts_dir = data_root.join("jobs/job-sn/artifacts");
+        fs::create_dir_all(&rendered_dir).unwrap();
+        fs::create_dir_all(&artifacts_dir).unwrap();
+        let pdf_path = rendered_dir.join("out.pdf");
+        let summary_path = artifacts_dir.join("pipeline_summary.json");
+        fs::write(&pdf_path, b"%PDF-1.7").unwrap();
+        fs::write(&summary_path, b"{}").unwrap();
+
+        let mut job = build_job();
+        job.artifacts = Some(JobArtifacts {
+            output_pdf: Some("jobs/job-sn/rendered/out.pdf".to_string()),
+            summary: Some("jobs/job-sn/artifacts/pipeline_summary.json".to_string()),
+            ..JobArtifacts::default()
+        });
+
+        // Future run_started_at simulates stale pre-existing artifacts without structured completion event.
+        let future_start = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        assert!(
+            !should_treat_shutdown_noise_as_success(
+                &job,
+                data_root,
+                "",
+                "Exception ignored in sys.unraisablehook",
+                future_start,
+            ),
+            "stale artifacts without completion event must not be treated as success"
+        );
+
+        // Structured completion event with matching job_id AND path confirms this run succeeded.
+        let structured_stdout = concat!(
+            r#"{"event_type":"artifact_published","job_id":"job-test","payload":{"artifact_key":"output_pdf","path":"jobs/job-sn/rendered/out.pdf"}}"#,
+            "\n",
+            r#"{"event_type":"artifact_published","job_id":"job-test","payload":{"artifact_key":"pipeline_summary_json","path":"jobs/job-sn/artifacts/pipeline_summary.json"}}"#
+        );
+        assert!(should_treat_shutdown_noise_as_success(
+            &job,
+            data_root,
+            structured_stdout,
+            "Exception ignored in sys.unraisablehook",
+            future_start,
+        ));
+
+        // Fresh mtime after run_started_at also confirms this run succeeded.
+        let past_start = std::time::SystemTime::now() - std::time::Duration::from_secs(5);
+        assert!(should_treat_shutdown_noise_as_success(
+            &job,
+            data_root,
+            "",
+            "Exception ignored in sys.unraisablehook",
+            past_start,
+        ));
+
+        // Traceback in stderr must always fail even with fresh artifacts.
+        assert!(!should_treat_shutdown_noise_as_success(
+            &job,
+            data_root,
+            structured_stdout,
+            "Traceback (most recent call last):\nValueError: boom\nException ignored in sys.unraisablehook",
+            past_start,
+        ));
+
+        let _ = fs::remove_dir_all(&state.config.project_root);
+    }
+
+    #[test]
+    fn timeout_detail_distinguishes_stages() {
         assert_eq!(
             timeout_detail_for_stage(Some("normalizing")),
             "normalization timeout"
         );
         assert_eq!(
             timeout_detail_for_stage(Some("translating")),
+            "translation timeout"
+        );
+        assert_eq!(
+            timeout_detail_for_stage(Some("rendering")),
+            "render timeout"
+        );
+        assert_eq!(
+            timeout_detail_for_stage(Some("ocr_processing")),
             "provider timeout"
         );
-        assert_eq!(timeout_detail_for_stage(None), "provider timeout");
+        assert_eq!(
+            timeout_detail_for_stage(Some("mineru_processing")),
+            "provider timeout"
+        );
+        assert_eq!(timeout_detail_for_stage(Some("running")), "worker timeout");
+        assert_eq!(timeout_detail_for_stage(None), "worker timeout");
     }
 
     #[test]
@@ -317,6 +390,7 @@ mod tests {
         .into_runtime();
         job.request_payload.runtime.job_id = job.job_id.clone();
         job.request_payload.runtime.timeout_seconds = 1;
+        state.db.save_job(&job.snapshot()).expect("seed timeout job");
 
         let finished = execute_process_job(
             ProcessRuntimeDeps::new(
@@ -332,7 +406,7 @@ mod tests {
         .expect("execute process job");
 
         assert_eq!(finished.status, JobStatusKind::Failed);
-        assert_eq!(finished.stage_detail.as_deref(), Some("provider timeout"));
+        assert_eq!(finished.stage_detail.as_deref(), Some("worker timeout"));
         let result = finished.result.as_ref().expect("process result");
         assert!(!result.success);
         assert_eq!(result.return_code, -1);
@@ -559,6 +633,7 @@ print(json.dumps({{
         job.request_payload.ocr.provider = "paddle".to_string();
         job.request_payload.ocr.paddle_token = "paddle-env-test".to_string();
         job.request_payload.ocr.mineru_token = String::new();
+        state.db.save_job(&job.snapshot()).expect("seed provider env job");
 
         let finished = execute_process_job(
             ProcessRuntimeDeps::new(
@@ -607,13 +682,10 @@ print(json.dumps({{
         job.request_payload.runtime.job_id = job.job_id.clone();
         job.status = JobStatusKind::Canceled;
         job.stage = Some("canceled".to_string());
-        persist_runtime_job_with_resources(
-            state.db.as_ref(),
-            &state.config.data_root,
-            &state.config.output_root,
-            &job,
-        )
-        .expect("persist canceled job");
+        state
+            .db
+            .save_job(&job.snapshot())
+            .expect("persist canceled job");
         state
             .canceled_jobs
             .write()
@@ -649,6 +721,362 @@ print(json.dumps({{
             JobStatusKind::Canceled,
             "DB status must not be clobbered back to Running"
         );
+        let _ = fs::remove_dir_all(&state.config.project_root);
+    }
+
+    #[tokio::test]
+    async fn execute_process_job_cancels_silent_worker_without_stdout_via_cancel_notify() {
+        let state = test_state("silent-worker-cancel");
+        let mut job = JobSnapshot::new(
+            "job-silent-cancel".to_string(),
+            CreateJobInput::default(),
+            vec![
+                state.config.python_bin.clone(),
+                "-c".to_string(),
+                "import time; time.sleep(30)".to_string(),
+            ],
+        )
+        .into_runtime();
+        job.request_payload.runtime.job_id = job.job_id.clone();
+        job.request_payload.runtime.timeout_seconds = 30;
+        state.db.save_job(&job.snapshot()).expect("seed silent job");
+
+        let deps = ProcessRuntimeDeps::new(
+            state.config.clone(),
+            state.db.clone(),
+            state.canceled_jobs.clone(),
+            state.job_slots.clone(),
+        );
+        let canceled_jobs = state.canceled_jobs.clone();
+        let cancel_task = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            crate::job_runner::cancel_registry::request_cancel_with_registry(
+                canceled_jobs.as_ref(),
+                "job-silent-cancel",
+            )
+            .await;
+        });
+
+        let started = std::time::Instant::now();
+        let finished = execute_process_job(deps, job, &[])
+            .await
+            .expect("execute silent worker");
+        cancel_task.await.expect("cancel task");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "silent worker should be canceled promptly via cancel_notify, elapsed={:?}",
+            started.elapsed()
+        );
+        assert_eq!(finished.status, JobStatusKind::Canceled);
+        let _ = fs::remove_dir_all(&state.config.project_root);
+    }
+
+    #[tokio::test]
+    async fn execute_process_job_allows_normalizing_stage_controlled_completion_after_cancel() {
+        let state = test_state("normalizing-cancel-preserved");
+        let marker = state.config.project_root.join("normalized.done");
+        let mut job = JobSnapshot::new(
+            "job-normalizing-cancel".to_string(),
+            CreateJobInput::default(),
+            vec![
+                state.config.python_bin.clone(),
+                "-c".to_string(),
+                format!(
+                    "import time; time.sleep(0.5); open({:?}, 'w', encoding='utf-8').write('ok')",
+                    marker.to_string_lossy()
+                ),
+            ],
+        )
+        .into_runtime();
+        job.request_payload.runtime.job_id = job.job_id.clone();
+        job.stage = Some("normalizing".to_string());
+        job.request_payload.runtime.timeout_seconds = 10;
+        state
+            .db
+            .save_job(&job.snapshot())
+            .expect("seed normalizing job");
+
+        let deps = ProcessRuntimeDeps::new(
+            state.config.clone(),
+            state.db.clone(),
+            state.canceled_jobs.clone(),
+            state.job_slots.clone(),
+        );
+        let canceled_jobs = state.canceled_jobs.clone();
+        let cancel_task = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+            crate::job_runner::cancel_registry::request_cancel_with_registry(
+                canceled_jobs.as_ref(),
+                "job-normalizing-cancel",
+            )
+            .await;
+        });
+
+        let _finished = execute_process_job(deps, job, &[])
+            .await
+            .expect("execute normalizing worker");
+        cancel_task.await.expect("cancel task");
+        assert!(
+            marker.exists(),
+            "normalizing stage worker must be allowed controlled completion instead of immediate kill"
+        );
+        let _ = fs::remove_dir_all(&state.config.project_root);
+    }
+
+    #[tokio::test]
+    async fn async_ai_failure_diagnosis_runs_outside_job_slots_and_updates_db() {
+        let state = test_state("async-ai-diag");
+        let script = r#"import json, time
+time.sleep(0.15)
+print(json.dumps({
+    "status": "ok",
+    "summary": "Async diagnosis summary",
+    "root_cause": "Async root cause",
+    "suggestion": "Retry later",
+    "confidence": "high",
+    "observed_signals": ["async"]
+}))
+"#;
+        fs::write(&state.config.run_failure_ai_diagnosis_script, script).expect("write script");
+
+        let mut job = build_job();
+        job.job_id = "job-async-diag".to_string();
+        job.status = JobStatusKind::Failed;
+        job.stage = Some("failed".to_string());
+        job.artifacts = Some(JobArtifacts {
+            job_root: Some(format!("jobs/{}", job.job_id)),
+            ..JobArtifacts::default()
+        });
+        job.failure = Some(JobFailureInfo {
+            stage: "translation".to_string(),
+            category: "unknown".to_string(),
+            summary: "unknown failure".to_string(),
+            ..JobFailureInfo::default()
+        });
+        state.db.save_job(&job.snapshot()).expect("seed failed job");
+
+        let deps = ProcessRuntimeDeps::new(
+            state.config.clone(),
+            state.db.clone(),
+            state.canceled_jobs.clone(),
+            state.job_slots.clone(),
+        );
+        // Simulate releasing the sole job slot permit before spawning async diagnosis.
+        assert_eq!(state.job_slots.available_permits(), 1);
+        let handle = spawn_async_ai_failure_diagnosis(deps, job)
+            .expect("eligible unknown failure should spawn async diagnosis");
+        // Slot remains completely free while diagnosis is in flight.
+        assert_eq!(state.job_slots.available_permits(), 1);
+        handle.await.expect("async diagnosis join");
+
+        let updated = state.db.get_job("job-async-diag").expect("reload job");
+        assert_eq!(
+            updated
+                .failure
+                .as_ref()
+                .and_then(|f| f.ai_diagnostic.as_ref())
+                .map(|d| d.summary.as_str()),
+            Some("Async diagnosis summary")
+        );
+        let _ = fs::remove_dir_all(&state.config.project_root);
+    }
+
+    #[tokio::test]
+    async fn spawn_started_process_immediately_kills_worker_when_pid_registration_rejected() {
+        let state = test_state("pid-reg-rejected");
+        let mut job = build_job();
+        job.job_id = "job-stale-gen-spawn".to_string();
+        job.execution_generation = 1;
+        #[cfg(windows)]
+        {
+            job.command = vec![
+                "cmd.exe".into(),
+                "/C".into(),
+                "ping -n 30 127.0.0.1 >nul".into(),
+            ];
+        }
+        #[cfg(unix)]
+        {
+            job.command = vec!["sh".into(), "-c".into(), "sleep 30".into()];
+        }
+
+        // Seed DB with execution_generation = 2 so the stale gen-1 worker passes
+        // initial `is_job_canceled` check (status is Running, not Canceled) but
+        // gets REJECTED at `persist_runtime_job_with_resources_guarded`.
+        let mut newer = job.snapshot();
+        newer.status = JobStatusKind::Running;
+        newer.execution_generation = 2;
+        state.db.save_job(&newer).expect("seed newer generation");
+
+        let deps = ProcessRuntimeDeps::new(
+            state.config.clone(),
+            state.db.clone(),
+            state.canceled_jobs.clone(),
+            state.job_slots.clone(),
+        );
+        let runtime = deps.worker_process_runtime();
+        let outcome = spawn_started_process(
+            &deps.persist,
+            &deps.canceled_jobs,
+            &runtime,
+            job,
+            &[],
+        )
+        .await
+        .expect("spawn_started_process should return Canceled cleanly");
+        match outcome {
+            SpawnOutcome::Canceled(canceled_job) => {
+                assert_eq!(canceled_job.status, JobStatusKind::Canceled);
+                assert_eq!(canceled_job.pid, None);
+            }
+            SpawnOutcome::Started(_, mut child) => {
+                cleanup_failed_process(&mut child, &runtime).await;
+                panic!("stale PID registration must NOT return SpawnOutcome::Started");
+            }
+        }
+        // DB row must remain untouched at generation 2 with no stale PID written.
+        let persisted = state.db.get_job("job-stale-gen-spawn").expect("reload job");
+        assert_eq!(persisted.execution_generation, 2);
+        assert_eq!(persisted.pid, None);
+
+        let _ = fs::remove_dir_all(&state.config.project_root);
+    }
+
+    #[test]
+    fn shutdown_noise_rejects_intermediate_stage_completed_wrong_job_id_and_stale_mtime() {
+        let state = test_state("shutdown-noise-stage-guard");
+        let data_root = &state.config.data_root;
+        let rendered_dir = data_root.join("jobs/job-sn2/rendered");
+        let artifacts_dir = data_root.join("jobs/job-sn2/artifacts");
+        fs::create_dir_all(&rendered_dir).unwrap();
+        fs::create_dir_all(&artifacts_dir).unwrap();
+        let pdf_path = rendered_dir.join("out.pdf");
+        let summary_path = artifacts_dir.join("pipeline_summary.json");
+        fs::write(&pdf_path, b"%PDF-1.7").unwrap();
+        fs::write(&summary_path, b"{}").unwrap();
+
+        let mut job = build_job();
+        job.job_id = "job-sn2".to_string();
+        job.workflow = crate::models::domain::WorkflowKind::Book;
+        job.artifacts = Some(JobArtifacts {
+            output_pdf: Some("jobs/job-sn2/rendered/out.pdf".to_string()),
+            summary: Some("jobs/job-sn2/artifacts/pipeline_summary.json".to_string()),
+            ..JobArtifacts::default()
+        });
+
+        let future_start = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        let past_start = std::time::SystemTime::now() - std::time::Duration::from_secs(5);
+
+        // 1. Intermediate `stage_completed` ("translate") on Book workflow with stale artifacts must fail!
+        let intermediate_stage =
+            r#"{"event_type":"stage_completed","job_id":"job-sn2","stage":"translate"}"#;
+        assert!(
+            !should_treat_shutdown_noise_as_success(
+                &job,
+                data_root,
+                intermediate_stage,
+                "Exception ignored in sys.unraisablehook",
+                future_start,
+            ),
+            "intermediate stage_completed must NOT mask failure with stale artifacts"
+        );
+
+        // 2. Wrong job_id in `artifact_published` must be rejected!
+        let wrong_job_events = concat!(
+            r#"{"event_type":"artifact_published","job_id":"other-job","payload":{"artifact_key":"output_pdf","path":"jobs/job-sn2/rendered/out.pdf"}}"#,
+            "\n",
+            r#"{"event_type":"artifact_published","job_id":"other-job","payload":{"artifact_key":"pipeline_summary_json","path":"jobs/job-sn2/artifacts/pipeline_summary.json"}}"#
+        );
+        assert!(
+            !should_treat_shutdown_noise_as_success(
+                &job,
+                data_root,
+                wrong_job_events,
+                "Exception ignored in sys.unraisablehook",
+                future_start,
+            ),
+            "mismatched job_id events must NOT count as completion"
+        );
+
+        // 3. Terminal `stage_completed` ("render") with stale mtime must STILL be rejected!
+        let terminal_stage =
+            r#"{"event_type":"stage_completed","job_id":"job-sn2","stage":"render"}"#;
+        assert!(
+            !should_treat_shutdown_noise_as_success(
+                &job,
+                data_root,
+                terminal_stage,
+                "Exception ignored in sys.unraisablehook",
+                future_start,
+            ),
+            "stage_completed without fresh artifact mtime must NOT mask stale artifacts"
+        );
+
+        // 4. Terminal `stage_completed` ("render") WITH fresh artifact mtime succeeds.
+        assert!(should_treat_shutdown_noise_as_success(
+            &job,
+            data_root,
+            terminal_stage,
+            "Exception ignored in sys.unraisablehook",
+            past_start,
+        ));
+
+        // 5. Codex P1-B4 counterexamples: `artifact_published` missing job_id or path
+        //    must NEVER be accepted as standalone evidence for stale artifacts.
+        let missing_both_events = concat!(
+            r#"{"event_type":"artifact_published","payload":{"artifact_key":"output_pdf"}}"#,
+            "\n",
+            r#"{"event_type":"artifact_published","payload":{"artifact_key":"pipeline_summary_json"}}"#
+        );
+        assert!(
+            !should_treat_shutdown_noise_as_success(
+                &job,
+                data_root,
+                missing_both_events,
+                "Exception ignored in sys.unraisablehook",
+                future_start,
+            ),
+            "artifact_published missing job_id and path must NOT accept stale artifacts"
+        );
+        let missing_job_id_events = concat!(
+            r#"{"event_type":"artifact_published","payload":{"artifact_key":"output_pdf","path":"jobs/job-sn2/rendered/out.pdf"}}"#,
+            "\n",
+            r#"{"event_type":"artifact_published","payload":{"artifact_key":"pipeline_summary_json","path":"jobs/job-sn2/artifacts/pipeline_summary.json"}}"#
+        );
+        assert!(
+            !should_treat_shutdown_noise_as_success(
+                &job,
+                data_root,
+                missing_job_id_events,
+                "Exception ignored in sys.unraisablehook",
+                future_start,
+            ),
+            "artifact_published missing job_id must fall back to mtime freshness"
+        );
+        let missing_path_events = concat!(
+            r#"{"event_type":"artifact_published","job_id":"job-sn2","payload":{"artifact_key":"output_pdf"}}"#,
+            "\n",
+            r#"{"event_type":"artifact_published","job_id":"job-sn2","payload":{"artifact_key":"pipeline_summary_json"}}"#
+        );
+        assert!(
+            !should_treat_shutdown_noise_as_success(
+                &job,
+                data_root,
+                missing_path_events,
+                "Exception ignored in sys.unraisablehook",
+                future_start,
+            ),
+            "artifact_published missing path must fall back to mtime freshness"
+        );
+        // Same missing-field events with fresh mtime fall back to mtime and succeed.
+        assert!(should_treat_shutdown_noise_as_success(
+            &job,
+            data_root,
+            missing_both_events,
+            "Exception ignored in sys.unraisablehook",
+            past_start,
+        ));
+
         let _ = fs::remove_dir_all(&state.config.project_root);
     }
 }

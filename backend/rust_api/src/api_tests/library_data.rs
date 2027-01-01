@@ -410,7 +410,7 @@ async fn document_translate_rejects_ocr_only_workflow() {
 }
 
 #[tokio::test]
-async fn delete_document_removes_everything_and_guards_existing_favorites() {
+async fn delete_document_removes_everything_including_legacy_favorites_in_lite() {
     use crate::models::api::FavoriteRecord;
     use crate::models::{CreateJobInput, JobSnapshot, JobStatusKind};
 
@@ -438,7 +438,8 @@ async fn delete_document_removes_everything_and_guards_existing_favorites() {
         .set_document_active_job(&document_id, "job-x", None)
         .expect("set active");
 
-    // Seed a legacy favorite row directly in DB to ensure the DB-level safety guard stays intact.
+    // Seed a legacy favorite row directly in DB: in RetainPDF Lite, favorites are
+    // retired so document deletion must succeed and clean up residual rows.
     let now = now_iso();
     state
         .db
@@ -472,22 +473,6 @@ async fn delete_document_removes_everything_and_guards_existing_favorites() {
                 .expect("request"),
         )
         .await
-        .expect("delete blocked");
-    assert_eq!(response.status(), StatusCode::CONFLICT);
-
-    state.db.delete_favorite("fav-legacy-1").expect("clear fav");
-
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("DELETE")
-                .uri(format!("/api/v1/documents/{document_id}"))
-                .header("X-API-Key", "test-key")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
         .expect("delete document");
     assert_eq!(response.status(), StatusCode::OK);
     let payload = json_response(response).await;
@@ -500,6 +485,14 @@ async fn delete_document_removes_everything_and_guards_existing_favorites() {
 
     assert!(state.db.get_document(&document_id).is_err());
     assert!(state.db.get_job("job-x").is_err());
+    assert_eq!(
+        state
+            .db
+            .favorites_count_for_document(&document_id)
+            .expect("favorites count"),
+        0,
+        "residual favorites rows must be deleted with the document"
+    );
     assert!(state
         .db
         .uploads_for_document(&document_id)
@@ -518,6 +511,306 @@ async fn delete_document_removes_everything_and_guards_existing_favorites() {
         .await
         .expect("delete missing");
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn force_delete_document_cancels_running_worker_and_blocks_zombie_resurrection() {
+    use crate::models::{CreateJobInput, JobSnapshot, JobStatusKind};
+
+    let state = test_state("library-force-delete-running");
+    let app = build_app(state.clone());
+    let document_id = seed_document(&state, b"doc running force delete");
+
+    #[cfg(windows)]
+    let mut child = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-Command", "Start-Sleep -Seconds 30"])
+        .spawn()
+        .expect("spawn sleeping child");
+    #[cfg(unix)]
+    let mut child = {
+        use std::os::unix::process::CommandExt;
+        let mut cmd = std::process::Command::new("sleep");
+        cmd.arg("30");
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setpgid(0, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        cmd.spawn().expect("spawn sleeping child")
+    };
+    let pid = child.id();
+
+    let mut job = JobSnapshot::new(
+        "job-running-force".to_string(),
+        CreateJobInput::default(),
+        vec!["python".to_string()],
+    );
+    job.status = JobStatusKind::Running;
+    job.pid = Some(pid);
+    #[cfg(windows)]
+    {
+        job.pid_created_at = crate::job_runner::query_process_creation_time(pid);
+    }
+    job.sync_runtime_state();
+    state.db.save_job(&job).expect("save running job");
+    {
+        let conn = rusqlite::Connection::open(state.config.jobs_db_path.clone()).expect("open db");
+        conn.execute(
+            "UPDATE jobs SET document_id = ?1 WHERE job_id = 'job-running-force'",
+            rusqlite::params![document_id],
+        )
+        .expect("link running job");
+    }
+    state
+        .db
+        .set_document_active_job(&document_id, "job-running-force", None)
+        .expect("set active");
+
+    // Without force=true, deleting a document with a running job must return 409.
+    let blocked = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/v1/documents/{document_id}"))
+                .header("X-API-Key", "test-key")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("blocked response");
+    assert_eq!(blocked.status(), StatusCode::CONFLICT);
+
+    // With force=true, the worker process is terminated and the document + job are removed.
+    let forced = app
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/v1/documents/{document_id}?force=true"))
+                .header("X-API-Key", "test-key")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("force delete response");
+    assert_eq!(forced.status(), StatusCode::OK);
+    let _ = child.wait();
+    assert!(!crate::services::runtime_gateway::is_runtime_process_alive(
+        pid
+    ));
+    assert!(state.db.get_job("job-running-force").is_err());
+
+    // A late runtime progress persist from the killed worker must NOT resurrect the deleted job!
+    let mut late = job.clone();
+    late.status = JobStatusKind::Succeeded;
+    let applied = crate::job_events::persist_job_with_resources_guarded(
+        state.db.as_ref(),
+        &state.config.data_root,
+        &state.config.output_root,
+        &late,
+    )
+    .expect("guarded persist");
+    assert!(!applied, "late worker write must not resurrect deleted job");
+    assert!(state.db.get_job("job-running-force").is_err());
+}
+
+#[tokio::test]
+async fn delete_document_does_not_delete_cross_document_ocr_job_with_colliding_suffix() {
+    use crate::models::{CreateJobInput, JobSnapshot, JobStatusKind, ResolvedJobSpec, WorkflowKind};
+
+    // All external workflows (including standalone OCR) must reject explicit `-ocr` suffix upfront.
+    assert!(ResolvedJobSpec::validate_explicit_job_id_for_workflow(
+        "doc-a-ocr",
+        &WorkflowKind::Book
+    )
+    .is_err());
+    assert!(ResolvedJobSpec::validate_explicit_job_id_for_workflow(
+        "doc-a-ocr",
+        &WorkflowKind::Translate
+    )
+    .is_err());
+    assert!(ResolvedJobSpec::validate_explicit_job_id_for_workflow(
+        "doc-a-ocr",
+        &WorkflowKind::Ocr
+    )
+    .is_err());
+    assert!(ResolvedJobSpec::validate_explicit_job_id_for_workflow(
+        "doc-a-OCR",
+        &WorkflowKind::Ocr
+    )
+    .is_err());
+    assert!(ResolvedJobSpec::validate_explicit_job_id_for_workflow(
+        "doc-a-ocr",
+        &WorkflowKind::Render
+    )
+    .is_err());
+
+    let state = test_state("library-cross-doc-ocr-collision");
+    let app = build_app(state.clone());
+    let doc_a = seed_document(&state, b"document A content");
+    let doc_b = seed_document(&state, b"document B content");
+
+    let mut job_a = JobSnapshot::new(
+        "shared-id".to_string(),
+        CreateJobInput::default(),
+        vec!["python".to_string()],
+    );
+    job_a.status = JobStatusKind::Succeeded;
+    state.db.save_job(&job_a).expect("save doc A job");
+
+    let mut ocr_input_b = CreateJobInput::default();
+    ocr_input_b.workflow = WorkflowKind::Ocr;
+    let mut job_b_ocr = JobSnapshot::new(
+        "shared-id-ocr".to_string(),
+        ocr_input_b,
+        vec!["python".to_string()],
+    );
+    job_b_ocr.status = JobStatusKind::Succeeded;
+    state.db.save_job(&job_b_ocr).expect("save doc B OCR job");
+
+    {
+        let conn = rusqlite::Connection::open(state.config.jobs_db_path.clone()).expect("open db");
+        conn.execute(
+            "UPDATE jobs SET document_id = ?1 WHERE job_id = 'shared-id'",
+            rusqlite::params![doc_a],
+        )
+        .expect("link job_a to doc_a");
+        conn.execute(
+            "UPDATE jobs SET document_id = ?1 WHERE job_id = 'shared-id-ocr'",
+            rusqlite::params![doc_b],
+        )
+        .expect("link job_b_ocr to doc_b");
+    }
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/v1/documents/{doc_a}"))
+                .header("X-API-Key", "test-key")
+                .body(Body::empty())
+                .expect("delete doc_a"),
+        )
+        .await
+        .expect("delete response");
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(state.db.get_job("shared-id").is_err(), "doc A job deleted");
+    assert!(
+        state.db.get_job("shared-id-ocr").is_ok(),
+        "doc B's unrelated '-ocr' job must NOT be deleted when deleting doc A"
+    );
+}
+
+#[tokio::test]
+async fn deleting_documents_guard_blocks_new_derived_ocr_child_and_in_place_rerun() {
+    use crate::db::documents::BeginDocumentDelete;
+    use crate::db::{DerivedRunWrite, ReserveJobOutcome};
+    use crate::models::{CreateJobInput, JobSnapshot, JobStatusKind, WorkflowKind};
+
+    let state = test_state("deleting-documents-guard");
+    let doc_id = seed_document(&state, b"doc under deletion");
+    let upload = state
+        .db
+        .find_upload_for_document(&doc_id)
+        .expect("find upload")
+        .expect("upload exists");
+
+    let mut existing = JobSnapshot::new(
+        "job-existing-doc".to_string(),
+        CreateJobInput::default(),
+        vec!["python".to_string()],
+    );
+    existing.status = JobStatusKind::Succeeded;
+    existing.upload_id = Some(upload.upload_id.clone());
+    assert!(state.db.reserve_new_job(&existing).unwrap());
+
+    let mut running_parent = JobSnapshot::new(
+        "job-parent-del".to_string(),
+        CreateJobInput::default(),
+        vec!["python".to_string()],
+    );
+    running_parent.status = JobStatusKind::Running;
+    running_parent.upload_id = Some(upload.upload_id.clone());
+    assert!(state.db.reserve_new_job(&running_parent).unwrap());
+
+    // Acquire short-transaction deletion eligibility guard.
+    let guard = match state.db.begin_document_delete(&doc_id).unwrap() {
+        BeginDocumentDelete::Acquired(g, _) => g,
+        _ => panic!("expected BeginDocumentDelete::Acquired"),
+    };
+    assert!(state.db.verify_document_delete_guard(&guard).unwrap());
+
+    // 1. Concurrent delete for same document is rejected.
+    assert!(matches!(
+        state.db.begin_document_delete(&doc_id).unwrap(),
+        BeginDocumentDelete::AlreadyDeleting
+    ));
+
+    // 2. New main job for same document is blocked.
+    let mut new_job = JobSnapshot::new(
+        "job-blocked-new".to_string(),
+        CreateJobInput::default(),
+        vec!["python".to_string()],
+    );
+    new_job.upload_id = Some(upload.upload_id.clone());
+    assert_eq!(
+        state.db.reserve_new_job_checked(&new_job).unwrap(),
+        ReserveJobOutcome::DocumentDeleting {
+            document_id: doc_id.clone()
+        }
+    );
+
+    // 3. Derived job for same document is blocked.
+    let derived = JobSnapshot::new(
+        "job-blocked-derived".to_string(),
+        CreateJobInput::default(),
+        vec!["python".to_string()],
+    );
+    assert_eq!(
+        state.db.save_derived_job(&derived, "job-existing-doc").unwrap(),
+        DerivedRunWrite::DocumentDeleting {
+            document_id: doc_id.clone()
+        }
+    );
+
+    // 4. OCR child creation for same document is blocked.
+    let mut child_input = CreateJobInput::default();
+    child_input.workflow = WorkflowKind::Ocr;
+    let child = JobSnapshot::new(
+        "job-parent-del-ocr".to_string(),
+        child_input,
+        vec!["ocr".to_string()],
+    );
+    assert!(
+        !state
+            .db
+            .create_ocr_child_job(
+                &running_parent.job_id,
+                running_parent.execution_generation,
+                &child
+            )
+            .unwrap(),
+        "OCR child must be blocked while document is deleting"
+    );
+
+    // 5. In-place rerun reactivation (Succeeded -> Queued) is blocked.
+    let mut reactivate = existing.clone();
+    reactivate.execution_generation += 1;
+    reactivate.status = JobStatusKind::Queued;
+    assert!(
+        !state.db.save_job_guarded(&reactivate, false).unwrap(),
+        "in-place rerun reactivation must be blocked while document is deleting"
+    );
+
+    // Once guard drops, new jobs for the document are allowed again.
+    drop(guard);
+    assert_eq!(
+        state.db.reserve_new_job_checked(&new_job).unwrap(),
+        ReserveJobOutcome::Reserved
+    );
 }
 
 #[tokio::test]
@@ -627,4 +920,147 @@ async fn db_init_does_not_backfill_blocks_fts_in_lite() {
         .query_row("SELECT COUNT(*) FROM blocks_fts", [], |row| row.get(0))
         .expect("count blocks_fts");
     assert_eq!(fts_count, 0, "Db::init must not backfill blocks_fts in Lite");
+}
+
+#[tokio::test]
+async fn force_delete_timeout_preserves_pid_and_blocks_repeated_force_and_normal_delete() {
+    use crate::models::{CreateJobInput, JobSnapshot, JobStatusKind};
+
+    let mut base_state = test_state("library-force-delete-timeout-repeat");
+    let mut cfg = (*base_state.config).clone();
+    cfg.job_runner.worker_terminate_grace_secs = 1;
+    cfg.job_runner.worker_terminate_poll_ms = 50;
+    base_state.config = std::sync::Arc::new(cfg);
+    let state = base_state;
+    let app = build_app(state.clone());
+    let document_id = seed_document(&state, b"doc running timeout repeat");
+
+    #[cfg(windows)]
+    let mut child = std::process::Command::new("cmd")
+        .args(["/C", "ping -n 30 127.0.0.1 >nul"])
+        .spawn()
+        .expect("spawn sleeping child");
+    #[cfg(unix)]
+    let mut child = {
+        use std::os::unix::process::CommandExt;
+        let mut cmd = std::process::Command::new("sleep");
+        cmd.arg("30");
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setpgid(0, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        cmd.spawn().expect("spawn sleeping child")
+    };
+    let pid = child.id();
+    #[cfg(windows)]
+    let pid_created_at = crate::job_runner::query_process_creation_time(pid);
+    #[cfg(not(windows))]
+    let pid_created_at: Option<u64> = None;
+
+    let mut job = JobSnapshot::new(
+        "job-timeout-repeat".to_string(),
+        CreateJobInput::default(),
+        vec!["python".to_string()],
+    );
+    job.status = JobStatusKind::Running;
+    job.pid = Some(pid);
+    job.pid_created_at = pid_created_at;
+    job.sync_runtime_state();
+    state.db.save_job(&job).expect("save running job");
+    {
+        let conn = rusqlite::Connection::open(state.config.jobs_db_path.clone()).expect("open db");
+        conn.execute(
+            "UPDATE jobs SET document_id = ?1 WHERE job_id = 'job-timeout-repeat'",
+            rusqlite::params![document_id],
+        )
+        .expect("link running job");
+    }
+    state
+        .db
+        .set_document_active_job(&document_id, "job-timeout-repeat", None)
+        .expect("set active");
+
+    // Simulate worker resisting termination (termination returns without killing the process).
+    let timeout_guard =
+        crate::services::runtime_gateway::SimulateTerminationTimeoutGuard::for_pid(pid);
+
+    // 1st force delete must time out with 409 Conflict AND preserve pid + pid_created_at in DB.
+    let first_force = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/v1/documents/{document_id}?force=true"))
+                .header("X-API-Key", "test-key")
+                .body(Body::empty())
+                .expect("1st force delete"),
+        )
+        .await
+        .expect("1st force response");
+    assert_eq!(first_force.status(), StatusCode::CONFLICT);
+    let after_first = state.db.get_job("job-timeout-repeat").expect("job must remain");
+    assert_eq!(after_first.status, JobStatusKind::Canceled);
+    assert_eq!(
+        after_first.pid,
+        Some(pid),
+        "timed-out force delete must preserve pending-exit pid in SQLite"
+    );
+    assert_eq!(after_first.pid_created_at, pid_created_at);
+    assert!(child.try_wait().expect("try_wait").is_none());
+
+    // Normal delete (force=false) must also be rejected while process is still alive!
+    let normal_after_timeout = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/v1/documents/{document_id}"))
+                .header("X-API-Key", "test-key")
+                .body(Body::empty())
+                .expect("normal delete"),
+        )
+        .await
+        .expect("normal delete response");
+    assert_eq!(normal_after_timeout.status(), StatusCode::CONFLICT);
+    assert!(state.db.get_job("job-timeout-repeat").is_ok());
+
+    // 2nd force delete must NOT bypass exit wait: still 409 Conflict while process is alive!
+    let second_force = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/v1/documents/{document_id}?force=true"))
+                .header("X-API-Key", "test-key")
+                .body(Body::empty())
+                .expect("2nd force delete"),
+        )
+        .await
+        .expect("2nd force response");
+    assert_eq!(second_force.status(), StatusCode::CONFLICT);
+    assert!(state.db.get_document(&document_id).is_ok());
+    assert!(state.db.get_job("job-timeout-repeat").is_ok());
+    assert!(child.try_wait().expect("try_wait").is_none());
+
+    // Once termination succeeds, 3rd force delete terminates the process and deletes the document.
+    drop(timeout_guard);
+    let third_force = app
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/v1/documents/{document_id}?force=true"))
+                .header("X-API-Key", "test-key")
+                .body(Body::empty())
+                .expect("3rd force delete"),
+        )
+        .await
+        .expect("3rd force response");
+    assert_eq!(third_force.status(), StatusCode::OK);
+    let _ = child.wait();
+    assert!(state.db.get_job("job-timeout-repeat").is_err());
+    assert!(state.db.get_document(&document_id).is_err());
 }

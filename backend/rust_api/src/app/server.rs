@@ -9,7 +9,8 @@ use tokio::task::JoinHandle;
 use crate::app::cleanup::{
     log_startup_settings, run_cleanup_once, spawn_periodic_cleanup, RetentionSettings,
 };
-use crate::app::{build_app, build_simple_app, build_state};
+use crate::app::instance_lock::generate_runtime_id;
+use crate::app::{build_app, build_simple_app, build_state_with_runtime_id, DataRootLock};
 use crate::config::AppConfig;
 
 pub struct RunningServers {
@@ -43,7 +44,19 @@ async fn serve_with_shutdown(
     config: Arc<AppConfig>,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Result<()> {
-    let state = build_state(config.clone())?;
+    let runtime_id = generate_runtime_id();
+    let _data_root_lock =
+        DataRootLock::acquire_with_runtime_id(&config.data_root, runtime_id.clone())?;
+    let state = build_state_with_runtime_id(config.clone(), runtime_id)?;
+
+    // Clean up orphaned .tgz / .staging runtime asset files from prior crashes.
+    let cleaned_assets =
+        crate::runtime_assets::cleanup_orphaned_runtime_asset_artifacts(&state.config.data_root);
+    if cleaned_assets > 0 {
+        tracing::info!(
+            "startup cleanup: removed {cleaned_assets} orphaned runtime-asset temporary artifact(s)"
+        );
+    }
 
     // Runtime assets are opt-in so default server startup remains offline-safe.
     if crate::runtime_assets::downloads_enabled() {

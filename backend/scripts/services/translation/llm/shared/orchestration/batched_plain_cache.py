@@ -5,6 +5,7 @@ import json
 from services.translation.artifacts import TranslationDiagnosticsCollector
 from services.translation.llm.result_canonicalizer import canonicalize_batch_result
 from services.translation.llm.result_validator import validate_batch_result
+from services.translation.llm.shared.orchestration.metadata import restore_runtime_term_tokens
 from services.translation.llm.validation.errors import EmptyTranslationError
 from services.translation.llm.validation.errors import EnglishResidueError
 from services.translation.llm.validation.errors import MathDelimiterError
@@ -61,7 +62,8 @@ def split_and_validate_cached_batch(
         try:
             canonical = canonicalize_batch_result([item], {item_id: cached_item_result})
             validate_batch_result([item], canonical, diagnostics=diagnostics)
-            valid_cached.update(canonical)
+            restored = restore_runtime_term_tokens(canonical, item=item)
+            valid_cached.update(restored)
         except _CACHE_VALIDATION_ERRORS as exc:
             validated_uncached.append(item)
             if request_label:

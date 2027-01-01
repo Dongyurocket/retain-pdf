@@ -9,6 +9,8 @@ use super::Db;
 pub enum DerivedRunWrite {
     Started,
     SourceBusy { active_job_id: String },
+    DocumentDeleting { document_id: String },
+    JobIdConflict,
 }
 
 pub(crate) fn active_derived_job_in_transaction(

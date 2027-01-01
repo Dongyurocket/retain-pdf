@@ -9,7 +9,7 @@ import {
   defaultPaddleToken,
   normalizeOcrProvider,
   saveBrowserStoredConfig,
-  savePersistedBrowserStoredConfig,
+  savePersistedDesktopConfig,
   savePersistedDeveloperStoredConfig,
   getDeveloperConfig,
   setDeveloperConfig,
@@ -75,14 +75,39 @@ export function createCredentials({
     afterSave?: () => unknown,
   ) {
     const source = (browserConfig && typeof browserConfig === "object") ? browserConfig : {};
-    const persisted = await savePersistedBrowserStoredConfig({ ...source });
-    setDeveloperConfig(legacyState, persisted.developerConfig || getDeveloperConfig(legacyState));
+    const {
+      markConfigured,
+      firstRunCompleted,
+      developerConfig: incomingDeveloperConfig,
+      clearUndecryptableCredentials,
+      clearCredentials,
+      ...nextBrowserConfig
+    } = source;
+    const shouldMarkConfigured = Boolean(markConfigured || firstRunCompleted);
+    const mergedDeveloperConfig = incomingDeveloperConfig && typeof incomingDeveloperConfig === "object"
+      ? { ...getDeveloperConfig(legacyState), ...(incomingDeveloperConfig as Record<string, unknown>) }
+      : getDeveloperConfig(legacyState);
+    const clearList = [
+      ...(Array.isArray(clearUndecryptableCredentials) ? clearUndecryptableCredentials : []),
+      ...(Array.isArray(clearCredentials) ? clearCredentials : []),
+    ];
+    // 合并凭证、developerConfig 与 firstRunCompleted 为单次原子 IPC，避免多笔串行覆盖。
+    const persisted = await savePersistedDesktopConfig({
+      browserConfig: nextBrowserConfig,
+      developerConfig: mergedDeveloperConfig,
+      ...(clearList.length > 0 ? { clearUndecryptableCredentials: clearList } : {}),
+      ...(shouldMarkConfigured ? { firstRunCompleted: true } : {}),
+    });
+    setDeveloperConfig(legacyState, persisted.developerConfig || mergedDeveloperConfig);
     credentialsStatePort.setCredentials(persisted.browserConfig || {});
-    if (source.markConfigured) {
+    if (shouldMarkConfigured || persisted.firstRunCompleted) {
       setDesktopConfigured(legacyState, true);
     }
     await afterSave?.();
-    return persisted;
+    return {
+      ...persisted,
+      taskOptionsSaved: true,
+    };
   }
 
   async function validateCredentialOcrToken(

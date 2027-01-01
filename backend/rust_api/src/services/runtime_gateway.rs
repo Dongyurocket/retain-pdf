@@ -6,7 +6,8 @@ use tokio::sync::RwLock;
 use crate::config::JobRunnerConfig;
 use crate::error::AppError;
 use crate::job_runner::{
-    clear_cancel_request_with_registry, request_cancel_with_registry, terminate_job_process_tree,
+    clear_cancel_request_with_registry, request_cancel_with_registry, restore_worker_creation_time,
+    terminate_job_process_tree, worker_process_exists,
 };
 
 #[derive(Clone)]
@@ -47,7 +48,57 @@ impl<'a> RuntimeControl<'a> {
     }
 }
 
+pub fn restore_runtime_process_creation_time(pid: u32, creation_time: u64) {
+    restore_worker_creation_time(pid, creation_time);
+}
+
+pub fn is_runtime_process_alive(pid: u32) -> bool {
+    worker_process_exists(pid)
+}
+
+#[cfg(test)]
+fn simulated_unresponsive_pids() -> &'static std::sync::Mutex<HashSet<u32>> {
+    static PIDS: std::sync::OnceLock<std::sync::Mutex<HashSet<u32>>> = std::sync::OnceLock::new();
+    PIDS.get_or_init(|| std::sync::Mutex::new(HashSet::new()))
+}
+
+#[cfg(test)]
+pub(crate) struct SimulateTerminationTimeoutGuard {
+    pid: u32,
+}
+
+#[cfg(test)]
+impl SimulateTerminationTimeoutGuard {
+    pub(crate) fn for_pid(pid: u32) -> Self {
+        simulated_unresponsive_pids()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(pid);
+        Self { pid }
+    }
+}
+
+#[cfg(test)]
+impl Drop for SimulateTerminationTimeoutGuard {
+    fn drop(&mut self) {
+        simulated_unresponsive_pids()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&self.pid);
+    }
+}
+
 pub async fn terminate_runtime_process(pid: u32, config: &JobRunnerConfig) -> Result<(), AppError> {
+    #[cfg(test)]
+    {
+        if simulated_unresponsive_pids()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(&pid)
+        {
+            return Ok(());
+        }
+    }
     terminate_job_process_tree(
         pid,
         config.worker_terminate_grace_secs,

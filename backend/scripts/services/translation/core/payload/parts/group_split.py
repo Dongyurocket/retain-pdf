@@ -1,8 +1,7 @@
 from __future__ import annotations
 
+from collections import Counter
 import re
-
-from services.pipeline_shared.direct_typst_math import has_balanced_unescaped_dollars
 
 from .formula_gaps import DISPLAY_FORMULA_RE
 
@@ -12,6 +11,7 @@ MATH_AWARE_TOKEN_RE = re.compile(
     rf"(<[futnvc]\d+-[0-9a-z]{{3}}/>|\[\[FORMULA_\d+]]|\s+|{DISPLAY_FORMULA_RE.pattern}|{INLINE_MATH_SPAN_RE.pattern}|[A-Za-z0-9_\-./]+|[\u4e00-\u9fff]|.)"
 )
 ANY_MATH_SPAN_RE = re.compile(rf"{DISPLAY_FORMULA_RE.pattern}|{INLINE_MATH_SPAN_RE.pattern}")
+PLACEHOLDER_TOKEN_RE = re.compile(r"<[futnvc]\d+-[0-9a-z]{3}/>|\[\[FORMULA_\d+]]")
 SPLIT_PUNCTUATION = "。！？；，、,.!?;:)]}）】」』"
 
 
@@ -19,20 +19,49 @@ def math_spans(text: str) -> list[str]:
     return [match.group(0).strip() for match in ANY_MATH_SPAN_RE.finditer(str(text or "")) if match.group(0).strip()]
 
 
+def _is_math_or_placeholder_token(token: str) -> bool:
+    if not token:
+        return False
+    if PLACEHOLDER_TOKEN_RE.fullmatch(token):
+        return True
+    return len(token) >= 2 and token.startswith("$") and token.endswith("$")
+
+
+def _anchor_key(token: str) -> str:
+    if PLACEHOLDER_TOKEN_RE.fullmatch(token):
+        return f"ph:{token}"
+    if len(token) >= 2 and token.startswith("$") and token.endswith("$"):
+        inner = _formula_key(token)
+        return f"math:{inner}" if inner else ""
+    return ""
+
+
 def token_units(token: str) -> float:
     if not token:
         return 0.0
     if token.isspace():
         return 0.2
-    if token.startswith("<") or token.startswith("[[FORMULA_"):
-        return 3.0
+    if _is_math_or_placeholder_token(token):
+        return 1.0
     if re.fullmatch(r"[A-Za-z0-9_\-./]+", token):
         return max(1.0, len(token) * 0.55)
     return 1.0
 
 
+def prose_token_units(token: str) -> float:
+    """Prose-only token weight (mirrors translation-agent/units.py prose_length):
+    formulas and placeholders carry zero prose weight so long equations do not skew splits."""
+    if not token or _is_math_or_placeholder_token(token):
+        return 0.0
+    return token_units(token)
+
+
 def text_units(text: str) -> float:
-    return sum(token_units(token) for token in TOKEN_RE.findall(str(text or "")))
+    return sum(token_units(token) for token in MATH_AWARE_TOKEN_RE.findall(str(text or "")))
+
+
+def prose_text_units(text: str) -> float:
+    return sum(prose_token_units(token) for token in MATH_AWARE_TOKEN_RE.findall(str(text or "")))
 
 
 def tokenize_group_translation(text: str) -> list[str]:
@@ -81,25 +110,102 @@ def _gap_formula_spans(text: str, gaps: list[str]) -> list[tuple[int, int]] | No
     return displays if len(displays) == len(gaps) else None
 
 
+def _monotonic_anchor_bounds(tokens: list[str], items: list[dict]) -> list[tuple[int | None, int | None]]:
+    """Compute per-boundary (min_token_idx, max_token_idx) constraints from shared formulas/placeholders."""
+    boundary_count = max(0, len(items) - 1)
+    if boundary_count == 0 or not tokens:
+        return []
+
+    source_anchors_by_member: list[list[str]] = []
+    source_counts: Counter[str] = Counter()
+    for item in items:
+        source = str(item.get("protected_source_text") or item.get("source_text") or "")
+        member_anchors = [
+            key
+            for tok in MATH_AWARE_TOKEN_RE.findall(source)
+            if (key := _anchor_key(tok))
+        ]
+        source_anchors_by_member.append(member_anchors)
+        source_counts.update(member_anchors)
+
+    target_anchors: list[tuple[int, str]] = [
+        (idx, key)
+        for idx, tok in enumerate(tokens)
+        if (key := _anchor_key(tok))
+    ]
+    target_counts = Counter(key for _, key in target_anchors)
+
+    # Only anchor tokens with identical occurrence counts on both sides so repeated
+    # variables like $x$ with dropped/duplicated counts never over-constrain cuts.
+    eligible_keys = {key for key, count in source_counts.items() if count > 0 and target_counts.get(key) == count}
+    if not eligible_keys:
+        return [(None, None)] * boundary_count
+
+    target_positions_by_key: dict[str, list[int]] = {}
+    for pos, key in target_anchors:
+        if key in eligible_keys:
+            target_positions_by_key.setdefault(key, []).append(pos)
+
+    key_cursors: dict[str, int] = {}
+    member_matched_positions: list[list[int]] = []
+    last_matched_pos = -1
+    for member_anchors in source_anchors_by_member:
+        matched_for_member: list[int] = []
+        for key in member_anchors:
+            if key not in eligible_keys:
+                continue
+            positions = target_positions_by_key.get(key, [])
+            occurrence = key_cursors.get(key, 0)
+            if occurrence >= len(positions):
+                continue
+            pos = positions[occurrence]
+            key_cursors[key] = occurrence + 1
+            if pos >= last_matched_pos:
+                matched_for_member.append(pos)
+                last_matched_pos = pos
+        member_matched_positions.append(matched_for_member)
+
+    bounds: list[tuple[int | None, int | None]] = []
+    for boundary in range(boundary_count):
+        left_positions = [pos for m in range(boundary + 1) for pos in member_matched_positions[m]]
+        right_positions = [pos for m in range(boundary + 1, len(items)) for pos in member_matched_positions[m]]
+        min_cut = max(left_positions) + 1 if left_positions else None
+        max_cut = min(right_positions) if right_positions else None
+        if min_cut is not None and max_cut is not None and min_cut > max_cut:
+            bounds.append((None, None))
+        else:
+            bounds.append((min_cut, max_cut))
+    return bounds
+
+
 def _split_by_ratio(protected_text: str, items: list[dict]) -> list[str]:
     if len(items) <= 1:
         return [str(protected_text or "").strip()]
-    if _direct_typst(items) and not has_balanced_unescaped_dollars(str(protected_text or "")):
-        return [str(protected_text or "").strip()] + [""] * (len(items) - 1)
     tokens = tokenize_group_translation(protected_text)
     if not tokens:
         return [""] * len(items)
 
-    token_costs = [token_units(token) for token in tokens]
+    prose_source_weights = [
+        prose_text_units(item.get("protected_source_text") or item.get("source_text") or "")
+        for item in items
+    ]
+    prose_token_costs = [prose_token_units(token) for token in tokens]
+    use_prose_weights = all(w > 0 for w in prose_source_weights) and sum(prose_token_costs) > 0
+    if use_prose_weights:
+        token_costs = prose_token_costs
+        source_weights = [max(1.0, w) for w in prose_source_weights]
+    else:
+        token_costs = [token_units(token) for token in tokens]
+        source_weights = [
+            max(1.0, text_units(item.get("protected_source_text") or item.get("source_text") or ""))
+            for item in items
+        ]
+
     total_cost = sum(token_costs)
     if total_cost <= 0:
         return [join_tokens(tokens)] + [""] * (len(items) - 1)
-
-    source_weights = [
-        max(1.0, text_units(item.get("protected_source_text") or item.get("source_text") or ""))
-        for item in items
-    ]
     total_source_weight = max(1.0, sum(source_weights))
+    anchor_bounds = _monotonic_anchor_bounds(tokens, items)
 
     chunks: list[str] = []
     cursor = 0
@@ -108,14 +214,24 @@ def _split_by_ratio(protected_text: str, items: list[dict]) -> list[str]:
     for index, weight in enumerate(source_weights[:-1]):
         source_seen += weight
         target_cost = total_cost * source_seen / total_source_weight
+        remaining_members = len(source_weights) - index - 1
+        hard_min = cursor + 1
+        hard_max = max(hard_min, len(tokens) - remaining_members)
+        anchor_min, anchor_max = anchor_bounds[index] if index < len(anchor_bounds) else (None, None)
+        if anchor_min is not None:
+            hard_min = max(hard_min, min(anchor_min, hard_max))
+        if anchor_max is not None:
+            hard_max = min(hard_max, max(anchor_max, hard_min))
+
         cumulative = cumulative_target_cost
         anchor = cursor + 1
-        while anchor < len(tokens) - (len(source_weights) - index - 1) and cumulative < target_cost:
+        while anchor < hard_max and cumulative < target_cost:
             cumulative += token_costs[anchor - 1]
             anchor += 1
+        anchor = max(hard_min, min(hard_max, anchor))
 
-        left = max(cursor + 1, anchor - 36)
-        right = min(len(tokens) - (len(source_weights) - index - 1), anchor + 36)
+        left = max(hard_min, anchor - 36)
+        right = min(hard_max, anchor + 36)
         best = anchor
         best_score = None
         for probe in range(left, right + 1):

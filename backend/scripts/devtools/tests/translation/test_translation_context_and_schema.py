@@ -524,7 +524,9 @@ def test_glossary_entries_reuse_compiled_patterns_after_normalization() -> None:
         ]
     )
 
-    assert all(entry._compiled_pattern is not None for entry in entries)
+    assert entries[0]._compiled_pattern is not None
+    assert entries[1]._compiled_pattern is None
+    assert entries[1].pattern_error is not None
     first_patterns = [entry._compiled_pattern for entry in entries]
     normalized_again = normalize_glossary_entries(entries)
 

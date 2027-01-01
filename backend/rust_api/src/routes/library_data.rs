@@ -124,18 +124,16 @@ pub async fn patch_document_route(
 }
 
 /// DELETE /api/v1/documents/:id —— 彻底删除文档(行 + jobs + uploads + 文件)。
-/// 被收藏引用 → 409;运行中 job 需 ?force=true。
+/// 运行中 job 需 ?force=true；Lite 下自动清理残余 favorites 行。
 pub async fn delete_document_route(
     State(state): State<AppState>,
     AxumPath(document_id): AxumPath<String>,
     Query(query): Query<LibraryDeleteQuery>,
 ) -> Result<Json<ApiResponse<DocumentDeleteResultView>>, AppError> {
     let deps = build_library_route_deps(&state);
-    Ok(ok_json(delete_document_view(
-        &deps.library,
-        &document_id,
-        query.force,
-    )?))
+    Ok(ok_json(
+        delete_document_view(&deps.library, &deps.jobs, &document_id, query.force).await?,
+    ))
 }
 
 // --- translate ---

@@ -140,6 +140,7 @@ export function mountAppActionsFeature({
   const uploadState = uploadStatePort || createAppActionsUploadStatePort(state);
   const runtimeEnv = runtimeEnvPort || createAppActionsRuntimeEnvPort(state);
   const jobSnapshot = jobSnapshotPort || submitFlowJobSnapshotPort || createAppActionsJobSnapshotPort(state);
+  let submitInFlight = false;
 
   function readUploadState() {
     return uploadState.getSnapshot?.() || {};
@@ -161,6 +162,10 @@ export function mountAppActionsFeature({
 
   async function submitForm(event) {
     event.preventDefault();
+    if (submitInFlight) {
+      return;
+    }
+    submitInFlight = true;
     const workflow = currentWorkflow();
     const desktopMode = runtimeEnv.isDesktopMode();
     setSubmitBusyState(true);
@@ -197,6 +202,7 @@ export function mountAppActionsFeature({
         handleMissingUploadError,
       });
     } finally {
+      submitInFlight = false;
       setSubmitBusyState(false);
     }
   }

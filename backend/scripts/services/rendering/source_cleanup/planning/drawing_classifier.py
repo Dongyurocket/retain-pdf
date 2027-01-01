@@ -11,8 +11,10 @@ from services.rendering.source.rects import rect_area
 
 DrawingPredicate = Callable[[dict], bool]
 
+MIN_TEXT_LIKE_FILL_PATH_HEIGHT_PT = 2.5
 MAX_TEXT_LIKE_FILL_PATH_HEIGHT_PT = 32.0
 MAX_TEXT_LIKE_FILL_PATH_AREA_PT2 = 3500.0
+MAX_TEXT_LIKE_FILL_PATH_ASPECT_RATIO = 8.0
 
 
 @dataclass(frozen=True)
@@ -97,7 +99,13 @@ def is_text_like_fill_path(kind: str, rect: fitz.Rect | None) -> bool:
 def rect_is_text_like_fill_path(rect: fitz.Rect | None) -> bool:
     if rect is None or rect.is_empty:
         return False
-    if rect.height <= 0.0 or rect.height > MAX_TEXT_LIKE_FILL_PATH_HEIGHT_PT:
+    width = float(rect.width)
+    height = float(rect.height)
+    if width <= 0.0 or height < MIN_TEXT_LIKE_FILL_PATH_HEIGHT_PT or height > MAX_TEXT_LIKE_FILL_PATH_HEIGHT_PT:
+        return False
+    if width / height > MAX_TEXT_LIKE_FILL_PATH_ASPECT_RATIO:
+        return False
+    if height / width > MAX_TEXT_LIKE_FILL_PATH_ASPECT_RATIO:
         return False
     return rect_area(rect) <= MAX_TEXT_LIKE_FILL_PATH_AREA_PT2
 
