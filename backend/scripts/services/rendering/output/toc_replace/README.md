@@ -17,7 +17,7 @@ with `stage="render"`, `create_new_job=false`, and `overrides.render` on
 
 For manual environment-based runs, set `RETAIN_TOC_MODE=replace` in both normalization/translation and rendering
 workers to enable in-place TOC replacement. The default remains `reflow`,
-preserving the fork's existing `stream_engine` dot-leader cleanup path and
+preserving the repository's existing `stream_engine` dot-leader cleanup path and
 legacy TOC overlay behavior.
 
 Symbol-table replacement is independent of `RETAIN_TOC_MODE` and is enabled by

@@ -5,10 +5,10 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=wxyhgk
+User=<user>
 Group=users
-WorkingDirectory=/home/wxyhgk/tmp/Code
-Environment=RETAIN_PDF_FRONTEND_ROOT=/home/wxyhgk/tmp/Code/frontend
+WorkingDirectory=/path/to/retain-pdf
+Environment=RETAIN_PDF_FRONTEND_ROOT=/path/to/retain-pdf/frontend
 Environment=RETAIN_PDF_FRONTEND_BIND_HOST=0.0.0.0
 Environment=RETAIN_PDF_FRONTEND_PORT=40001
 Environment=RETAIN_PDF_FRONTEND_X_API_KEY=

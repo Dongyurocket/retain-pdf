@@ -1,7 +1,6 @@
 # Changelog
 
-本仓库（[Dongyurocket/retain-pdf](https://github.com/Dongyurocket/retain-pdf)）是 [wxyhgk/retain-pdf](https://github.com/wxyhgk/retain-pdf) 的个人 Fork。
-本文件记录 Fork 相对上游的用户可见变更与发布历史；上游自身的演进见上游仓库。
+本文件记录 RetainPDF（[Dongyurocket/retain-pdf](https://github.com/Dongyurocket/retain-pdf)）的用户可见变更与发布历史。
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [SemVer](https://semver.org/lang/zh-CN/)。
 

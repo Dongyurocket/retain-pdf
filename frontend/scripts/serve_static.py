@@ -15,7 +15,7 @@ from pathlib import Path
 DEFAULT_HOST = os.environ.get("RETAIN_PDF_FRONTEND_BIND_HOST", "0.0.0.0")
 DEFAULT_PORT = int(os.environ.get("RETAIN_PDF_FRONTEND_PORT", "40001"))
 DEFAULT_ROOT = Path(
-    os.environ.get("RETAIN_PDF_FRONTEND_ROOT", "/home/wxyhgk/tmp/Code/frontend")
+    os.environ.get("RETAIN_PDF_FRONTEND_ROOT", str(Path(__file__).resolve().parents[1]))
 ).resolve()
 DEFAULT_OCR_PROVIDER = os.environ.get("RETAIN_PDF_FRONTEND_OCR_PROVIDER", "").strip()
 DEFAULT_PADDLE_TOKEN = os.environ.get("RETAIN_PDF_FRONTEND_PADDLE_TOKEN", "").strip()

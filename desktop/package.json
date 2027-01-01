@@ -9,8 +9,7 @@
     "url": "https://github.com/Dongyurocket/retain-pdf.git"
   },
   "author": {
-    "name": "wxyhgk",
-    "email": "wxyhgk@qq.com"
+    "name": "Dongyurocket"
   },
   "main": "main.js",
   "scripts": {
@@ -31,7 +30,7 @@
     "electron-builder": "^25.1.8"
   },
   "build": {
-    "appId": "com.wxyhgk.retainpdf.lite",
+    "appId": "com.dongyurocket.retainpdf.lite",
     "productName": "RetainPDF Lite",
     "directories": {
       "buildResources": "build"

@@ -1,8 +1,5 @@
 # RetainPDF：PDF 保留排版翻译工具
 
-> **说明**：本项目基于原开源项目 [wxyhgk/retain-pdf](https://github.com/wxyhgk/retain-pdf) 进行二次开发。如需查看原项目或上游主线，请前往原项目仓库：[https://github.com/wxyhgk/retain-pdf](https://github.com/wxyhgk/retain-pdf)。
-> 本仓库主要维护桌面端增强特性、更新检测与发布包，详细改动与更新记录见 [CHANGELOG.md](CHANGELOG.md)。
-
 <p align="center">
   <img src="resources/brand/RetainPDF-github.svg" alt="RetainPDF" width="320" />
 </p>
@@ -26,7 +23,7 @@
 | 核心定位 | 专注 PDF 导入、OCR、保留排版翻译、公式/表格/目录渲染、质检重试、MCP 与 PaperQuay 联动 | 保留完整翻译链路 + 内置图书馆、合集、收藏摘录与整本 AI 问答 |
 | 内置知识库与 AI 问答 | ❌ 已移除（长期文献管理与问答推荐搭配 PaperQuay，省去 AI 侧车进程与依赖体积） | ✅ 内置（含 FTS 全文检索、合集、收藏与 `retainpdf-ai` 问答侧车） |
 | 随包 MCP Skills | 3 套精简技能（`retainpdf-translate`、`retainpdf-quality-and-rerender`、`retainpdf-ops-and-glossary`） | 4 套技能（另含 `retainpdf-library-and-qa`） |
-| 应用身份 / `appId` | `RetainPDF Lite`（`com.wxyhgk.retainpdf.lite`） | `RetainPDF`（`com.wxyhgk.retainpdf`） |
+| 应用身份 / `appId` | `RetainPDF Lite`（`com.dongyurocket.retainpdf.lite`） | `RetainPDF`（历史经典版） |
 | 本地数据目录 | `%APPDATA%\retain-pdf-lite-desktop`（完全独立，不触碰老版数据） | `%APPDATA%\retain-pdf-desktop`（原封不动） |
 | 更新通道 | 仅追踪 `lite-v*` 标签（`make_latest: false`），不向老版推送 | 永久保持为仓库 `Latest`（`v5.2.x`），应用内检查更新绝不切到 Lite |
 | Windows 安装包 | `RetainPDF-Lite-Windows-<version>-Setup.exe` | `RetainPDF-Windows-5.2.0-Setup.exe` |
@@ -58,9 +55,9 @@ RetainPDF 从设计之初就致力于解决各类 PDF 的保留排版翻译问�
 
 ---
 
-## ✨ Fork 增强特性
+## ✨ 核心增强特性
 
-相比上游版本，本 Fork 按能力对桌面端实用性、灵活性与工程稳定性做了系统增强（逐版本详细记录见 [CHANGELOG.md](CHANGELOG.md)）：
+本项目围绕桌面端实用性、灵活性与工程稳定性做了系统增强（逐版本详细记录见 [CHANGELOG.md](CHANGELOG.md)）：
 
 - **🎛️ 设置中心与运行能力联动**
   - 提供 API 设置、翻译与 Agent、渲染与排版、运行与存储、术语表、外观、更新七个面板，配置贯通 Web / Windows 桌面端、新建任务、书架翻译与阶段重试。
@@ -80,7 +77,7 @@ RetainPDF 从设计之初就致力于解决各类 PDF 的保留排版翻译问�
   - 阅读器支持原译对照、±5 页视口虚拟化与确定性无刷新关闭，大幅降低百页以上大文档内存占用；通过标准化 HTTP API、动态端口发现与 3 套精简 MCP Skills 无缝衔接 PaperQuay 等外部知识库工具。
   - 若需要内置图书馆、合集、收藏摘录与整本 AI 问答，可下载保留该功能的 [RetainPDF Classic v5.2.0](https://github.com/Dongyurocket/retain-pdf/releases/tag/v5.2.0)。
 - **🛡️ Windows 桌面端与服务健壮性**
-  - 主 API 与 multipart 端口启动时按候选顺序做真实 bind 探测，实际端口写入 `runtime-ports.json`（含 `edition: "lite"` 与 `mcp_compatible: true`，详见 [本地启动与配置](doc/core/api/local-dev.md)）；退出时同步清理子进程树；内置 Worker 产物完整性校验、父子取消传播与重启后孤立 `running` / `queued` 任务回收；客户端支持按轨道独立检查本 Fork Releases 更新。
+  - 主 API 与 multipart 端口启动时按候选顺序做真实 bind 探测，实际端口写入 `runtime-ports.json`（含 `edition: "lite"` 与 `mcp_compatible: true`，详见 [本地启动与配置](doc/core/api/local-dev.md)）；退出时同步清理子进程树；内置 Worker 产物完整性校验、父子取消传播与重启后孤立 `running` / `queued` 任务回收；客户端支持按轨道独立检查 GitHub Releases 更新。
 
 ---
 
@@ -213,11 +210,9 @@ docker compose up -d --build
 
 ---
 
-## 致谢与原项目
+## 致谢与开源协议
 
-本项目基于原开源项目 [wxyhgk/retain-pdf](https://github.com/wxyhgk/retain-pdf) 开发，感谢原作者 [wxyhgk](https://github.com/wxyhgk) 及开源社区贡献者的优秀工作。如想查看或了解原项目，请访问：
-
-- **原项目仓库**：[https://github.com/wxyhgk/retain-pdf](https://github.com/wxyhgk/retain-pdf)
+本项目基于 MIT 开源项目 [wxyhgk/retain-pdf](https://github.com/wxyhgk/retain-pdf) 衍生开发，感谢原作者 [wxyhgk](https://github.com/wxyhgk) 及开源社区贡献者的工作。许可证详见 [LICENSE](LICENSE)。
 
 ---
 

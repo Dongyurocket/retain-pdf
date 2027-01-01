@@ -24,7 +24,7 @@ const envOptions = { backendRoot: "C:/backend", pythonRuntime: { command: "pytho
 test("desktop package identity is isolated as RetainPDF Lite", () => {
   const pkg = JSON.parse(readFileSync(desktopPackagePath, "utf8"));
   assert.equal(pkg.name, "retain-pdf-lite-desktop");
-  assert.equal(pkg.build.appId, "com.wxyhgk.retainpdf.lite");
+  assert.equal(pkg.build.appId, "com.dongyurocket.retainpdf.lite");
   assert.equal(pkg.build.productName, "RetainPDF Lite");
   assert.equal(pkg.build.win.artifactName, "RetainPDF-Lite-Windows-${version}.${ext}");
   assert.equal(pkg.build.nsis.artifactName, "RetainPDF-Lite-Windows-${version}-Setup.${ext}");

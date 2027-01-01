@@ -7,7 +7,7 @@
 ## 平台与发布边界
 
 - **唯一发布目标**：Windows 10/11 x64（NSIS 安装包 `RetainPDF-Lite-Windows-<version>-Setup.exe`）。
-- **独立身份与零覆盖**：应用 ID 为 `com.wxyhgk.retainpdf.lite`，数据目录隔离在 `%APPDATA%\retain-pdf-lite-desktop`，与老版含知识库/问答的 `RetainPDF Classic v5.2.0`（`%APPDATA%\retain-pdf-desktop`）完全独立、支持同机并存。
+- **独立身份与零覆盖**：应用 ID 为 `com.dongyurocket.retainpdf.lite`，数据目录隔离在 `%APPDATA%\retain-pdf-lite-desktop`，与老版含知识库/问答的 `RetainPDF Classic v5.2.0`（`%APPDATA%\retain-pdf-desktop`）完全独立、支持同机并存。
 - 本仓库不提供 macOS / Linux 桌面客户端打包；Linux 服务端 Web 交付见 [docker/delivery/README.md](../docker/delivery/README.md)。
 - 当前桌面端版本号以 [desktop/package.json](./package.json) 为准。
 

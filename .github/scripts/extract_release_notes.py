@@ -116,7 +116,7 @@ def build_lite_banner(repo: str = "") -> str:
             "> **关于 RetainPDF Lite（纯翻译精简版）**",
             ">",
             "> - **功能定位**：本版本专注 PDF OCR、保留排版翻译、公式/表格/目录渲染、质检重试与 MCP 集成，**已移除内置知识库与 AI 问答**（长期文献管理、跨文献检索与问答推荐搭配 PaperQuay）。",
-            "> - **独立安装、零覆盖老版**：本安装包使用独立应用身份（`RetainPDF Lite` / `com.wxyhgk.retainpdf.lite`）与独立数据目录（`%APPDATA%\\retain-pdf-lite-desktop`），**不会覆盖或修改老版 `RetainPDF v5.2.0` 的程序与任何本地数据**，两版支持同机并存，且更新通道完全隔离。",
+            "> - **独立安装、零覆盖老版**：本安装包使用独立应用身份（`RetainPDF Lite` / `com.dongyurocket.retainpdf.lite`）与独立数据目录（`%APPDATA%\\retain-pdf-lite-desktop`），**不会覆盖或修改老版 `RetainPDF v5.2.0` 的程序与任何本地数据**，两版支持同机并存，且更新通道完全隔离。",
             f"> - **需要内置知识库与 AI 问答？** 请继续使用或下载经典完整版 **RetainPDF Classic {CLASSIC_RELEASE_TAG}**：[查看 {CLASSIC_RELEASE_TAG} Release]({classic_release_url}) ｜ [直达下载 RetainPDF-Windows-5.2.0-Setup.exe]({classic_setup_url})",
         ]
     )

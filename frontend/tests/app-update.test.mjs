@@ -57,7 +57,7 @@ test("update cache reports freshness using 24 hour ttl", () => {
     currentVersion: "4.1.6-beta1",
     latestVersion: "4.1.6-beta2",
     hasUpdate: true,
-    htmlUrl: "https://github.com/wxyhgk/retain-pdf/releases/tag/v4.1.6-beta2",
+    htmlUrl: "https://github.com/Dongyurocket/retain-pdf/releases/tag/v4.1.6-beta2",
   });
 
   now = 1000 + 23 * 60 * 60 * 1000;

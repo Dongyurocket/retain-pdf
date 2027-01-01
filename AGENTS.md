@@ -5,7 +5,7 @@ PDF 保留排版翻译全栈项目（扫描/图片型 PDF、复杂行内公式�
 <!-- proma:project-map:start -->
 ## 仓库与平台约束
 
-- 仓库：`origin` = `Dongyurocket/retain-pdf`（Fork 独立迭代）；`upstream` = `wxyhgk/retain-pdf`（定向移植已核验改动，替代整体 merge）。
+- 仓库：`origin` = `Dongyurocket/retain-pdf`（独立维护与迭代）。
 - 环境：Windows 写文件用 Windows 绝对路径；`cargo build` / `cargo test` 必须在 PowerShell 或 VS Developer PowerShell 执行（Git Bash 的 `link.exe` 会抢占报 `extra operand`）。本机工具路径见 `../memory/local-env.md`。
 - 发布：桌面客户端仅面向 Windows 10/11 x64；Docker 仅面向 Linux 服务器本地自建，不发布官方镜像。
 

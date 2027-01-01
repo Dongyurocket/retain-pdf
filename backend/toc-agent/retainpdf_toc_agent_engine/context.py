@@ -259,7 +259,7 @@ def _rapidocr_scan_line_detector():
 
 
 def context_drafts_from_document(document: dict, pdf: Any, *, scan_lines=None) -> tuple[list[dict], list[dict]]:
-    """Use the fork's document_schema TOC rules and optional bundled RapidOCR fallback."""
+    """Use the repository's document_schema TOC rules and optional bundled RapidOCR fallback."""
     from services.document_schema.toc_pages import context_drafts
 
     detector = scan_lines if scan_lines is not None else _rapidocr_scan_line_detector()
