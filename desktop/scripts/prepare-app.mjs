@@ -833,41 +833,41 @@ if (!frontendOnly) {
   if (!fs.existsSync(skillsSrcRoot)) {
     throw new Error(`Missing skills directory: ${skillsSrcRoot}`);
   }
-  const liteSkillIds = new Set([
+  const liteSkillIds = [
     "retainpdf-translate",
     "retainpdf-quality-and-rerender",
     "retainpdf-ops-and-glossary",
-  ]);
-  const shouldIncludeSkillPath = (sourcePath) => {
-    const relativePath = path.relative(skillsSrcRoot, sourcePath);
-    if (!relativePath || relativePath.startsWith("..")) {
-      return true;
-    }
-    const parts = relativePath.split(path.sep).filter(Boolean);
-    if (parts.length > 0 && !liteSkillIds.has(parts[0])) {
-      return false;
-    }
-    if (parts.some((part) => part.startsWith(".") || part === "__pycache__" || part === "node_modules")) {
-      return false;
-    }
+  ];
+  const shouldIncludeSkillFile = (sourcePath) => {
     const base = path.basename(sourcePath);
+    if (base.startsWith(".") || base === "__pycache__" || base === "node_modules") {
+      return false;
+    }
     if (base.endsWith(".tmp") || base.endsWith(".bak") || base.endsWith(".swp") || base.endsWith("~")) {
       return false;
     }
     return true;
   };
+  fs.rmSync(outputSkillsRoot, { recursive: true, force: true });
   fs.mkdirSync(outputSkillsRoot, { recursive: true });
-  fs.cpSync(skillsSrcRoot, outputSkillsRoot, {
-    recursive: true,
-    force: true,
-    filter: shouldIncludeSkillPath,
-  });
+  for (const skillId of liteSkillIds) {
+    const srcSkillDir = path.join(skillsSrcRoot, skillId);
+    const dstSkillDir = path.join(outputSkillsRoot, skillId);
+    if (!fs.existsSync(path.join(srcSkillDir, "SKILL.md"))) {
+      throw new Error(`Missing required Lite skill SKILL.md: ${srcSkillDir}`);
+    }
+    fs.cpSync(srcSkillDir, dstSkillDir, {
+      recursive: true,
+      force: true,
+      filter: shouldIncludeSkillFile,
+    });
+  }
   const bundledSkills = fs.readdirSync(outputSkillsRoot, { withFileTypes: true })
     .filter((entry) => entry.isDirectory() && fs.existsSync(path.join(outputSkillsRoot, entry.name, "SKILL.md")))
     .map((entry) => entry.name)
     .sort();
-  if (bundledSkills.length === 0) {
-    throw new Error(`No skills with SKILL.md were staged under ${outputSkillsRoot}`);
+  if (bundledSkills.length !== liteSkillIds.length) {
+    throw new Error(`Expected ${liteSkillIds.length} Lite skills with SKILL.md under ${outputSkillsRoot}, got: ${bundledSkills.join(", ") || "none"}`);
   }
   console.log(`[prepare-app] Staged ${bundledSkills.length} Lite skills: ${bundledSkills.join(", ")}`);
 
