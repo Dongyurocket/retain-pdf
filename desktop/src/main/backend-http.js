@@ -6,17 +6,25 @@ const path = require("path");
 const BACKEND_LOCK_FILENAME = ".retainpdf-backend.lock";
 
 function normalizeDataRootPath(dataRoot, platform = process.platform) {
-  const raw = typeof dataRoot === "string" ? dataRoot.trim() : "";
+  let raw = typeof dataRoot === "string" ? dataRoot.trim() : "";
   if (!raw) {
     return "";
   }
+  if (raw.startsWith("\\\\?\\UNC\\")) {
+    raw = `\\\\${raw.slice("\\\\?\\UNC\\".length)}`;
+  } else if (raw.startsWith("\\\\?\\")) {
+    raw = raw.slice("\\\\?\\".length);
+  }
   let resolved = raw;
+  const looksLikeWindowsPath = /^[a-zA-Z]:[\\/]/.test(raw) || raw.startsWith("\\\\");
   try {
     resolved = typeof fs.realpathSync.native === "function"
       ? fs.realpathSync.native(raw)
       : fs.realpathSync(raw);
   } catch (_err) {
-    resolved = path.resolve(raw);
+    resolved = (process.platform !== "win32" && looksLikeWindowsPath)
+      ? raw
+      : path.resolve(raw);
   }
   if (resolved.startsWith("\\\\?\\UNC\\")) {
     resolved = `\\\\${resolved.slice("\\\\?\\UNC\\".length)}`;

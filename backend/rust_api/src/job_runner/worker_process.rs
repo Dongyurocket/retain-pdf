@@ -212,10 +212,24 @@ fn configure_child_process(command: &mut Command) {
 /// macOS, unlike checking for a `/proc/{pid}` entry (macOS has no `/proc`,
 /// so that check always reported processes as dead).
 #[cfg(unix)]
+fn is_linux_zombie_process(pid: u32) -> bool {
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return false;
+    };
+    let Some(close_paren) = stat.rfind(')') else {
+        return false;
+    };
+    matches!(
+        stat[close_paren + 1..].trim_start().as_bytes().first(),
+        Some(b'Z' | b'X' | b'x')
+    )
+}
+
+#[cfg(unix)]
 pub(crate) fn worker_process_exists(pid: u32) -> bool {
-    let pid = pid as libc::pid_t;
-    if unsafe { libc::kill(pid, 0) } == 0 {
-        return true;
+    let raw_pid = pid as libc::pid_t;
+    if unsafe { libc::kill(raw_pid, 0) } == 0 {
+        return !is_linux_zombie_process(pid);
     }
     // EPERM means the process exists (owned by someone else); ESRCH means
     // no such process. Any other errno is treated conservatively as "does
@@ -663,17 +677,22 @@ pub async fn terminate_job_process_tree(
 
     #[cfg(unix)]
     {
-        let group_pid = -(pid as i32);
+        let send_signal = |sig: libc::c_int| {
+            let group_pid = -(pid as i32);
+            if unsafe { libc::kill(group_pid, sig) } != 0 {
+                let _ = unsafe { libc::kill(pid as libc::pid_t, sig) };
+            }
+        };
         let deadline = Instant::now() + Duration::from_secs(grace_secs);
         let poll_interval = Duration::from_millis(poll_interval_ms);
-        let _ = unsafe { libc::kill(group_pid, libc::SIGTERM) };
+        send_signal(libc::SIGTERM);
         while Instant::now() < deadline {
             if !worker_process_exists(pid) {
                 return Ok(());
             }
             sleep(poll_interval).await;
         }
-        let _ = unsafe { libc::kill(group_pid, libc::SIGKILL) };
+        send_signal(libc::SIGKILL);
         let kill_deadline = Instant::now() + Duration::from_secs(2);
         while Instant::now() < kill_deadline {
             if !worker_process_exists(pid) {
@@ -702,17 +721,22 @@ pub(crate) fn terminate_job_process_tree_blocking(
 
     #[cfg(unix)]
     {
-        let group_pid = -(pid as i32);
+        let send_signal = |sig: libc::c_int| {
+            let group_pid = -(pid as i32);
+            if unsafe { libc::kill(group_pid, sig) } != 0 {
+                let _ = unsafe { libc::kill(pid as libc::pid_t, sig) };
+            }
+        };
         let deadline = Instant::now() + Duration::from_secs(grace_secs);
         let poll_interval = Duration::from_millis(poll_interval_ms);
-        let _ = unsafe { libc::kill(group_pid, libc::SIGTERM) };
+        send_signal(libc::SIGTERM);
         while Instant::now() < deadline {
             if !worker_process_exists(pid) {
                 return Ok(());
             }
             std::thread::sleep(poll_interval);
         }
-        let _ = unsafe { libc::kill(group_pid, libc::SIGKILL) };
+        send_signal(libc::SIGKILL);
         Ok(())
     }
 }
