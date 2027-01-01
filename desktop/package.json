@@ -2,7 +2,8 @@
   "name": "retain-pdf-lite-desktop",
   "version": "1.0.1",
   "private": true,
-  "description": "RetainPDF Lite desktop wrapper",
+  "description": "RetainPDF Lite — Layout-preserving PDF translation desktop app for Windows",
+  "license": "MIT",
   "homepage": "https://github.com/Dongyurocket/retain-pdf",
   "repository": {
     "type": "git",
