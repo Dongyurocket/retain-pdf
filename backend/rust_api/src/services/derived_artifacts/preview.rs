@@ -143,7 +143,7 @@ fn render_book_image(
     let script = r#"
 import sys
 from pathlib import Path
-import fitz
+import pymupdf as fitz
 
 source = Path(sys.argv[1])
 output = Path(sys.argv[2])
@@ -190,7 +190,7 @@ fn render_pdf_page_preview(
     let script = r#"
 import sys
 from pathlib import Path
-import fitz
+import pymupdf as fitz
 
 source = Path(sys.argv[1])
 output = Path(sys.argv[2])

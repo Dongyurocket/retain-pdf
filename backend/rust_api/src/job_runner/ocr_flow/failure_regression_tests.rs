@@ -141,7 +141,7 @@ async fn running_translation_spawn_failure_allows_document_delete_route() {
     assert!(!source.exists());
 }
 
-fn test_deps(name: &str) -> ProcessRuntimeDeps {
+pub(super) fn test_deps(name: &str) -> ProcessRuntimeDeps {
     let root = std::env::temp_dir().join(format!(
         "retainpdf-ocr-failure-{name}-{}-{}",
         std::process::id(),

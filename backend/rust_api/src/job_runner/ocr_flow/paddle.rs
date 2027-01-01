@@ -18,6 +18,7 @@ use super::paddle_markdown::{
     validate_paddle_payload_page_count,
 };
 use super::paddle_payload::build_paddle_optional_payload;
+use super::paddle_retry::{schedule_paddle_retry, should_retry_paddle_error};
 use super::page_subset::write_page_subset;
 use super::polling::{near_done_poll_interval, should_stop_polling, wait_next_poll_or_timeout_for};
 use super::status::{record_provider_trace, update_ocr_job_from_status};
@@ -37,6 +38,9 @@ pub(super) async fn run_local_ocr_transport_paddle(
     job_root: &Path,
     parent_job_id: Option<&str>,
 ) -> Result<()> {
+    if should_stop_polling(deps, &job.job_id, parent_job_id).await {
+        return Ok(());
+    }
     log_paddle_unsupported_options(job);
     let model_name = normalize_model_name(&job.request_payload.ocr.paddle_model);
     job.request_payload.ocr.paddle_model = model_name.clone();
@@ -53,36 +57,15 @@ pub(super) async fn run_local_ocr_transport_paddle(
         )
         .await;
     }
-    let (submit_path, cache_bust_guard) = prepare_paddle_submit_path(job, upload_path)
-        .map_err(|err| attach_paddle_runtime_error(job, err, "prepare"))?;
-    if should_stop_polling(deps, &job.job_id, parent_job_id).await {
-        return Ok(());
-    }
-    let created = client
-        .submit_local_file(
-            &submit_path,
-            &model_name,
-            &build_paddle_optional_payload(
-                &model_name,
-                deps.paddle_runtime().max_input_images,
-                &job.request_payload.ocr.options,
-            ),
-        )
-        .await
-        .map_err(|err| attach_paddle_runtime_error(job, err, "submit"));
-    if let Some(temp_path) = cache_bust_guard {
-        let _ = std::fs::remove_file(&temp_path);
-    }
     let expected_pages = lopdf::Document::load(upload_path)
         .ok()
         .map(|doc| doc.get_pages().len());
-    let created = created?;
-    run_paddle_poll_loop(
+    run_paddle_execution_with_retry(
         deps,
         job,
         client,
-        created.data,
-        created.trace_id,
+        Some(upload_path),
+        &model_name,
         provider_result_json_path,
         job_root,
         parent_job_id,
@@ -154,7 +137,7 @@ fn write_bounded_paddle_chunks(
     Ok(())
 }
 
-async fn run_local_paddle_chunks(
+pub(super) async fn run_local_paddle_chunks(
     deps: &ProcessRuntimeDeps,
     job: &mut JobRuntimeState,
     client: &PaddleClient,
@@ -191,34 +174,19 @@ async fn run_local_paddle_chunks(
             total_pages,
             chunks.len()
         ));
-        let optional_payload = build_paddle_optional_payload(
-            model_name,
-            deps.paddle_runtime().max_input_images,
-            &job.request_payload.ocr.options,
-        );
         let mut results = Vec::with_capacity(chunks.len());
         for (start_page, end_page, chunk_path) in chunks {
             if should_stop_polling(deps, &job.job_id, parent_job_id).await {
                 return Ok(());
             }
-            let (submit_path, cache_bust_guard) = prepare_paddle_submit_path(job, &chunk_path)
-                .map_err(|err| attach_paddle_runtime_error(job, err, "prepare"))?;
-            let created = client
-                .submit_local_file(&submit_path, model_name, &optional_payload)
-                .await
-                .map_err(|err| attach_paddle_runtime_error(job, err, "submit"));
-            if let Some(temp_path) = cache_bust_guard {
-                let _ = std::fs::remove_file(temp_path);
-            }
-            let created = created?;
             let result_path =
                 chunk_dir.join(format!("chunk-{}-{}.result.json", start_page + 1, end_page));
-            run_paddle_poll_loop(
+            run_paddle_execution_with_retry(
                 deps,
                 job,
                 client,
-                created.data,
-                created.trace_id,
+                Some(&chunk_path),
+                model_name,
                 &result_path,
                 job_root,
                 parent_job_id,
@@ -259,56 +227,124 @@ pub(super) async fn run_remote_ocr_transport_paddle(
     job_root: &Path,
     parent_job_id: Option<&str>,
 ) -> Result<()> {
+    if should_stop_polling(deps, &job.job_id, parent_job_id).await {
+        return Ok(());
+    }
     log_paddle_unsupported_options(job);
     let model_name = normalize_model_name(&job.request_payload.ocr.paddle_model);
     job.request_payload.ocr.paddle_model = model_name.clone();
-    let optional_payload = build_paddle_optional_payload(
-        &model_name,
-        deps.paddle_runtime().max_input_images,
-        &job.request_payload.ocr.options,
-    );
-    let created = if job.request_payload.ocr.no_cache {
-        let source_pdf = download_source_pdf(&job.request_payload.source.source_url, source_dir)
-            .await
-            .map_err(|err| attach_paddle_runtime_error(job, err, "download"))?;
-        let (submit_path, cache_bust_guard) = prepare_paddle_submit_path(job, &source_pdf)
-            .map_err(|err| attach_paddle_runtime_error(job, err, "prepare"))?;
-        if should_stop_polling(deps, &job.job_id, parent_job_id).await {
-            return Ok(());
-        }
-        let result = client
-            .submit_local_file(&submit_path, &model_name, &optional_payload)
-            .await
-            .map_err(|err| attach_paddle_runtime_error(job, err, "submit"));
-        if let Some(temp_path) = cache_bust_guard {
-            let _ = std::fs::remove_file(temp_path);
-        }
-        result?
+    let source_pdf = if job.request_payload.ocr.no_cache {
+        Some(
+            download_source_pdf(&job.request_payload.source.source_url, source_dir)
+                .await
+                .map_err(|err| attach_paddle_runtime_error(job, err, "download"))?,
+        )
     } else {
-        if should_stop_polling(deps, &job.job_id, parent_job_id).await {
-            return Ok(());
-        }
-        client
-            .submit_remote_url(
-                &job.request_payload.source.source_url,
-                &model_name,
-                &optional_payload,
-            )
-            .await
-            .map_err(|err| attach_paddle_runtime_error(job, err, "submit"))?
+        None
     };
-    run_paddle_poll_loop(
+    run_paddle_execution_with_retry(
         deps,
         job,
         client,
-        created.data,
-        created.trace_id,
+        source_pdf.as_deref(),
+        &model_name,
         provider_result_json_path,
         job_root,
         parent_job_id,
         None,
     )
     .await
+}
+
+/// Each invocation owns exactly one source file or chunk. Completed chunks stay
+/// in the caller's results vector while only this invocation is retried.
+async fn run_paddle_execution_with_retry(
+    deps: &ProcessRuntimeDeps,
+    job: &mut JobRuntimeState,
+    client: &PaddleClient,
+    local_path: Option<&Path>,
+    model_name: &str,
+    result_path: &Path,
+    job_root: &Path,
+    parent_job_id: Option<&str>,
+    expected_pages: Option<usize>,
+) -> Result<()> {
+    // Job-level retries account for every request and provide cancellable waits.
+    let client = client.without_transport_retries();
+    let optional_payload = build_paddle_optional_payload(
+        model_name,
+        deps.paddle_runtime().max_input_images,
+        &job.request_payload.ocr.options,
+    );
+    for attempt in 1..=3 {
+        if should_stop_polling(deps, &job.job_id, parent_job_id).await {
+            return Ok(());
+        }
+        let result = async {
+            let created = if let Some(path) = local_path {
+                let (submit_path, guard) = prepare_paddle_submit_path(job, path)
+                    .map_err(|err| attach_paddle_runtime_error(job, err, "prepare"))?;
+                let submitted = client
+                    .submit_local_file(&submit_path, model_name, &optional_payload)
+                    .await;
+                if let Some(path) = guard {
+                    let _ = std::fs::remove_file(path);
+                }
+                submitted
+            } else {
+                client
+                    .submit_remote_url(
+                        &job.request_payload.source.source_url,
+                        model_name,
+                        &optional_payload,
+                    )
+                    .await
+            }
+            .map_err(|err| attach_paddle_runtime_error(job, err, "submit"))?;
+            run_paddle_poll_loop(
+                deps,
+                job,
+                &client,
+                created.data,
+                created.trace_id,
+                result_path,
+                job_root,
+                parent_job_id,
+                expected_pages,
+            )
+            .await
+        }
+        .await;
+        match result {
+            Ok(()) => {
+                ocr_provider_diagnostics_mut(job).last_error = None;
+                return Ok(());
+            }
+            Err(err) => {
+                if attempt == 3 || !should_retry_paddle_error(&err) {
+                    return Err(err);
+                }
+                let resource = local_path
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| "remote URL".to_string());
+                if !schedule_paddle_retry(
+                    deps,
+                    job,
+                    parent_job_id,
+                    "execution",
+                    &resource,
+                    attempt,
+                    2,
+                    &err,
+                )
+                .await?
+                {
+                    return Ok(());
+                }
+            }
+        }
+    }
+    unreachable!("bounded Paddle execution loop returns on its final attempt")
 }
 
 async fn run_paddle_poll_loop(
@@ -338,10 +374,44 @@ async fn run_paddle_poll_loop(
         if should_stop_polling(deps, &job.job_id, parent_job_id).await {
             return Ok(());
         }
-        let task = client
-            .query_job(&job_id)
-            .await
-            .map_err(|err| attach_paddle_runtime_error(job, err, "poll"))?;
+        let mut poll_retries = 0;
+        let task = loop {
+            if should_stop_polling(deps, &job.job_id, parent_job_id).await {
+                return Ok(());
+            }
+            match client.query_job(&job_id).await {
+                Ok(task) => break task,
+                Err(err) => {
+                    let err = attach_paddle_runtime_error(job, err, "poll");
+                    if poll_retries >= 3 || !should_retry_paddle_error(&err) {
+                        return Err(err);
+                    }
+                    poll_retries += 1;
+                    if !schedule_paddle_retry(
+                        deps,
+                        job,
+                        parent_job_id,
+                        "poll",
+                        &job_id,
+                        poll_retries,
+                        3,
+                        &err,
+                    )
+                    .await?
+                    {
+                        return Ok(());
+                    }
+                    if started.elapsed().as_secs() >= timeout_secs {
+                        return Err(attach_paddle_runtime_error(
+                            job,
+                            PaddleProviderError::poll_timeout(&job_id).into(),
+                            "poll",
+                        ));
+                    }
+                }
+            }
+        };
+        ocr_provider_diagnostics_mut(job).last_error = None;
         record_provider_trace(job, task.trace_id.clone());
         let item = task.data;
         job.append_log(&format!("paddle task {}: state={}", job_id, item.state));
@@ -368,6 +438,9 @@ async fn run_paddle_poll_loop(
         )
         .await?;
 
+        if should_stop_polling(deps, &job.job_id, parent_job_id).await {
+            return Ok(());
+        }
         if item.state == "done" {
             let jsonl_url = item
                 .result_url
@@ -572,12 +645,12 @@ mod tests {
 
     #[test]
     fn child_ocr_job_with_propagated_bounded_chunk_policy_chunks_eleven_page_pdf() {
-        use std::collections::BTreeMap;
         use crate::models::domain::WorkflowKind;
         use crate::ocr_provider::paddle::{
             is_paddle_local_chunking_eligible, PADDLE_CHUNK_POLICY_BOUNDED_LOCAL,
             PADDLE_CHUNK_POLICY_OPTION_KEY, PADDLE_CHUNK_POLICY_SINGLE_UPLOAD,
         };
+        use std::collections::BTreeMap;
 
         let mut opts = BTreeMap::new();
         assert!(!is_paddle_local_chunking_eligible(

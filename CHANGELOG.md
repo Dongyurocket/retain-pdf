@@ -6,6 +6,23 @@
 
 ## [Unreleased]
 
+## [lite-v1.2.1] - 2027-01-02
+
+### 实测体验热修与 PaddleOCR 瞬态容错增强
+
+- **API 设置凭据状态如实展示**：修复 PaddleOCR / MinerU / DeepSeek 已保存密钥仍显示灰色「未配置」的误导问题——存在已保存凭据或服务端预配置且尚未点击「检测」时显示绿色 `✓ 已配置`（悬停提示可点击检测连通性），仅真正为空时显示「未配置」，样式严格复用语义 token `--ok`（零字面色值）。
+- **全局修复 Tailwind v4 `@utility` 吞掉滚动声明的 5 处滚动容器**：将 `StatusDetailDialog` 任务详情（`.detail-tab-panel`）、`GlossaryEditor` 术语表（`.glossary-editor-scroll`）、历史侧栏（`.recent-jobs-sidebar-body`）以及阅读器批注面板（`.reader-annotations-panel`）和 Markdown 面板（`.reader-markdown` / `.reader-markdown-raw`）从 `@utility` 嵌套块转为普通类选择器并拆分 `::-webkit-scrollbar`，彻底恢复滚轮与滚动条滑动。
+- **PaddleOCR 分片/单文件/远程 URL 瞬态错误自动重试与退避**：针对上游偶发 HTTP 500/502/503/504、429 与网络瞬断导致「按当前设置重跑」直接整任务失败的问题，为 PaddleOCR 新增最多 3 次尝试（`2s` / `5s` 可取消退避，每 100ms 检查取消标记）；分片模式仅重试失败分片并完整保留已完成分片与最终合页，轮询瞬断容忍连续 3 次重试，同时登记 `retry_count` 与 `retry_scheduled` 事件；明确鉴权/参数/文件超限错误仍快速失败。
+- **书籍详情弹窗终态实时同步**：修正 `mergeBookDetailPayloadWithLive` 合并顺序与 `BookDetailDialog` 实时状态推导，弹窗保持打开期间任务由 `running` 转为 `succeeded` / `failed` / `canceled` 时，外层标题、封面角标与进度条、左侧「对照阅读」按钮与底部提示即时同步更新，不再卡在「翻译中」。
+
+### 验证
+
+- **Rust 后端**：`cargo test` **589 passed, 0 failed, 0 ignored**（新增 15 项 PaddleOCR 分类/分片保留/瞬态 500 恢复/取消回归测试，0 warning）；`check_architecture.py` 通过。
+- **前端**：`typecheck` 0 错误、`build` 与桌面同步通过、全量单测 **921 passed, 0 failed**（含 `lite-v121-bugfixes.test.mjs` 与零字面色值守卫）；桌面端 `desktop test` 全通过。
+- **真机浏览器（Playwright Chromium）**：实测验证 API 设置 PaddleOCR & DeepSeek 双绿色 `✓ 已配置`、`任务详情 → 事件` 80 条事件滚轮滚动 1000px（`overflow-y: auto`）与术语表 30 条滚动、以及 `BookDetailDialog` 保持打开下从 `running` 实时切换至 `已完成` + 展示「对照阅读」。
+
+[lite-v1.2.1]: https://github.com/Dongyurocket/retain-pdf/releases/tag/lite-v1.2.1
+
 ## [lite-v1.2.0] - 2027-01-02
 
 ### 线上回归修复、单一「任务历史工作台」重构与收藏夹/多标签分类全栈上线

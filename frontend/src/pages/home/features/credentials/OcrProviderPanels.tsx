@@ -187,15 +187,27 @@ export function OcrProviderPanels({ active = true }: { active?: boolean } = {}) 
           ...PADDLE_ADVANCED_OPTIONS.filter((option) => option.key === "use_seal_recognition"),
         ];
         const crossPageOptions = PADDLE_ADVANCED_OPTIONS.filter((option) => CROSS_PAGE_KEYS.includes(option.key));
+        const hasSavedToken = Boolean(
+          provider.id === "paddle"
+            ? `${credentials.paddleToken || ""}`.trim()
+            : provider.id === "mineru"
+              ? `${credentials.mineruToken || ""}`.trim()
+              : provider.serverConfigured,
+        );
+        const idleStatusText = hasSavedToken ? "已配置" : "未配置";
+        const idleStatusTitle = hasSavedToken
+          ? "已保存凭据；点击检测可验证连通性"
+          : provider.validationIdleMessage;
         const badgeClasses = [
           "token-inline-status",
           validation.tone === "valid" ? "is-valid" : "",
           validation.tone === "error" ? "is-error" : "",
+          !content && hasSavedToken ? "is-configured" : "",
           content && !validation.tone ? "is-pending" : "",
         ].filter(Boolean).join(" ");
-        const validationBadge = <span id={credentialValidationId(provider.id)} className={badgeClasses} title={content || provider.validationIdleMessage}>
-          <span className="token-inline-icon" aria-hidden="true">{validationIcon(validation.tone, content)}</span>
-          <span className="token-inline-text">{content || "未配置"}</span>
+        const validationBadge = <span id={credentialValidationId(provider.id)} className={badgeClasses} title={content || idleStatusTitle}>
+          <span className="token-inline-icon" aria-hidden="true">{validationIcon(validation.tone, content) || (hasSavedToken ? "✓" : "")}</span>
+          <span className="token-inline-text">{content || idleStatusText}</span>
         </span>;
         const validationAction = provider.supportsValidation ? <button
           id={credentialValidateButtonId(provider.id)}

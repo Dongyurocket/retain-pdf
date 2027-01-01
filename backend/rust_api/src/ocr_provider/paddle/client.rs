@@ -111,6 +111,13 @@ impl PaddleClient {
         }
     }
 
+    /// Let the job runner own retry accounting, backoff and cancellation.
+    pub(crate) fn without_transport_retries(&self) -> Self {
+        let mut client = self.clone();
+        client.runtime.request_retry_attempts = 1;
+        client
+    }
+
     pub async fn submit_local_file(
         &self,
         file_path: &Path,

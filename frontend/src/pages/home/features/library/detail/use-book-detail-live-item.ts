@@ -56,17 +56,25 @@ export function mergeBookDetailPayloadWithLive(payloadItem: any = {}, live: any 
   }
 
   return {
-    ...live,
     ...payloadItem,
-    document_id: payloadItem.document_id || live.document_id,
-    job_id: payloadItem.job_id || payloadItem.active_job_id || live.job_id,
-    active_job_id: payloadItem.active_job_id || payloadItem.job_id || live.active_job_id,
-    cover_url: payloadItem.cover_url || live.cover_url,
-    thumbnail_url: payloadItem.thumbnail_url || live.thumbnail_url,
-    source_pdf_url: payloadItem.source_pdf_url || live.source_pdf_url,
-    artifacts: payloadItem.artifacts || live.artifacts,
-    actions: payloadItem.actions || live.actions,
-    links: payloadItem.links || live.links,
+    ...live,
+    document_id: live.document_id || payloadItem.document_id,
+    job_id: live.job_id || live.active_job_id || payloadItem.job_id || payloadItem.active_job_id,
+    active_job_id: live.active_job_id || live.job_id || payloadItem.active_job_id || payloadItem.job_id,
+    status: `${live.status || ""}`.trim() || payloadStatus,
+    stage: live.stage ?? payloadItem.stage,
+    display_stage: live.display_stage ?? payloadItem.display_stage,
+    substage: live.substage ?? payloadItem.substage,
+    stage_detail: live.stage_detail ?? payloadItem.stage_detail,
+    progress: live.progress ?? payloadItem.progress,
+    runtime_status: live.runtime_status ?? payloadItem.runtime_status,
+    library_only: live.library_only ?? payloadItem.library_only,
+    cover_url: live.cover_url || payloadItem.cover_url,
+    thumbnail_url: live.thumbnail_url || payloadItem.thumbnail_url,
+    source_pdf_url: live.source_pdf_url || payloadItem.source_pdf_url,
+    artifacts: live.artifacts || payloadItem.artifacts,
+    actions: live.actions || payloadItem.actions,
+    links: live.links || payloadItem.links,
   };
 }
 

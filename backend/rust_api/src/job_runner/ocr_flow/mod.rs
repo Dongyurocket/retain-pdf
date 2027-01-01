@@ -26,6 +26,9 @@ mod paddle;
 mod paddle_errors;
 mod paddle_markdown;
 mod paddle_payload;
+mod paddle_retry;
+#[cfg(test)]
+mod paddle_retry_tests;
 mod page_subset;
 mod polling;
 mod provider_result;

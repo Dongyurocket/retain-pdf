@@ -27,13 +27,19 @@ function validationIcon(tone = "", content = "") {
 }
 
 export function DeepSeekPanel() {
-  const { view, handlers, elementsRef } = useCredentialsController();
+  const { credentials, view, handlers, elementsRef } = useCredentialsController();
   const validation = view.deepSeek || { message: "", tone: "" };
   const content = `${validation.message || ""}`.trim();
+  const hasSavedKey = Boolean(`${credentials.modelApiKey || ""}`.trim());
+  const idleStatusText = hasSavedKey ? "已配置" : "未配置";
+  const idleStatusTitle = hasSavedKey
+    ? "已保存密钥；点击检测可验证连通性"
+    : TRANSLATION_PROVIDER_DEFINITION.validationIdleMessage;
   const badgeClasses = [
     "token-inline-status",
     validation.tone === "valid" ? "is-valid" : "",
     validation.tone === "error" ? "is-error" : "",
+    !content && hasSavedKey ? "is-configured" : "",
     content && !validation.tone ? "is-pending" : "",
   ].filter(Boolean).join(" ");
 
@@ -96,10 +102,10 @@ export function DeepSeekPanel() {
         <span
           id={BROWSER_IDS.deepSeekValidation}
           className={badgeClasses}
-          title={content || TRANSLATION_PROVIDER_DEFINITION.validationIdleMessage}
+          title={content || idleStatusTitle}
         >
-          <span className="token-inline-icon" aria-hidden="true">{validationIcon(validation.tone, content)}</span>
-          <span className="token-inline-text">{content || "未配置"}</span>
+          <span className="token-inline-icon" aria-hidden="true">{validationIcon(validation.tone, content) || (hasSavedKey ? "✓" : "")}</span>
+          <span className="token-inline-text">{content || idleStatusText}</span>
         </span>
         <a
           id={BROWSER_IDS.deepSeekTopUpLink}

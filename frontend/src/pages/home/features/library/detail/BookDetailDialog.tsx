@@ -118,10 +118,28 @@ export function BookDetailDialog(props: BookDetailDialogProps = {}) {
   const cardMatchesBook = statusCardMatchesBook(cardSnapshot, item);
   const cardStatus = cardMatchesBook ? `${cardSnapshot?.status || ""}`.trim().toLowerCase() : "";
   const cardJobId = cardMatchesBook ? `${cardSnapshot?.jobId || ""}`.trim() : "";
-  const documentId = `${item.document_id || ""}`.trim();
-  const jobId = `${item.job_id || item.active_job_id || cardJobId || ""}`.trim();
-  const libraryOnly = isLibraryOnlyItem(item);
-  const status = statusOf(item);
+  const cardJob = cardMatchesBook ? (cardSnapshot?.job as Record<string, any> | null | undefined) : null;
+  const cardIsRunning = cardMatchesBook && ["running", "queued", "pending"].includes(cardStatus);
+  const cardIsTerminal = cardMatchesBook
+    && ["succeeded", "failed", "canceled", "cancelled"].includes(cardStatus);
+  // 实时轮询的 statusCard 终态/运行态同步覆盖打开弹窗时的旧快照，避免内嵌卡显示 100% 完成、外层却卡在「翻译中」。
+  const liveItem = cardMatchesBook && cardStatus
+    ? {
+        ...item,
+        job_id: cardJobId || item.job_id,
+        active_job_id: cardJobId || item.active_job_id,
+        library_only: false,
+        status: cardStatus,
+        stage: cardJob?.stage ?? item.stage,
+        display_stage: cardJob?.display_stage ?? (cardStatus === "succeeded" ? "done" : item.display_stage),
+        substage: cardIsTerminal ? "" : (cardJob?.substage ?? item.substage),
+        stage_detail: cardJob?.stage_detail ?? item.stage_detail,
+      }
+    : item;
+  const documentId = `${liveItem.document_id || ""}`.trim();
+  const jobId = `${liveItem.job_id || liveItem.active_job_id || cardJobId || ""}`.trim();
+  const libraryOnly = isLibraryOnlyItem(liveItem);
+  const status = statusOf(liveItem);
 
   // 点「翻译整本」/ 网格选中活跃任务：强制翻译 Tab，进度在 bd-job-status-inner
   const [preferTranslateTab, setPreferTranslateTab] = useState(false);
@@ -140,7 +158,7 @@ export function BookDetailDialog(props: BookDetailDialogProps = {}) {
   const docState = useBookDetailDocument({
     open,
     documentId,
-    item,
+    item: liveItem,
     actions,
     collectionsCtl,
     collectionsReload,
@@ -149,27 +167,30 @@ export function BookDetailDialog(props: BookDetailDialogProps = {}) {
 
   // 文档详情接口包含完成态资源，作为延迟书架投影的回退来源。
   const docResource = docState.doc || {};
+  const effectiveStatus = (
+    cardIsTerminal
+      ? cardStatus
+      : `${liveItem.status || docResource.status || ""}`.trim().toLowerCase()
+  );
   const resourceItem = {
-    ...item,
+    ...liveItem,
     ...docResource,
-    document_id: item.document_id || docResource.document_id || documentId,
-    job_id: item.job_id || item.active_job_id || docResource.active_job_id || cardJobId,
-    active_job_id: item.active_job_id || docResource.active_job_id || item.job_id,
-    status: item.status || docResource.status,
+    document_id: liveItem.document_id || docResource.document_id || documentId,
+    job_id: liveItem.job_id || liveItem.active_job_id || docResource.active_job_id || cardJobId,
+    active_job_id: liveItem.active_job_id || docResource.active_job_id || liveItem.job_id,
+    status: effectiveStatus,
   };
   const coverUrl = useRecentJobCover(resourceItem);
-  const cardIsRunning = cardMatchesBook && ["running", "queued", "pending"].includes(cardStatus);
-  const readerAvailable = `${resourceItem.status || ""}`.trim() === "succeeded"
-    && !cardIsRunning;
-  const normalizedStatus = `${item.status || ""}`.trim().toLowerCase();
+  const readerAvailable = effectiveStatus === "succeeded" && !cardIsRunning;
+  const normalizedStatus = effectiveStatus;
   const canTranslate = libraryOnly
     || normalizedStatus === "failed"
     || normalizedStatus === "canceled"
     || normalizedStatus === "cancelled";
-  const isActive = isRecentJobActive(item) || cardIsRunning;
-  // 封面转圈：书架 live 行 + 当前书自身 statusCard 正在跑（严禁把其他书的运行态串台到本书）
+  const isActive = !cardIsTerminal && (isRecentJobActive(liveItem) || cardIsRunning);
+  // 封面转圈：书架 live 行 + 当前书自身 statusCard 正在跑（严禁把其他书的运行态串台到本书；终态立停）
   const coverProcessing = isActive
-    || isLibraryCardProcessing(item)
+    || (!cardIsTerminal && isLibraryCardProcessing(liveItem))
     || (Boolean(cardJobId) && cardIsRunning);
 
   const translateState = useBookDetailTranslate({
@@ -186,7 +207,6 @@ export function BookDetailDialog(props: BookDetailDialogProps = {}) {
     if (!next) close();
   };
 
-  const cardJob = cardMatchesBook ? (cardSnapshot?.job as Record<string, any> | null | undefined) : null;
   const translationEngine = resolveTranslationEngine(resourceItem, cardJob);
   const durationSeconds = resolveDurationSeconds(resourceItem, cardJob);
   const resolvedIsFavorite = props.isFavorite ?? Boolean(resourceItem.is_favorite);
@@ -265,7 +285,7 @@ export function BookDetailDialog(props: BookDetailDialogProps = {}) {
           )}
           translateTab={({ activeTab }) => (
             <BookDetailTranslateTab
-              item={item}
+              item={liveItem}
               status={status}
               isActive={isActive}
               canTranslate={canTranslate}

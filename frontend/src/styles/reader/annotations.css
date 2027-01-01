@@ -1,4 +1,5 @@
-@utility reader-annotations-panel {
+/* 普通类规则：避免 Tailwind v4 @utility 吞掉阅读器批注抽屉滚动声明 */
+.reader-annotations-panel {
   /* ===== 阅读器批注面板(抽屉内容区) ===== */
   display: grid;
   align-content: start;
@@ -6,6 +7,7 @@
   min-height: 0;
   padding: 12px;
   overflow: auto;
+  overscroll-behavior: contain;
 }
 
 @utility reader-annotations-head {

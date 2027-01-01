@@ -213,9 +213,10 @@
   }
 }
 
-@utility reader-markdown {
+.reader-markdown {
   min-height: 0;
   overflow: auto;
+  overscroll-behavior: contain;
   max-height: 78vh;
   border-radius: 14px;
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--shadow-color) 6%, transparent);
@@ -324,9 +325,10 @@
   }
 }
 
-@utility reader-markdown-raw {
+.reader-markdown-raw {
   min-height: 0;
   overflow: auto;
+  overscroll-behavior: contain;
   max-height: 78vh;
   border-radius: 14px;
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--shadow-color) 6%, transparent);
