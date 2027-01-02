@@ -278,3 +278,44 @@ def test_spec_rejects_unknown_schema(tmp_path: Path) -> None:
     path.write_text('{"schema_version": "unknown"}', encoding="utf-8")
     with pytest.raises(ValueError, match="schema_version"):
         splitter.run_split_spec(path)
+
+
+def test_cli_entrypoint_runs_without_requests_or_provider_pipeline(
+    small_pdf: Path, tmp_path: Path,
+) -> None:
+    blocker_dir = tmp_path / "blocked_deps"
+    blocker_dir.mkdir()
+    (blocker_dir / "requests.py").write_text(
+        'raise ModuleNotFoundError("No module named \'requests\'")\n',
+        encoding="utf-8",
+    )
+    output_dir = tmp_path / "chunks_no_requests"
+    manifest_path = output_dir / "chunks.manifest.json"
+    spec_path = tmp_path / "split_no_requests.spec.json"
+    spec_path.write_text(
+        json.dumps(
+            {
+                "schema_version": splitter.SPLIT_STAGE_SCHEMA_VERSION,
+                "inputs": {"source_pdf": str(small_pdf)},
+                "outputs": {"output_dir": str(output_dir), "manifest_path": str(manifest_path)},
+                "params": {"pages_per_chunk": 4, "max_chunk_bytes": 52428800, "reserve_tail_bytes": 0},
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(blocker_dir) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    env["PYTHONIOENCODING"] = "utf-8"
+    completed = subprocess.run(
+        [sys.executable, str(SCRIPTS_ROOT / "entrypoints/run_split_paddle_chunks.py"), "--spec", str(spec_path)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+        env=env,
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    result = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert result["source_total_pages"] == 8
+    assert _intervals(result) == [(0, 4), (4, 8)]
