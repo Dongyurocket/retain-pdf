@@ -167,12 +167,43 @@ pub(super) async fn read_stdout(
     let mut reader = BufReader::new(stdout);
     let mut buf = Vec::new();
     let mut last_persisted_at: Option<Instant> = None;
+    let mut last_progress_at = Instant::now();
+    let mut last_stall_warning_at: Option<Instant> = None;
     let mut dirty = false;
     let mut canceled = false;
 
     in_normalizing_stage.store(should_continue_after_cancel(&job), Ordering::Release);
 
-    while let Some(line) = read_lossy_line(&mut reader, &mut buf).await? {
+    loop {
+        let line = match tokio::time::timeout(
+            Duration::from_secs(60),
+            read_lossy_line(&mut reader, &mut buf),
+        )
+        .await
+        {
+            Ok(line) => line?,
+            Err(_) => {
+                if last_progress_at.elapsed() >= Duration::from_secs(600)
+                    && last_stall_warning_at
+                        .is_none_or(|instant| instant.elapsed() >= Duration::from_secs(600))
+                {
+                    job.append_log(&format!(
+                        "{{\"event\":\"worker_stall_warning\",\"idle_seconds\":{},\"action\":\"continue\"}}",
+                        last_progress_at.elapsed().as_secs()
+                    ));
+                    last_stall_warning_at = Some(Instant::now());
+                    job.updated_at = now_iso();
+                    persist_runtime_job_with_resources(
+                        persist.db.as_ref(),
+                        &persist.data_root,
+                        &persist.output_root,
+                        &job,
+                    )?;
+                }
+                continue;
+            }
+        };
+        let Some(line) = line else { break };
         if is_cancel_requested_any(&canceled_jobs, &job.job_id, &extra_cancel_job_ids).await
             && !should_continue_after_cancel(&job)
         {
@@ -185,6 +216,10 @@ pub(super) async fn read_stdout(
         let prev_stage_detail = job.stage_detail.clone();
         let prev_progress = (job.progress_current, job.progress_total);
         apply_job_stdout_line(&mut job, &line);
+        if (job.progress_current, job.progress_total) != prev_progress {
+            last_progress_at = Instant::now();
+            last_stall_warning_at = None;
+        }
         in_normalizing_stage.store(should_continue_after_cancel(&job), Ordering::Release);
         if is_cancel_requested_any(&canceled_jobs, &job.job_id, &extra_cancel_job_ids).await
             && !should_continue_after_cancel(&job)

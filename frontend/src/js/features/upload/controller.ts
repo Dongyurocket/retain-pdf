@@ -37,6 +37,61 @@ export interface UploadResponsePayload {
   [key: string]: unknown;
 }
 
+export interface UploadLimitsLike {
+  maxBytes: number;
+  maxPages: number;
+  bypassesMaxBytes?: boolean;
+  bypassesMaxPages?: boolean;
+  providerMaxBytes?: number;
+  providerMaxPages?: number;
+  capabilitiesReachable?: boolean;
+  allowLibraryIngestOverLimit?: boolean;
+}
+
+export function countEffectiveSelectedPages(spec: string, totalPages: number): number {
+  const total = Math.max(0, Math.floor(Number(totalPages) || 0));
+  const raw = `${spec || ""}`.trim();
+  if (!raw || raw.toLowerCase() === "all") {
+    return total;
+  }
+  const intervals: Array<[number, number]> = [];
+  for (const part of raw.split(",")) {
+    const token = part.trim();
+    if (!token) continue;
+    const match = token.match(/^(\d+)(?:\s*-\s*(\d+))?$/);
+    if (!match) {
+      return total;
+    }
+    const start = Number(match[1]);
+    const end = Number(match[2] ?? match[1]);
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 1 || end < start) {
+      return total;
+    }
+    if (total > 0 && end > total) {
+      return total;
+    }
+    intervals.push([start, end]);
+  }
+  if (!intervals.length) {
+    return total;
+  }
+  intervals.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  let count = 0;
+  let [curStart, curEnd] = intervals[0];
+  for (let i = 1; i < intervals.length; i += 1) {
+    const [nextStart, nextEnd] = intervals[i];
+    if (nextStart <= curEnd + 1) {
+      curEnd = Math.max(curEnd, nextEnd);
+    } else {
+      count += curEnd - curStart + 1;
+      curStart = nextStart;
+      curEnd = nextEnd;
+    }
+  }
+  count += curEnd - curStart + 1;
+  return count;
+}
+
 export interface MountUploadFeatureOptions {
   state?: unknown;
   uploadStatePort?: Partial<UploadStatePort> | UploadStatePort | null;
@@ -44,7 +99,7 @@ export interface MountUploadFeatureOptions {
   apiPrefix?: string;
   frontMaxBytes: number;
   frontMaxPageCount: number;
-  getUploadLimits?: () => Promise<{ maxBytes: number; maxPages: number }>;
+  getUploadLimits?: () => Promise<UploadLimitsLike>;
   countPdfPages?: (file: File) => Promise<number> | number;
   defaultFileLabel: string;
   collectUploadFormData: (file: File) => FormData | unknown;
@@ -174,7 +229,11 @@ export function mountUploadFeature({
 
   function pageRangeLimit() {
     const snapshot = readUploadState();
-    return Number(snapshot.uploadedPageCount || 0) || frontMaxPageCount || 0;
+    const uploadedPages = Number(snapshot.uploadedPageCount || 0);
+    if (uploadedPages > 0) {
+      return uploadedPages;
+    }
+    return frontMaxPageCount || 0;
   }
 
   function normalizePageNumberInput(value) {
@@ -286,10 +345,17 @@ export function mountUploadFeature({
     if (!file) {
       return;
     }
-    const limits = getUploadLimits ? await getUploadLimits() : { maxBytes: frontMaxBytes, maxPages: frontMaxPageCount };
+    const limits: UploadLimitsLike = getUploadLimits
+      ? await getUploadLimits()
+      : { maxBytes: frontMaxBytes, maxPages: frontMaxPageCount };
     if (version !== selectionVersion) return;
-    const maxBytes = limits.maxBytes;
-    const maxPages = limits.maxPages;
+    const skipUploadOcrBlock = limits.capabilitiesReachable === false || limits.allowLibraryIngestOverLimit === true;
+    const maxBytes = skipUploadOcrBlock || limits.bypassesMaxBytes
+      ? 0
+      : Math.max(0, Number(limits.maxBytes) || 0);
+    const maxPages = skipUploadOcrBlock || limits.bypassesMaxPages
+      ? 0
+      : Math.max(0, Number(limits.maxPages) || 0);
     if (maxBytes > 0 && file.size > maxBytes) {
       setText("error-box", `当前 OCR 引擎限制为 ${formatByteLimit(maxBytes)} 以内 PDF`);
       viewPort.showUploadStatus("文件超出大小限制");
@@ -299,7 +365,7 @@ export function mountUploadFeature({
       viewPort.showUploadStatus("正在校验页数…");
       try {
         const localPageCount = await countPdfPages(file);
-          if (version !== selectionVersion) return;
+        if (version !== selectionVersion) return;
         if (!Number.isFinite(localPageCount) || localPageCount <= 0) {
           setText("error-box", "PDF 解析失败，请检查文件是否损坏或可访问性异常。");
           viewPort.showUploadStatus("文件校验失败");
@@ -319,7 +385,7 @@ export function mountUploadFeature({
           details: {
             file_name: file.name,
             file_size: file.size,
-            max_pages: frontMaxPageCount,
+            max_pages: maxPages || limits.providerMaxPages || frontMaxPageCount,
           },
         }));
         viewPort.showUploadStatus("文件校验失败");
@@ -370,7 +436,16 @@ export function mountUploadFeature({
       });
       updateAppliedPageRange(currentPageRanges());
       viewPort.markUploadReady(!!snapshot.uploadId);
-      viewPort.showUploadStatus("上传完成：可直接翻译，或仅加入任务列表。");
+      const providerLimitExceeded = limits.allowLibraryIngestOverLimit === true
+        && limits.capabilitiesReachable !== false
+        && !limits.bypassesMaxPages
+        && Number(limits.maxPages) > 0
+        && uploadedPageCount > Number(limits.maxPages);
+      viewPort.showUploadStatus(
+        providerLimitExceeded
+          ? `上传完成（${uploadedPageCount} 页）：可仅加入任务列表；当前 OCR 引擎单次最多 ${limits.maxPages} 页，直接翻译请缩小页码范围或切换引擎。`
+          : "上传完成：可直接翻译，或仅加入任务列表。",
+      );
       clearFileInputValue();
       renderPageRangeSummary();
       refreshSubmitControls();
@@ -422,14 +497,25 @@ export function mountUploadFeature({
 
   async function validateUploadLimits() {
     if (!getUploadLimits || !workflowNeedsUpload()) return true;
-    const { maxBytes, maxPages } = await getUploadLimits();
+    const limits = await getUploadLimits();
+    if (limits.capabilitiesReachable === false) {
+      return true;
+    }
+    const maxBytes = limits.bypassesMaxBytes ? 0 : Math.max(0, Number(limits.maxBytes) || 0);
+    const maxPages = limits.bypassesMaxPages ? 0 : Math.max(0, Number(limits.maxPages) || 0);
     const snapshot = readUploadState();
-    if (maxBytes > 0 && snapshot.uploadedBytes > maxBytes) {
+    const appliedRange = currentPageRanges() || snapshot.appliedPageRange || "";
+    const effectivePages = countEffectiveSelectedPages(appliedRange, snapshot.uploadedPageCount);
+    const isSubset = Boolean(appliedRange)
+      && snapshot.uploadedPageCount > 0
+      && effectivePages > 0
+      && effectivePages < snapshot.uploadedPageCount;
+    if (maxBytes > 0 && !isSubset && snapshot.uploadedBytes > maxBytes) {
       setText("error-box", `当前 OCR 引擎限制为 ${formatByteLimit(maxBytes)} 以内 PDF，请切换引擎或重新上传。`);
       return false;
     }
-    if (maxPages > 0 && snapshot.uploadedPageCount > maxPages) {
-      setText("error-box", `当前 OCR 引擎最多支持 ${maxPages} 页，请切换引擎或重新上传。`);
+    if (maxPages > 0 && effectivePages > maxPages) {
+      setText("error-box", `当前 OCR 引擎最多支持 ${maxPages} 页，请缩小页码范围、切换引擎或重新上传。`);
       return false;
     }
     return true;

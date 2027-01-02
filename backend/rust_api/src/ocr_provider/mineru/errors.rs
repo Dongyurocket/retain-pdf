@@ -14,6 +14,7 @@ fn make_error(
     trace_id: Option<&str>,
 ) -> OcrProviderErrorInfo {
     OcrProviderErrorInfo {
+        retry_after_secs: None,
         category,
         provider_code: provider_code.map(str::to_string),
         provider_message: Some(provider_message.into()),

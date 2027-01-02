@@ -2,6 +2,7 @@
 // 从原 TranslateWorkspacePanel 抽出；书已在馆，无需 WorkflowPanel 上传瓦片。
 
 import { btn, IconLanguages } from "./ui.jsx";
+import type { ResolvedOcrUploadLimits } from "../../../../composition/external.js";
 
 export type BookTranslateLaunchFormProps = {
   glossaries?: Array<{ glossary_id?: string; name?: string }>;
@@ -15,6 +16,7 @@ export type BookTranslateLaunchFormProps = {
   startPage: string | number;
   endPage: string | number;
   pageCount?: number;
+  ocrLimits?: Partial<ResolvedOcrUploadLimits>;
   busy?: string;
   error?: string;
   onRangeOnChange: (value: boolean) => void;
@@ -33,6 +35,7 @@ export function BookTranslateLaunchForm({
   startPage,
   endPage,
   pageCount,
+  ocrLimits,
   busy = "",
   error = "",
   onRangeOnChange,
@@ -40,6 +43,15 @@ export function BookTranslateLaunchForm({
   onEndPageChange,
   onTranslate,
 }: BookTranslateLaunchFormProps) {
+  const providerMaxPages = Number(ocrLimits?.providerMaxPages) > 0 ? Number(ocrLimits?.providerMaxPages) : 999;
+  const chunkPages = Number(ocrLimits?.chunkPages) > 0 ? Number(ocrLimits?.chunkPages) : 20;
+  const totalPages = Number(pageCount) || 0;
+  const showLargeDocChunkNotice = Boolean(
+    !rangeOn
+    && ocrLimits?.bypassesMaxPages
+    && totalPages > providerMaxPages,
+  );
+  const estimatedChunks = showLargeDocChunkNotice ? Math.ceil(totalPages / chunkPages) : 0;
   return (
     <div className="book-translate-launch-form space-y-2.5">
       {error ? (
@@ -89,6 +101,16 @@ export function BookTranslateLaunchForm({
                 共 {pageCount || "?"} 页
               </span>
             </div>
+          ) : null}
+          {showLargeDocChunkNotice ? (
+            <p
+              id="book-detail-chunk-notice"
+              data-large-doc-chunk-notice="true"
+              className="rounded-md border border-border/70 bg-muted/40 px-3 py-2 text-xs leading-relaxed text-muted-foreground"
+              role="status"
+            >
+              {`本文档共 ${totalPages} 页，将自动按约 ${chunkPages} 页/片分片识别（预计约 ${estimatedChunks} 片）。整本翻译耗时较长并消耗对应页数的 OCR 与翻译额度；若仅需部分章节，可勾选「指定页码范围」。`}
+            </p>
           ) : null}
           <label>术语表
             <select aria-label="翻译术语表" value={glossaryId} onChange={(event) => onGlossaryChange?.(event.target.value)}>

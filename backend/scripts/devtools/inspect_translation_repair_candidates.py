@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from collections import Counter
 from collections import defaultdict
@@ -46,8 +47,22 @@ def _load_payload_paths(*, job_root: Path | None, translated_dir: Path | None) -
     manifest_path = translated_dir / "translation-manifest.json"
     if manifest_path.exists():
         return load_translation_manifest_file(manifest_path, translations_dir=translated_dir)
-    paths = sorted(translated_dir.glob("page-*-deepseek.json"))
-    return {index: path for index, path in enumerate(paths)}
+    numbered_paths = []
+    for path in translated_dir.glob("page-*-deepseek.json"):
+        match = re.search(r"page-(\d+)-deepseek\.json$", path.name)
+        page_number = int(match.group(1)) if match else 0
+        numbered_paths.append((page_number, path))
+    numbered_paths.sort(key=lambda item: (item[0] < 1, item[0], item[1].name))
+    paths = {number - 1: path for number, path in numbered_paths if number >= 1}
+    fallback_index = 0
+    for number, path in numbered_paths:
+        if number >= 1:
+            continue
+        while fallback_index in paths:
+            fallback_index += 1
+        paths[fallback_index] = path
+        fallback_index += 1
+    return paths
 
 
 def _translated_result_from_item(item: dict) -> dict[str, str]:

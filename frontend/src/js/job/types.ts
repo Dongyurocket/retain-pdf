@@ -106,6 +106,7 @@ export interface JobRequestPayload {
   ocr?: {
     provider?: string;
     page_ranges?: string;
+    no_cache?: boolean;
     [key: string]: unknown;
   };
   translation?: {

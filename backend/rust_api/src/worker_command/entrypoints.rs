@@ -96,3 +96,20 @@ pub(super) fn domain_prewarm_command(
         spec_path.to_string_lossy().to_string(),
     ]
 }
+
+pub(super) fn split_paddle_chunks_command(
+    config: &WorkerCommandRuntimeConfig<'_>,
+    spec: &Path,
+) -> Vec<String> {
+    vec![
+        config.python_bin.to_string(),
+        "-u".into(),
+        config
+            .scripts_dir
+            .join("entrypoints/run_split_paddle_chunks.py")
+            .to_string_lossy()
+            .into_owned(),
+        "--spec".into(),
+        spec.to_string_lossy().into_owned(),
+    ]
+}

@@ -13,6 +13,7 @@ from foundation.shared.stage_specs import NormalizeStageSpec
 from foundation.shared.stage_specs import ProviderStageSpec
 from foundation.shared.stage_specs import RenderStageSpec
 from foundation.shared.stage_specs import TranslateStageSpec
+from services.ocr_provider.paddle_chunk_splitter import load_split_spec
 
 
 SPEC_LOADERS: dict[str, Callable[[Path], object]] = {
@@ -22,6 +23,8 @@ SPEC_LOADERS: dict[str, Callable[[Path], object]] = {
     "normalize": NormalizeStageSpec.load,
     "provider": ProviderStageSpec.load,
     "render": RenderStageSpec.load,
+    "split_paddle_chunks": load_split_spec,
+    "split-paddle-chunks": load_split_spec,
     "translate": TranslateStageSpec.load,
 }
 

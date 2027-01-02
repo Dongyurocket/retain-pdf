@@ -7,6 +7,22 @@ import { SettingAlert } from "../settings/OptionFields.jsx";
 import { useCapabilities } from "../settings/use-capabilities.js";
 import { ConfirmActionDialog } from "../../../../shared/react/ConfirmActionDialog.jsx";
 
+export const NORMAL_OCR_RETRY_TITLE = "继续或重试 OCR 识别（如存在已完成的分片缓存将自动复用）";
+export const NO_CACHE_OCR_RETRY_TITLE = "重新执行 OCR 识别（上次为忽略缓存重跑，本次重试将正常启用分片缓存）";
+
+export function isJobOcrNoCache(job?: Record<string, any> | null): boolean {
+  if (!job || typeof job !== "object") return false;
+  return (
+    job?.request_payload?.ocr?.no_cache === true
+    || job?.raw_response?.request_payload?.ocr?.no_cache === true
+    || job?.ocr?.no_cache === true
+  );
+}
+
+export function resolveNormalOcrRetryTitle(job?: Record<string, any> | null): string {
+  return isJobOcrNoCache(job) ? NO_CACHE_OCR_RETRY_TITLE : NORMAL_OCR_RETRY_TITLE;
+}
+
 export function dispatchStageRetry(stage: string, options: Record<string, unknown> = {}) {
   globalThis.document?.dispatchEvent(new globalThis.CustomEvent(APP_EVENTS.retryStage, {
     bubbles: true, composed: true,
@@ -94,16 +110,18 @@ export function FullRetry({ jobId, embedded = false, disabled = false, title = "
   }
 
   return <>
-    <button type="button" className={className} disabled={disabled || loading} title={title}
+    <button type="button" className={className} disabled={disabled || loading}
+      title={disabled ? (title || undefined) : (title || "忽略已有分片与 OCR/翻译缓存，从头彻底重跑（按当前设置）")}
       data-retry-stage="ocr" data-force-full-reprocess="true" onClick={() => void prepare(true)}>按当前设置重跑</button>
     <button type="button" className={className} disabled={disabled || loading}
+      title={disabled ? (title || undefined) : "忽略已有分片与 OCR/翻译缓存，从头彻底重跑（按原任务快照）"}
       onClick={() => void prepare(false)}>按原快照重跑</button>
     {error && <span role="alert">{error}</span>}
     <ConfirmActionDialog
       open={Boolean(pendingConfirm)}
-      title={pendingConfirm?.current ? "确认按当前设置重跑？" : "确认按原快照重跑？"}
+      title={pendingConfirm?.current ? "确认按当前设置彻底重跑？" : "确认按原快照彻底重跑？"}
       description={pendingConfirm?.summary || ""}
-      warning="忽略已有 OCR 与翻译缓存，从头重新解析与翻译，并重新消耗 API 额度。"
+      warning="忽略已有分片与 OCR/翻译缓存，从头彻底重跑，并重新消耗 API 额度。如仅需常规重试（存在已完成分片缓存时自动复用），请使用普通「重新 OCR」。"
       confirmLabel="确认重跑"
       danger
       busy={loading}

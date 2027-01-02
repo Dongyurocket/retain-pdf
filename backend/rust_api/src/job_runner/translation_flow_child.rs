@@ -6,6 +6,11 @@ use crate::job_events::{
     persist_runtime_job_with_resources_guarded, record_custom_runtime_event_with_resources,
 };
 use crate::models::domain::{now_iso, JobRuntimeState, JobSnapshot, JobStatusKind, WorkflowKind};
+use crate::ocr_provider::paddle::{
+    resolve_paddle_submission_policy_for_base_url, PaddleSubmissionPolicy,
+    PADDLE_CHUNK_POLICY_BOUNDED_LOCAL,
+    PADDLE_CHUNK_POLICY_OPTION_KEY, PADDLE_CHUNK_POLICY_SINGLE_UPLOAD,
+};
 use crate::storage_paths::JobPaths;
 
 use crate::job_runner::{
@@ -64,20 +69,18 @@ pub(super) fn create_ocr_child_job(
 ) -> Result<JobRuntimeState> {
     let ocr_job_id = format!("{}-ocr", parent_job.job_id);
     let mut ocr_request = parent_job.request_payload.clone();
-    let chunk_policy = if crate::ocr_provider::paddle::is_paddle_local_chunking_eligible(
-        &parent_job.request_payload.workflow,
-        &parent_job.request_payload.source.source_url,
-        &parent_job.request_payload.ocr.page_ranges,
-        &parent_job.request_payload.ocr.paddle_api_url,
-        &parent_job.request_payload.ocr.options,
-        true,
+    let chunk_policy = match resolve_paddle_submission_policy_for_base_url(
+        &ocr_request.workflow,
+        &ocr_request.source.source_url,
+        &ocr_request.ocr.paddle_api_url,
+        &deps.paddle_runtime().default_base_url,
+        &ocr_request.ocr.options,
     ) {
-        crate::ocr_provider::paddle::PADDLE_CHUNK_POLICY_BOUNDED_LOCAL
-    } else {
-        crate::ocr_provider::paddle::PADDLE_CHUNK_POLICY_SINGLE_UPLOAD
+        PaddleSubmissionPolicy::BoundedLocalChunks => PADDLE_CHUNK_POLICY_BOUNDED_LOCAL,
+        PaddleSubmissionPolicy::SingleUpload => PADDLE_CHUNK_POLICY_SINGLE_UPLOAD,
     };
     ocr_request.ocr.options.insert(
-        crate::ocr_provider::paddle::PADDLE_CHUNK_POLICY_OPTION_KEY.to_string(),
+        PADDLE_CHUNK_POLICY_OPTION_KEY.to_string(),
         serde_json::json!(chunk_policy),
     );
     ocr_request.workflow = WorkflowKind::Ocr;

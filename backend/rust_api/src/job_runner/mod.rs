@@ -88,3 +88,5 @@ fn append_error_chain_log<T: LogAppend>(job: &mut T, err: &anyhow::Error) {
         }
     }
 }
+
+pub(crate) use ocr_flow::paddle_cache::cleanup_paddle_chunk_cache;

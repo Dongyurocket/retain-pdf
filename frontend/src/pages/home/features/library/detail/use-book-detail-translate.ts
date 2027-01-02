@@ -69,7 +69,6 @@ export function useBookDetailTranslate({
         return;
       }
       payload.ocr = { page_ranges: `${s}-${e}` };
-      payload.translation = { start_page: s, end_page: e };
     }
     if (glossaryId) payload.translation = { ...payload.translation, glossary_id: glossaryId === "__off__" ? "" : glossaryId };
     // 先切到翻译 Tab，保证 bd-job-status-inner 在视口内再接进度

@@ -251,7 +251,16 @@ fn classifies_structured_http_and_provider_codes() {
 
 #[tokio::test]
 async fn retries_only_failed_chunk_and_merges_sixteen_pages() {
-    let deps = test_deps("paddle-chunks");
+    let mut deps = test_deps("paddle-chunks");
+    let config=Arc::get_mut(&mut deps.config).unwrap();
+    config.python_bin=if cfg!(windows){"python"}else{"python3"}.into();
+    config.scripts_dir=std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("scripts");
+    // The mock returns ten pages for the first upload and six for the retry.
+    Arc::get_mut(&mut deps.config)
+        .unwrap()
+        .provider_runtime
+        .paddle
+        .chunk_pages = 10;
     let mut job = make_job(&deps);
     let root = deps.persist.output_root.join(&job.job_id);
     std::fs::create_dir_all(&root).unwrap();
@@ -295,7 +304,8 @@ async fn retries_only_failed_chunk_and_merges_sixteen_pages() {
         .unwrap()
         .last_error
         .is_none());
-    assert!(!root.join("paddle_chunks").exists());
+    assert!(!root.join("paddle_chunks/tmp").exists());
+    assert!(root.join("paddle_chunks/plan.json").exists());
     let events = std::fs::read_to_string(root.join("logs/events.jsonl")).unwrap();
     assert!(events.lines().any(|line| {
         let event: Value = serde_json::from_str(line).unwrap();
@@ -379,7 +389,7 @@ async fn poll_hiccups_reuse_the_existing_task() {
 }
 
 #[tokio::test]
-async fn exhausted_poll_retries_bubble_to_bounded_execution_retry() {
+async fn persistent_poll_failures_exhaust_poll_retries_without_resubmitting() {
     run_remote_case(
         "paddle-poll-exhausted",
         Mock {
@@ -387,8 +397,8 @@ async fn exhausted_poll_retries_bubble_to_bounded_execution_retry() {
             ..Default::default()
         },
         false,
+        1,
         3,
-        11,
     )
     .await;
 }
@@ -402,14 +412,14 @@ async fn download_transient_http_recovers() {
             ..Default::default()
         },
         true,
-        2,
+        1,
         1,
     )
     .await;
 }
 
 #[tokio::test]
-async fn persistent_task_failure_exhausts_three_attempts() {
+async fn persistent_task_failure_does_not_resubmit_after_task_id() {
     run_remote_case(
         "paddle-exhausted",
         Mock {
@@ -417,8 +427,23 @@ async fn persistent_task_failure_exhausts_three_attempts() {
             ..Default::default()
         },
         false,
+        1,
+        0,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn persistent_download_failures_retry_same_json_url_without_resubmitting() {
+    run_remote_case(
+        "paddle-download-exhausted",
+        Mock {
+            download_errors: 100,
+            ..Default::default()
+        },
+        false,
+        1,
         3,
-        2,
     )
     .await;
 }

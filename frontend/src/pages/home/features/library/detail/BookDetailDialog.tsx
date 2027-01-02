@@ -19,6 +19,7 @@ import {
 import { useBookDetailLiveItem } from "./use-book-detail-live-item.js";
 import { useBookDetailDocument } from "./use-book-detail-document.js";
 import { useBookDetailTranslate } from "./use-book-detail-translate.js";
+import { useOcrUploadLimits } from "../../upload/use-ocr-upload-limits.js";
 import { isLibraryCardProcessing } from "../display/library-card-badge.js";
 import { statusCardMatchesBook } from "./progress-job.js";
 import { useStoreSnapshot } from "../../../../../shared/react/use-store.js";
@@ -203,6 +204,12 @@ export function BookDetailDialog(props: BookDetailDialogProps = {}) {
     onTranslateStarted: () => setPreferTranslateTab(true),
   });
 
+  const ocrLimits = useOcrUploadLimits({
+    workflow: "book",
+    hasPageRanges: translateState.rangeOn,
+    enabled: open,
+  });
+
   const handleOpenChange = (next) => {
     if (!next) close();
   };
@@ -299,6 +306,7 @@ export function BookDetailDialog(props: BookDetailDialogProps = {}) {
               startPage={translateState.startPage}
               endPage={translateState.endPage}
               pageCount={docState.pageCount}
+              ocrLimits={ocrLimits}
               busy={docState.busy}
               error={docState.error}
               onRangeOnChange={translateState.setRangeOn}

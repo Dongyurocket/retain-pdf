@@ -55,8 +55,22 @@ pub(super) async fn execute_provider_transport(
     parent_job_id: Option<&str>,
 ) -> Result<std::path::PathBuf> {
     let transport = resolve_provider_transport(provider_kind)?;
-    if let Some(upload_path) =
-        prepare_local_upload_source(deps.db.as_ref(), job, &workspace.source_dir)?
+    let mut prepared_job = job.clone();
+    let prepare_deps = deps.clone();
+    let prepare_provider = provider_kind.clone();
+    let prepare_source_dir = workspace.source_dir.clone();
+    let upload_path = tokio::task::spawn_blocking(move || {
+        prepare_local_upload_source(
+            &prepare_deps,
+            &mut prepared_job,
+            &prepare_provider,
+            &prepare_source_dir,
+        )
+        .map(|path| (path, prepared_job))
+    })
+    .await??;
+    *job = upload_path.1;
+    if let Some(upload_path) = upload_path.0
     {
         (transport.local)(deps, job, workspace, &upload_path, parent_job_id).await?;
         return Ok(upload_path);

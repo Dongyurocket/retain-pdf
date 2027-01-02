@@ -4,9 +4,7 @@ use std::time::Instant;
 
 use crate::job_events::persist_job_with_resources;
 use crate::models::api::{redact_text, sensitive_values};
-use crate::models::domain::{
-    now_iso, JobRuntimeState, JobSnapshot, JobStatusKind, ProcessResult, WorkflowKind,
-};
+use crate::models::domain::{now_iso, JobRuntimeState, JobSnapshot, JobStatusKind, ProcessResult};
 
 use super::super::JobPersistDeps;
 use super::result_support::{truncate_process_output, MAX_PERSISTED_PROCESS_OUTPUT_BYTES};
@@ -14,13 +12,21 @@ use super::result_support::{truncate_process_output, MAX_PERSISTED_PROCESS_OUTPU
 /// 设置项「单次请求超时」的最大档。与前端 TIMEOUT_OPTIONS 上限一致。
 pub(super) const PER_REQUEST_TIMEOUT_CEILING_SECS: i64 = 300;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WorkerTimeoutStage {
+    NormalizeOcr,
+    LocalCommandOcr,
+    BookOrTranslate,
+    Render,
+}
+
 /// Only the default process timeout scales with document size. Legacy copies of
 /// the UI request timeout (60..=300s) first fall back to that default; short
 /// process deadlines and other explicit overrides retain their exact value.
 pub(super) fn effective_worker_timeout_secs(
     runtime_timeout_secs: i64,
     translation_timeout_secs: Option<i64>,
-    workflow: &WorkflowKind,
+    stage: WorkerTimeoutStage,
     page_count: Option<u32>,
 ) -> i64 {
     let default_timeout = crate::models::default_timeout_seconds();
@@ -32,15 +38,15 @@ pub(super) fn effective_worker_timeout_secs(
             process_timeout = default_timeout;
         }
     }
-    if process_timeout == default_timeout
-        && matches!(workflow, WorkflowKind::Book | WorkflowKind::Translate)
-    {
-        if let Some(pages) = page_count.filter(|pages| *pages > 40) {
-            let document_floor = (i64::from(pages) * 45).min(14_400);
-            return process_timeout.max(document_floor);
-        }
+    if process_timeout != default_timeout {
+        return process_timeout;
     }
-    process_timeout
+    let (per_page, cap) = match stage {
+        WorkerTimeoutStage::NormalizeOcr => (2, 7_200),
+        WorkerTimeoutStage::LocalCommandOcr | WorkerTimeoutStage::Render => (15, 28_800),
+        WorkerTimeoutStage::BookOrTranslate => (45, 86_400),
+    };
+    default_timeout.max((i64::from(page_count.unwrap_or_default()) * per_page).min(cap))
 }
 
 pub(super) fn timeout_detail_for_stage(stage: Option<&str>) -> &'static str {
@@ -49,9 +55,7 @@ pub(super) fn timeout_detail_for_stage(stage: Option<&str>) -> &'static str {
         Some("translating" | "translation_prepare") => "translation timeout",
         Some("rendering" | "render_prepare") => "render timeout",
         Some(other)
-            if other == "ocr"
-                || other.starts_with("ocr_")
-                || other.starts_with("mineru_") =>
+            if other == "ocr" || other.starts_with("ocr_") || other.starts_with("mineru_") =>
         {
             "provider timeout"
         }
@@ -148,47 +152,42 @@ pub(super) fn persist_timeout_failure(
 
 #[cfg(test)]
 mod tests {
-    use super::effective_worker_timeout_secs;
-    use crate::models::domain::WorkflowKind;
+    use super::{effective_worker_timeout_secs, WorkerTimeoutStage::*};
 
     #[test]
-    fn copied_request_timeout_does_not_kill_the_worker_at_120s() {
-        for request_timeout in [60, 120, 180, 300] {
+    fn copied_request_timeout_uses_the_stage_budget_only_within_legacy_bounds() {
+        for (value, expected) in [
+            (59, 59),
+            (60, 4005),
+            (120, 4005),
+            (180, 4005),
+            (300, 4005),
+            (301, 301),
+        ] {
             assert_eq!(
-                effective_worker_timeout_secs(
-                    request_timeout,
-                    Some(request_timeout),
-                    &WorkflowKind::Book,
-                    None,
-                ),
-                1800,
-            );
-            assert_eq!(
-                effective_worker_timeout_secs(
-                    request_timeout,
-                    Some(request_timeout),
-                    &WorkflowKind::Translate,
-                    Some(89),
-                ),
-                4005,
+                effective_worker_timeout_secs(value, Some(value), BookOrTranslate, Some(89)),
+                expected
             );
         }
+        assert_eq!(
+            effective_worker_timeout_secs(120, Some(120), Render, Some(1169)),
+            17_535
+        );
+        assert_eq!(
+            effective_worker_timeout_secs(120, Some(120), NormalizeOcr, None),
+            1800
+        );
     }
 
     #[test]
     fn explicit_process_timeout_is_preserved() {
-        for workflow in [WorkflowKind::Book, WorkflowKind::Translate] {
+        for stage in [BookOrTranslate, NormalizeOcr, LocalCommandOcr, Render] {
             for pages in [None, Some(40), Some(89), Some(u32::MAX)] {
-                for process_timeout in [-1, 0, 1, 10, 600, 7200, 18_000] {
-                    for request_timeout in [None, Some(120), Some(process_timeout)] {
+                for process in [-1, 0, 1, 10, 59, 60, 120, 300, 301, 600, 7200, 18_000] {
+                    for request in [None, Some(180), Some(3600)] {
                         assert_eq!(
-                            effective_worker_timeout_secs(
-                                process_timeout,
-                                request_timeout,
-                                &workflow,
-                                pages,
-                            ),
-                            process_timeout,
+                            effective_worker_timeout_secs(process, request, stage, pages),
+                            process
                         );
                     }
                 }
@@ -199,73 +198,40 @@ mod tests {
     #[test]
     fn default_timeout_for_short_or_unknown_documents_is_unchanged() {
         assert_eq!(crate::models::default_timeout_seconds(), 1800);
-        for workflow in [WorkflowKind::Book, WorkflowKind::Translate] {
+        for stage in [BookOrTranslate, NormalizeOcr, LocalCommandOcr, Render] {
             for pages in [None, Some(0), Some(1), Some(40)] {
                 assert_eq!(
-                    effective_worker_timeout_secs(1800, Some(120), &workflow, pages),
-                    1800,
+                    effective_worker_timeout_secs(1800, Some(120), stage, pages),
+                    1800
                 );
             }
         }
     }
 
     #[test]
-    fn default_timeout_scales_for_long_translation_documents_and_is_capped() {
-        for workflow in [WorkflowKind::Book, WorkflowKind::Translate] {
-            for (pages, expected) in [(41, 1845), (89, 4005), (320, 14_400), (u32::MAX, 14_400)] {
-                assert_eq!(
-                    effective_worker_timeout_secs(1800, Some(120), &workflow, Some(pages)),
-                    expected,
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn default_timeout_for_other_workflows_is_unchanged() {
-        for workflow in [WorkflowKind::Ocr, WorkflowKind::Render] {
-            for pages in [41, 89, 500] {
-                assert_eq!(
-                    effective_worker_timeout_secs(1800, Some(120), &workflow, Some(pages)),
-                    1800,
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn legacy_request_timeout_fallback_and_page_scaling_exact_boundaries() {
-        // Legacy request timeout fallback applies strictly on [60, 300].
-        assert_eq!(
-            effective_worker_timeout_secs(59, Some(59), &WorkflowKind::Book, Some(89)),
-            59,
-        );
-        assert_eq!(
-            effective_worker_timeout_secs(60, Some(60), &WorkflowKind::Book, Some(89)),
-            4005,
-        );
-        assert_eq!(
-            effective_worker_timeout_secs(300, Some(300), &WorkflowKind::Book, Some(89)),
-            4005,
-        );
-        assert_eq!(
-            effective_worker_timeout_secs(301, Some(301), &WorkflowKind::Book, Some(89)),
-            301,
-        );
-
-        // Page scaling boundaries: 40 -> 1800, 41 -> 1845, 319 -> 14355, 320 -> 14400, 321 -> 14400.
-        for (pages, expected) in [
-            (40, 1800),
-            (41, 1845),
-            (319, 14_355),
-            (320, 14_400),
-            (321, 14_400),
+    fn default_timeout_scales_at_each_stage_floor_and_cap() {
+        for (stage, floor_pages, rate, long_book, cap) in [
+            (BookOrTranslate, 40, 45, 52_605, 86_400),
+            (NormalizeOcr, 900, 2, 2338, 7200),
+            (LocalCommandOcr, 120, 15, 17_535, 28_800),
+            (Render, 120, 15, 17_535, 28_800),
         ] {
-            assert_eq!(
-                effective_worker_timeout_secs(1800, Some(120), &WorkflowKind::Book, Some(pages)),
-                expected,
-                "pages={pages}"
-            );
+            let cap_pages = (cap / rate) as u32;
+            for (pages, expected) in [
+                (floor_pages, 1800),
+                (floor_pages + 1, 1800 + rate),
+                (1169, long_book),
+                (cap_pages - 1, cap - rate),
+                (cap_pages, cap),
+                (cap_pages + 1, cap),
+                (u32::MAX, cap),
+            ] {
+                assert_eq!(
+                    effective_worker_timeout_secs(1800, Some(120), stage, Some(pages)),
+                    expected,
+                    "{stage:?}, pages={pages}"
+                );
+            }
         }
     }
 }

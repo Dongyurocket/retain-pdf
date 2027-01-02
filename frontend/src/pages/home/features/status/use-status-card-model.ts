@@ -11,6 +11,7 @@ import { useLottieStageAnimation } from "./useLottieStageAnimation.js";
 import { STATUS_CARD_IDS } from "./status-card-dom-ids.js";
 import { createPrefixedStatusCardIds, type StatusCardIds } from "./status-card-ids-context.js";
 import { mergeSnapshotWithFallback, type StatusCardFallbackItem } from "./merge-snapshot-with-fallback.js";
+import { isJobOcrNoCache } from "./StageRetryTools.jsx";
 import type {
   StatusCardSnapshot,
   StatusCardStageProgress,
@@ -221,6 +222,7 @@ function stableSnapshotKey(snapshot: StatusCardSnapshot | null | undefined): str
     job?.updated_at || "",
     job?.timestamps?.started_at || "",
     job?.timestamps?.finished_at || "",
+    isJobOcrNoCache(job),
     Object.keys(snapshot.stageRetryActions || {}),
     Object.keys(snapshot.stageProgressByKey || {}),
   ]);

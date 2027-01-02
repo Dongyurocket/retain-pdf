@@ -659,3 +659,88 @@ async fn failed_uploads_leave_no_orphan_directories() {
             .collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn creation_entrypoints_share_flag_and_subset_dual_range_validation() {
+    let mut state = test_state("long-admission");
+    state.db.init().unwrap();
+    let mut upload = seed_upload(&state, "long-upload");
+    upload.page_count = 1169;
+    upload.bytes = 300 * 1024 * 1024;
+    state.db.save_upload(&upload).unwrap();
+    for enabled in [false, true] {
+        // AppState also shares the config with its runtime, so use a fresh Arc.
+        let mut config = (*state.config).clone();
+        config.provider_runtime.paddle.over_999_chunking_enabled = enabled;
+        state.config = Arc::new(config);
+        for workflow in [
+            WorkflowKind::Book,
+            WorkflowKind::Translate,
+            WorkflowKind::Ocr,
+        ] {
+            let mut input = base_translation_input(workflow.clone());
+            input.source.upload_id = upload.upload_id.clone();
+            let build = |input: &CreateJobInput| {
+                if workflow == WorkflowKind::Ocr {
+                    build_ocr_job_snapshot(&snapshot_context(&state), input, Some(&upload))
+                } else {
+                    build_translation_job_snapshot(&snapshot_context(&state), input)
+                }
+            };
+            assert_eq!(build(&input).is_ok(), enabled);
+            input.ocr.page_ranges = "501-1000".into();
+            input.translation.start_page = 10;
+            input.translation.end_page = 19;
+            let job = build(&input).unwrap();
+            assert_eq!(job.request_payload.translation.start_page, 10);
+            assert_eq!(job.request_payload.translation.end_page, 19);
+            assert_eq!(job.request_payload.original_page_ranges, "501-1000");
+            input.translation.start_page = 501;
+            assert!(build(&input).unwrap_err().to_string().contains("0..499"));
+        }
+    }
+}
+
+#[test]
+fn artifact_reuse_preserves_explicit_translation_range_without_ocr_admission() {
+    let state = test_state("artifact-dual-range");
+    state.db.init().unwrap();
+    seed_ocr_checkpoint_source_job(&state, "ocr-source-job");
+    for workflow in [WorkflowKind::Book, WorkflowKind::Translate] {
+        let mut input = base_translation_input(workflow);
+        input.source.artifact_job_id = "ocr-source-job".into();
+        input.ocr.page_ranges = "501-1000".into();
+        input.translation.start_page = 10;
+        input.translation.end_page = 19;
+        let job = build_translation_job_snapshot(&snapshot_context(&state), &input).unwrap();
+        assert_eq!(job.request_payload.translation.start_page, 10);
+        assert_eq!(job.request_payload.translation.end_page, 19);
+    }
+}
+
+#[tokio::test]
+async fn bundle_translate_checks_the_same_local_chunk_policy() {
+    let mut state = test_state("bundle-translate-limit");
+    state.db.init().unwrap();
+    let mut config = (*state.config).clone();
+    config.provider_limits.paddle_max_bytes = 1;
+    state.config = Arc::new(config);
+    let deps = super::context::BundleBuildDeps {
+        submit: submit_context(&state),
+    };
+    let input = base_translation_input(WorkflowKind::Translate);
+    let make_upload = || UploadedPdfInput {
+        filename: "input.pdf".into(),
+        bytes: build_test_pdf_bytes(),
+        developer_mode: false,
+    };
+    let job = create_translation_bundle_job(&deps, input.clone(), make_upload())
+        .await
+        .unwrap();
+    assert_eq!(job.workflow, WorkflowKind::Translate);
+    let mut custom = input;
+    custom.ocr.paddle_api_url = "https://custom.invalid".into();
+    assert!(create_translation_bundle_job(&deps, custom, make_upload())
+        .await
+        .is_err());
+}

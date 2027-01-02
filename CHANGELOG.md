@@ -6,6 +6,35 @@
 
 ## [Unreleased]
 
+## [lite-v1.3.0] - 2027-01-02
+
+### 突破 PaddleOCR 999 页限制与超长文档全链路加固
+
+- **突破 PaddleOCR 999 页硬拦截与统一自动分片准入**：
+  - 新增纯数值共享页码解析模块 `PageSelection`（支持 `all`、区间去重排序与越界/逆序拦截）与统一 `PaddleSubmissionPolicy`，官方默认 Paddle 本地上传的 `Book`、`Translate`、独立 `Ocr` 以及指定 `page_ranges` 全部支持有界自动分片（默认 `20 页/片`、`50 MiB/片`），默认开启统一开关 `RUST_API_PADDLE_OVER_999_CHUNKING_ENABLED=true`。
+  - 修复 `validate_upload_limit` 在 `max_pages=0` 时反向拒绝所有 PDF 的缺陷，并修正 `env_bool` 对空值/非法布尔环境变量的默认回退；明确拒绝 Paddle 远程链接 + `page_ranges`；保留全局上传限制独立生效与自定义 `RUST_API_PADDLE_BASE_URL` 非分片边界。
+  - **根治详情页选页二次裁剪**：文献库详情页勾选「指定页码范围」后仅提交 `ocr.page_ranges`，不再叠加 1-based `translation.start_page/end_page`；后端在创建阶段（消耗 OCR 额度前）统一校验显式翻译范围对有效页数的合法性，同时完整保留合法 MCP 双范围与 `artifact_job_id` 复用语义。
+- **单进程 PyMuPDF 批量切片、严格流式合并与确定性 ID 重映射**：
+  - 通过 `worker_command` 契约接入单进程 PyMuPDF 批量切片器（`run_split_paddle_chunks.py` / `paddle_chunk_splitter.py`），单次打开源 PDF 流式写出分片并原子发布 `chunks.manifest.json`（支持递归二分、尾注预留字节、旧区间复用、超时/取消终止与 Windows 非 ASCII 路径），替代原先同步逐片重复加载 `lopdf`。
+  - 严格校验 `returned == expected_pages` 及 4 条独立总页数/分片数不变量（拒绝少页、多页与末片缺失）；以按分片顺序确定的双命名空间 `(chunk_index, orig_id) -> new_id` 映射替代 `start_page * 1000` 偏移（保留 `null`/`-1` 哨兵）；改为逐片流式写入 `ocr/result.json` 与一次性发布 `md/full.md`（结构化重写 HTML/Markdown 图片引用，不误伤正文；图片按 `(local_page_index, raw_image_key)` 隔离并以并发 4、30s 超时、50 MiB 上限与 SSRF 防护下载）。
+- **跨作业内容寻址分片缓存、精准重试与额度保护**：
+  - 在 `DATA_ROOT/cache/paddle_ocr_chunks/v1/<scope>/` 实现 7 元规范化缓存、`ocr_ready` → `assets_ready` → `complete` 两阶段落盘校验、进程内 Singleflight 去重、活跃租约保护与后台 TTL/LRU 清理；支持通过 `artifacts.ocr_job_id` 定位原 OCR 子作业实际区间计划，在跨任务/跨重启普通重试时零重复扣费复用已完成分片；多 API Key 无用户隔离时自动隔离为作业私有暂存并同步声明 `supports_resume=false`。
+  - 修复 `HTTP 400 + code=10010` 与 `HTTP 429`（含整数秒与 RFC 2822 `Retry-After`）重试短路问题，超过最大退避预算停止早重提；将单文件 submit/poll/download 重试预算彻底分离，轮询与 JSONL 下载失败均优先重试原任务/原 URL 杜绝重复扣费；遇 `12001` 额度耗尽时在持有并发许可期内立即设置全局止损标志阻止排队分片提交，并在 Book/Translate 父任务终态完整保留已保存页数与恢复提示；普通 OCR 重试自动清除上一次强制重跑遗留的 `no_cache` / `force_full_reprocess` / `bypass_cache`。
+  - 全局分片进度改为状态求和与高水位单调递增；取消监听接入 RAII `AbortOnDrop`，并在最终流式合并与 Markdown 发布阶段逐片检查取消。
+- **超长文档下游渲染防崩、阶段化超时与前端能力协商**：
+  - **修复 Windows Typst ≥600 页栈溢出崩溃（`0xC00000FD`）**：将 `source_pages.py` 与 `emitter.py` 的逐页顶层 `#set page(...)` + `#pagebreak()` 改为平铺 `#page(...)[...]` 块（1169 页编译从崩溃降为 0.31s–0.75s），并修复 `pipeline_shared/events.py` `ContextVar` 跨作用域状态泄漏及 `inspect_translation_repair_candidates.py` 四位数页码数值排序。
+  - `GET /api/v1/capabilities` 向后兼容新增 `auto_chunking` 细化能力对象；前端落实新旧前后端四象限兼容、文献库入库与 OCR 引擎限制分离、详情页超长文档非阻断提示条以及普通重试（条件复用）/强制重跑清晰文案区分；按实际处理页数与 worker 阶段扩展默认超时预算（Book/Translate 最高 24h、独立 Render 最高 8h、NormalizeOcr 最高 2h）并新增 600s 无进展停滞诊断日志。
+
+### 验证
+
+- **全栈自动化门禁（3,398 passed, 0 failed）**：
+  - **Rust 后端**：`cargo build` 0 警告、`cargo test` **650 passed, 0 failed**（含 1169 页 59 片端到端、117 片第 80 片 `12001` 跨重启恢复、3 并发止损竞态、`11,690 items` `reader_regions` 314.6 ms / 4.06 MiB 基准与多 API Key 边界测试）、`check_architecture.py` 通过。
+  - **Python 流水线与 MCP**：`run_python_tests.py` **1,731 passed, 2 skipped, 0 failed**（含 1169 页中文路径 PyMuPDF 切片 0.469s / 1.49 MB 峰值堆内存、1169 页真实 `normalize_pipeline` → 翻译 → Typst `overlay`/`typst` 渲染与 501–1000 双语 500 页全链路回归）、`check_pipeline_architecture.py`、`sync_python_requirements.py --check` 与 MCP Python **22 passed** 全部通过。
+  - **前端与桌面端**：`frontend` `typecheck` 0 错误、`build` 通过、全量单测 **932 passed, 0 failed**；`desktop` `verify-frontend-sync` 与单测 **63 passed, 0 failed**；Docker `entrypoint-app.sh` Linux 语法校验通过；Codex（Medium）两轮独立源码审计与终验签收 `PASS`。
+- **说明**：上述验证基于本地合成 1169 页 PDF 与离线 mock OCR/LLM 服务；Windows 安装包内置 Python 3.11 实机运行、Linux Docker 容器全链路与真实 Paddle 线上配额/跨日续跑随本次 Release 产物交付后在真实环境进一步复核。
+
+[lite-v1.3.0]: https://github.com/Dongyurocket/retain-pdf/releases/tag/lite-v1.3.0
+
 ## [lite-v1.2.1] - 2027-01-02
 
 ### 实测体验热修与 PaddleOCR 瞬态容错增强

@@ -32,6 +32,11 @@ pub(super) fn build_retry_request(
         .retain(|key, _| !server_owned.contains(key));
     match stage {
         RetryStageKind::Ocr => {
+            if !force_full_reprocess {
+                request.ocr.no_cache = false;
+                request.ocr.options.remove("force_full_reprocess");
+                request.translation.options.remove("bypass_cache");
+            }
             if !source_job.request_payload.original_page_ranges.is_empty() {
                 request.ocr.page_ranges.clone_from(&source_job.request_payload.original_page_ranges);
             }
@@ -165,5 +170,26 @@ mod tests {
             request.translation.options.get("bypass_cache"),
             Some(&serde_json::Value::Bool(true))
         );
+    }
+
+    #[test]
+    fn normal_ocr_retry_resets_forced_no_cache_and_translation_bypass() {
+        let mut input = CreateJobInput::default();
+        input.workflow = WorkflowKind::Book;
+        input.source.source_url = "https://example.test/source.pdf".into();
+        input.ocr.no_cache = true;
+        input
+            .ocr
+            .options
+            .insert("force_full_reprocess".into(), serde_json::json!(true));
+        input
+            .translation
+            .options
+            .insert("bypass_cache".into(), serde_json::json!(true));
+        let source = JobSnapshot::new("job-normal-rerun-source".into(), input, vec![]);
+        let request = build_retry_request(&source, &RetryStageKind::Ocr, false).unwrap();
+        assert!(!request.ocr.no_cache);
+        assert!(!request.ocr.options.contains_key("force_full_reprocess"));
+        assert!(!request.translation.options.contains_key("bypass_cache"));
     }
 }

@@ -25,6 +25,7 @@ mkdir -p \
   "$RUST_API_DATA_ROOT/uploads" \
   "$RUST_API_DATA_ROOT/downloads" \
   "$RUST_API_DATA_ROOT/db" \
+  "$RUST_API_DATA_ROOT/cache/paddle_ocr_chunks" \
   "$RUST_API_OUTPUT_ROOT" \
   "$TYPST_PACKAGE_CACHE_PATH"
 

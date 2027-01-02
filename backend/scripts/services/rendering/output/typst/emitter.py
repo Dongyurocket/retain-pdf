@@ -33,7 +33,9 @@ def build_typst_source_from_page_specs(
     precleaned_pages = precleaned_background_page_indices or frozenset()
     total_pages = len(page_specs)
     for page_offset, spec in enumerate(page_specs):
-        lines.append(f"#set page(width: {spec.page_width_pt}pt, height: {spec.page_height_pt}pt, margin: 0pt, fill: none)")
+        # Emit flat sibling #page(...)[...] elements rather than top-level #set page(...) + #pagebreak()
+        # so multi-hundred-page books do not build an N-deep StyledElem recursion chain in Typst.
+        lines.append(f"#page(width: {spec.page_width_pt}pt, height: {spec.page_height_pt}pt, margin: 0pt, fill: none)[")
         lines.append(
             f'#place(top + left, dx: 0pt, dy: 0pt, image("{source_rel}", page: {spec.page_index + 1}, width: {spec.page_width_pt}pt))'
         )
@@ -52,8 +54,7 @@ def build_typst_source_from_page_specs(
                     suppress_cover_fill=page_precleaned and not is_cover_fallback,
                 )
             )
-        if page_offset + 1 < len(page_specs):
-            lines.append("#pagebreak()")
+        lines.append("]")
         emit_render_page_progress(
             current=page_offset + 1,
             total=total_pages,

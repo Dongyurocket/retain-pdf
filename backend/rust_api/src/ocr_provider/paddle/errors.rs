@@ -220,7 +220,13 @@ impl PaddleProviderError {
             .filter(|value| !value.trim().is_empty())
             .map(|value| format!(" trace_id={value}"))
             .unwrap_or_default();
-        format!("{prefix}: {message}{trace_suffix}")
+        let retry_suffix = self
+            .info
+            .retry_after_secs
+            .filter(|seconds| *seconds > 120)
+            .map(|seconds| format!(" 上游要求等待 {seconds}s，超过本地最大退避预算，已停止自动重试"))
+            .unwrap_or_default();
+        format!("{prefix}: {message}{trace_suffix}{retry_suffix}")
     }
 
     fn new(
@@ -245,8 +251,14 @@ impl PaddleProviderError {
                     .filter(|value| !value.is_empty())
                     .map(str::to_string),
                 http_status: None,
+                retry_after_secs: None,
             },
         }
+    }
+
+    pub fn with_retry_after_secs(mut self, seconds: Option<u64>) -> Self {
+        self.info.retry_after_secs = seconds;
+        self
     }
 
     fn with_http_status(mut self, http_status: u16) -> Self {

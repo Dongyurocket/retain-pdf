@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils";
 import { BookTranslateProgressPanel } from "./BookTranslateProgressPanel.jsx";
 import { BookTranslateLaunchForm } from "./BookTranslateLaunchForm.jsx";
 import type { LibraryCardItem } from "../../types.js";
+import type { ResolvedOcrUploadLimits } from "../../../../composition/external.js";
 
 export type BookTranslationWorkflowPanelProps = {
   item?: LibraryCardItem;
@@ -27,6 +28,7 @@ export type BookTranslationWorkflowPanelProps = {
   startPage: string | number;
   endPage: string | number;
   pageCount?: number;
+  ocrLimits?: Partial<ResolvedOcrUploadLimits>;
   busy?: string;
   error?: string;
   onRangeOnChange: (value: boolean) => void;
@@ -52,6 +54,7 @@ export function BookTranslationWorkflowPanel({
   startPage,
   endPage,
   pageCount,
+  ocrLimits,
   busy = "",
   error = "",
   onRangeOnChange,
@@ -102,6 +105,7 @@ export function BookTranslationWorkflowPanel({
         startPage={startPage}
         endPage={endPage}
         pageCount={pageCount}
+        ocrLimits={ocrLimits}
         busy={busy}
         error={error}
         onRangeOnChange={onRangeOnChange}

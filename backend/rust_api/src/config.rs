@@ -105,6 +105,7 @@ pub struct JobSnapshotRuntimeConfig<'a> {
     pub output_root: &'a Path,
     pub worker_command: WorkerCommandRuntimeConfig<'a>,
     pub provider_limits: &'a ProviderLimitsConfig,
+    pub paddle_runtime: &'a PaddleRuntimeConfig,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -157,6 +158,7 @@ impl AppConfig {
             output_root: &self.output_root,
             worker_command: self.worker_command_runtime(),
             provider_limits: &self.provider_limits,
+            paddle_runtime: &self.provider_runtime.paddle,
         }
     }
 

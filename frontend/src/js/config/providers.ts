@@ -220,6 +220,12 @@ export function normalizeOcrOptions(provider, options = {}): Record<string, OcrO
       }
     }
   }
+  if (provider === "paddle" && typeof (source as Record<string, unknown>).transport === "string") {
+    const transport = `${(source as Record<string, unknown>).transport}`.trim();
+    if (/^[a-z][a-z0-9_-]*$/i.test(transport)) {
+      normalized.transport = transport;
+    }
+  }
   return normalized;
 }
 

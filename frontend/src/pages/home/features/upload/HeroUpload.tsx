@@ -121,10 +121,16 @@ function TranslationBudgetNote({ budget }) {
 }
 
 export function HeroUpload() {
-  const limits = useOcrUploadLimits();
   const services = useHomeServices();
   const upload = useStoreSnapshot(services.stores.uploadView);
   const workflow = useStoreSnapshot(services.stores.workflowView);
+  const rawStart = `${upload.pageRangeStart || ""}`.trim();
+  const rawEnd = `${upload.pageRangeEnd || ""}`.trim();
+  const hasPageRanges = Boolean(
+    (rawStart && rawStart.toLowerCase() !== "all")
+    || (rawEnd && rawEnd.toLowerCase() !== "all"),
+  );
+  const limits = useOcrUploadLimits({ hasPageRanges });
   const [dragOver, setDragOver] = useState(false);
 
   const fileInputRef = useCallback((node) => {

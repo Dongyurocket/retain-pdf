@@ -14,7 +14,7 @@ export {
   savePersistedDesktopConfig,
   restartDesktopBackend,
 } from "../../../js/config/desktop-persistence.js";
-export type { Capabilities } from "../../../js/api/capabilities.js";
+export type { Capabilities, OcrAutoChunkingCapabilities } from "../../../js/api/capabilities.js";
 export {
   RENDER_DEFAULTS, normalizeRenderConfig, TRANSLATION_OPTIONS_DEFAULTS, normalizeTranslationOptions,
 } from "../../../js/config/capability-options.js";
@@ -456,7 +456,12 @@ export { fetchOcrProviders } from "../../../js/api/providers.js";
 export { buildJobArtifactUrl, fetchJobSideBySide, fetchJobBundle, fetchJobNormalizedDocument,
   fetchJobNormalizationReport } from "../../../js/api/jobs-artifacts.js";
 export { PADDLE_ADVANCED_OPTIONS, PADDLE_VL18_OPTIONS, PADDLE_THRESHOLD_OPTIONS, MINERU_ADVANCED_OPTIONS } from "../../../js/config/providers.js";
-export { resolveOcrUploadLimits } from "../../../js/config/upload-limits.js";
+export {
+  resolveOcrUploadLimits,
+  isOfficialOrEmptyPaddleUrl,
+  type OcrUploadLimitsContext,
+  type ResolvedOcrUploadLimits,
+} from "../../../js/config/upload-limits.js";
 
 export { downloadJobArtifact } from "../../../js/features/artifact-downloads/job-export.js";
 

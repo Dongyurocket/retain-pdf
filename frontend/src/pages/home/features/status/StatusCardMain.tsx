@@ -151,7 +151,7 @@ export function StatusCardMain({
                 />
                 <ProgressBlock renderOptions={renderOptions} />
               </div>
-              <StageRetry selectedStageKey={selectedForFlow} action={display.retryAction} />
+              <StageRetry selectedStageKey={selectedForFlow} action={display.retryAction} job={snapshot.job} />
             </section>
 
             {showResultActions ? (

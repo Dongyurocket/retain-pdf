@@ -147,10 +147,21 @@ export function createWorkflowAndUpload({
     apiPrefix: API_PREFIX,
     frontMaxBytes: FRONT_MAX_BYTES,
     frontMaxPageCount: FRONT_MAX_PAGE_COUNT,
-    getUploadLimits: async () => resolveOcrUploadLimits(
-      credentialsStatePort.getCredentials()?.ocrProvider || defaultOcrProvider(),
-      await fetchCapabilities().catch(() => null),
-    ),
+    getUploadLimits: async () => {
+      const credentials = credentialsStatePort.getCredentials();
+      const provider = credentials?.ocrProvider || defaultOcrProvider();
+      const paddleApiUrl = `${credentials?.ocrOptions?.paddle?.paddleApiUrl ?? ""}`.trim()
+        || `${defaultPaddleApiUrl?.() || ""}`.trim();
+      const transport = `${credentials?.ocrOptions?.paddle?.transport ?? ""}`.trim();
+      const workflow = workflowFeature.currentWorkflow();
+      const rawPageRanges = `${features.uploadFeature?.currentPageRanges?.() || uploadStatePort.getSnapshot()?.appliedPageRange || ""}`.trim();
+      const hasPageRanges = Boolean(rawPageRanges) && rawPageRanges.toLowerCase() !== "all";
+      const caps = await fetchCapabilities().catch(() => null);
+      return {
+        ...resolveOcrUploadLimits(provider, caps, { workflow, paddleApiUrl, transport, hasPageRanges }),
+        allowLibraryIngestOverLimit: true,
+      };
+    },
     countPdfPages,
     defaultFileLabel: DEFAULT_FILE_LABEL,
     collectUploadFormData,

@@ -24,6 +24,23 @@ def _ensure_package_imports_available() -> None:
 _ensure_package_imports_available()
 
 
+@pytest.fixture(scope="session")
+def long_document_1169_pdf(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Lightweight searchable book shared by split and downstream regressions."""
+    import fitz
+
+    root = tmp_path_factory.mktemp("long_document") / "测试教材_1169页"
+    root.mkdir()
+    path = root / "source.pdf"
+    with fitz.open() as document:
+        for page_number in range(1, 1170):
+            page = document.new_page(width=300, height=400)
+            page.insert_text((20, 40), f"SOURCE_PAGE_{page_number:04d}")
+        document.set_metadata({"title": "Synthetic 1169-page book", "author": "test"})
+        document.save(path)
+    return path
+
+
 @pytest.fixture(autouse=True)
 def restore_pipeline_configuration():
     """Restore process settings changed by stage entrypoint tests."""

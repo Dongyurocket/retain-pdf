@@ -21,6 +21,16 @@ pub const OFFICIAL_PADDLE_API_URL: &str = "https://paddleocr.aistudio-app.com";
 pub const PADDLE_CHUNK_POLICY_OPTION_KEY: &str = "paddle_chunk_policy";
 pub const PADDLE_CHUNK_POLICY_BOUNDED_LOCAL: &str = "bounded_local_chunks";
 pub const PADDLE_CHUNK_POLICY_SINGLE_UPLOAD: &str = "single_upload";
+pub const PADDLE_NO_CACHE_SUFFIX_BYTES: u64 =
+    "\n% retain-pdf no-cache bust 0000000000-00000000000000000000000000000000\n".len() as u64;
+
+pub fn paddle_upload_bytes(pdf_bytes: u64, no_cache: bool) -> u64 {
+    if no_cache {
+        pdf_bytes.saturating_add(PADDLE_NO_CACHE_SUFFIX_BYTES)
+    } else {
+        pdf_bytes
+    }
+}
 
 /// Treats the official AIStudio default domain (ignoring surrounding whitespace,
 /// ASCII case, and trailing slashes) identically to an empty `paddle_api_url`,
@@ -31,37 +41,80 @@ pub fn is_default_or_empty_paddle_api_url(raw: &str) -> bool {
     normalized.is_empty() || normalized.eq_ignore_ascii_case(OFFICIAL_PADDLE_API_URL)
 }
 
-/// Shared eligibility rule for bounded local Paddle chunked upload so validation,
-/// parent->child OCR handoff, and transport enforce the exact same decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaddleSubmissionPolicy {
+    BoundedLocalChunks,
+    SingleUpload,
+}
+
+pub fn resolve_paddle_submission_policy(
+    workflow: &WorkflowKind,
+    source_url: &str,
+    paddle_api_url: &str,
+    options: &BTreeMap<String, Value>,
+) -> PaddleSubmissionPolicy {
+    resolve_paddle_submission_policy_for_base_url(
+        workflow,
+        source_url,
+        paddle_api_url,
+        OFFICIAL_PADDLE_API_URL,
+        options,
+    )
+}
+
+pub fn effective_paddle_api_url<'a>(request_url: &'a str, default_base_url: &'a str) -> &'a str {
+    let request_url = request_url.trim();
+    if request_url.is_empty() {
+        default_base_url.trim()
+    } else {
+        request_url
+    }
+}
+
+pub fn resolve_paddle_submission_policy_for_base_url(
+    workflow: &WorkflowKind,
+    source_url: &str,
+    paddle_api_url: &str,
+    default_base_url: &str,
+    options: &BTreeMap<String, Value>,
+) -> PaddleSubmissionPolicy {
+    let option_is = |key: &str, expected: &str| {
+        options
+            .get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case(expected))
+    };
+    if source_url.trim().is_empty()
+        && is_default_or_empty_paddle_api_url(effective_paddle_api_url(
+            paddle_api_url,
+            default_base_url,
+        ))
+        && !option_is("transport", "official_cli")
+        && matches!(
+            workflow,
+            WorkflowKind::Book | WorkflowKind::Translate | WorkflowKind::Ocr
+        )
+        && !option_is(
+            PADDLE_CHUNK_POLICY_OPTION_KEY,
+            PADDLE_CHUNK_POLICY_SINGLE_UPLOAD,
+        )
+    {
+        PaddleSubmissionPolicy::BoundedLocalChunks
+    } else {
+        PaddleSubmissionPolicy::SingleUpload
+    }
+}
+
 pub fn is_paddle_local_chunking_eligible(
     workflow: &WorkflowKind,
     source_url: &str,
-    page_ranges: &str,
+    _page_ranges: &str,
     paddle_api_url: &str,
     options: &BTreeMap<String, Value>,
-    ocr_then_translation: bool,
+    _ocr_then_translation: bool,
 ) -> bool {
-    let official_cli = options
-        .get("transport")
-        .and_then(Value::as_str)
-        .is_some_and(|transport| transport.trim().eq_ignore_ascii_case("official_cli"));
-    let explicit_policy = options
-        .get(PADDLE_CHUNK_POLICY_OPTION_KEY)
-        .and_then(Value::as_str)
-        .map(str::trim);
-    let workflow_allowed = match explicit_policy {
-        Some(PADDLE_CHUNK_POLICY_BOUNDED_LOCAL) => true,
-        Some(PADDLE_CHUNK_POLICY_SINGLE_UPLOAD) => false,
-        _ => {
-            ocr_then_translation
-                && matches!(workflow, WorkflowKind::Book | WorkflowKind::Translate)
-        }
-    };
-    workflow_allowed
-        && source_url.trim().is_empty()
-        && page_ranges.trim().is_empty()
-        && is_default_or_empty_paddle_api_url(paddle_api_url)
-        && !official_cli
+    resolve_paddle_submission_policy(workflow, source_url, paddle_api_url, options)
+        == PaddleSubmissionPolicy::BoundedLocalChunks
 }
 
 #[derive(Debug, Clone)]
@@ -269,6 +322,7 @@ impl PaddleClient {
                     .send()
             })
             .await?;
+        let retry_after = retry_after_secs(&response);
         let status = response.status();
         let bytes = response.bytes().await.map_err(|err| {
             anyhow::Error::new(PaddleProviderError::request_failed("probe", &err, None))
@@ -284,13 +338,16 @@ impl PaddleClient {
         }
 
         if !status.is_success() {
-            return Err(anyhow::Error::new(PaddleProviderError::http_status(
-                "probe",
-                status,
-                &body_text,
-                trace_id.as_deref(),
-                None,
-            )));
+            return Err(anyhow::Error::new(
+                PaddleProviderError::http_status(
+                    "probe",
+                    status,
+                    &body_text,
+                    trace_id.as_deref(),
+                    None,
+                )
+                .with_retry_after_secs(retry_after),
+            ));
         }
 
         if let Some(parsed) = envelope {
@@ -300,12 +357,15 @@ impl PaddleClient {
                     trace_id: normalize_trace_id(&parsed.log_id),
                 });
             }
-            return Err(anyhow::Error::new(PaddleProviderError::provider_error(
-                "probe",
-                parsed.error_code,
-                &parsed.error_msg,
-                normalize_trace_id(&parsed.log_id).as_deref(),
-            )));
+            return Err(anyhow::Error::new(
+                PaddleProviderError::provider_error(
+                    "probe",
+                    parsed.error_code,
+                    &parsed.error_msg,
+                    normalize_trace_id(&parsed.log_id).as_deref(),
+                )
+                .with_retry_after_secs(retry_after),
+            ));
         }
 
         Err(anyhow::Error::new(PaddleProviderError::invalid_response(
@@ -316,28 +376,31 @@ impl PaddleClient {
     }
 
     pub async fn download_jsonl_result(&self, jsonl_url: &str) -> Result<PaddleResultPayload> {
-        let text = self
+        let response = self
             .send_with_retry("download", || {
                 self.http
                     .get(jsonl_url)
                     .timeout(Duration::from_secs(self.runtime.download_timeout_secs))
                     .send()
             })
-            .await?
-            .error_for_status()
-            .map_err(|err| {
-                let status = err.status().map(|value| value.as_u16());
-                anyhow::Error::new(PaddleProviderError::result_download_failed(
-                    format!("Paddle download jsonl returned error status: {err}"),
-                    None,
+            .await?;
+        let retry_after = retry_after_secs(&response);
+        let status = response.status();
+        let text = response.text().await.map_err(|err| {
+            anyhow::Error::new(PaddleProviderError::request_failed("download", &err, None))
+        })?;
+        if !status.is_success() {
+            return Err(anyhow::Error::new(
+                PaddleProviderError::http_status(
+                    "download",
                     status,
-                ))
-            })?
-            .text()
-            .await
-            .map_err(|err| {
-                anyhow::Error::new(PaddleProviderError::request_failed("download", &err, None))
-            })?;
+                    &text,
+                    None,
+                    Some("Paddle download jsonl returned error status"),
+                )
+                .with_retry_after_secs(retry_after),
+            ));
+        }
         let payload = combine_jsonl_payload(&text)?;
         Ok(PaddleResultPayload { payload })
     }
@@ -417,18 +480,46 @@ async fn parse_json_response<T: serde::de::DeserializeOwned>(
     stage: &'static str,
     response: reqwest::Response,
 ) -> Result<T> {
+    let retry_after = retry_after_secs(&response);
     let status = response.status();
     let bytes = response.bytes().await.map_err(|err| {
         anyhow::Error::new(PaddleProviderError::request_failed(stage, &err, None))
     })?;
     if !status.is_success() {
-        return Err(anyhow::Error::new(PaddleProviderError::http_status(
-            stage,
-            status,
-            &String::from_utf8_lossy(&bytes),
-            None,
-            None,
-        )));
+        return Err(anyhow::Error::new(
+            PaddleProviderError::http_status(
+                stage,
+                status,
+                &String::from_utf8_lossy(&bytes),
+                None,
+                None,
+            )
+            .with_retry_after_secs(retry_after),
+        ));
+    }
+    if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
+        if let Some(code) = value
+            .get("errorCode")
+            .or_else(|| value.get("code"))
+            .and_then(Value::as_i64)
+            .filter(|c| *c != 0)
+        {
+            let message = value
+                .get("errorMsg")
+                .or_else(|| value.get("msg"))
+                .or_else(|| value.get("message"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let trace = value
+                .get("logId")
+                .or_else(|| value.get("traceId"))
+                .and_then(Value::as_str);
+            return Err(
+                PaddleProviderError::provider_error(stage, code, message, trace)
+                    .with_retry_after_secs(retry_after)
+                    .into(),
+            );
+        }
     }
     let envelope = serde_json::from_slice::<T>(&bytes).with_context(|| {
         format!(
@@ -580,7 +671,10 @@ mod tests {
             merged["layoutParsingResults"].as_array().map(|v| v.len()),
             Some(2)
         );
-        assert_eq!(merged["dataInfo"]["pages"].as_array().map(|v| v.len()), Some(2));
+        assert_eq!(
+            merged["dataInfo"]["pages"].as_array().map(|v| v.len()),
+            Some(2)
+        );
         assert_eq!(merged["dataInfo"]["pages"][0]["width"], 100);
         assert_eq!(merged["dataInfo"]["pages"][1]["width"], 300);
         assert_eq!(merged["_meta"]["source"], "paddle_jsonl");
@@ -648,6 +742,122 @@ mod tests {
         assert_eq!(
             normalize_model_name("paddle-ocr-vl-1.6"),
             "PaddleOCR-VL-1.6"
+        );
+    }
+}
+
+fn retry_after_secs(response: &Response) -> Option<u64> {
+    let value = response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim();
+    parse_retry_after_value(value)
+}
+
+fn parse_retry_after_value(value: &str) -> Option<u64> {
+    if let Ok(seconds) = value.parse::<u64>() {
+        return Some(seconds);
+    }
+    let date = chrono::DateTime::parse_from_rfc2822(value)
+        .ok()?
+        .with_timezone(&chrono::Utc);
+    let seconds = (date - chrono::Utc::now()).num_seconds();
+    u64::try_from(seconds.max(0)).ok()
+}
+
+#[cfg(test)]
+mod retry_after_tests {
+    use super::*;
+    use axum::{http::StatusCode, Json, Router};
+
+    #[test]
+    fn retry_after_accepts_non_negative_seconds_and_http_date() {
+        assert_eq!(parse_retry_after_value("0"), Some(0));
+        assert_eq!(parse_retry_after_value("300"), Some(300));
+        let date = (chrono::Utc::now() + chrono::Duration::seconds(45)).to_rfc2822();
+        let parsed = parse_retry_after_value(&date).expect("HTTP-date Retry-After");
+        assert!((40..=45).contains(&parsed), "parsed={parsed}");
+    }
+    #[tokio::test]
+    async fn retry_after_is_preserved_by_submit_probe_and_jsonl_download() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new().fallback(|| async {
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                [("Retry-After", "999")],
+                Json(json!({"code":10010,"msg":"HTTP 400 queue full"})),
+            )
+        });
+        let handle = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = PaddleClient::new(&base, "test").without_transport_retries();
+        let errors = [
+            client
+                .submit_remote_url(
+                    "https://example.org/file.pdf",
+                    "PaddleOCR-VL-1.6",
+                    &json!({}),
+                )
+                .await
+                .unwrap_err(),
+            client.probe_token().await.unwrap_err(),
+            client
+                .download_jsonl_result(&format!("{base}/result"))
+                .await
+                .unwrap_err(),
+        ];
+        for error in errors {
+            let provider = error.downcast_ref::<PaddleProviderError>().unwrap();
+            assert_eq!(provider.info().retry_after_secs, Some(999));
+        }
+        handle.abort();
+    }
+    #[tokio::test]
+    async fn successful_http_with_business_queue_error_preserves_retry_after() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new().fallback(|| async {
+            (
+                [("Retry-After", "7")],
+                Json(json!({"code":10010,"msg":"queue full"})),
+            )
+        });
+        let handle = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = PaddleClient::new(&base, "test");
+        let error = client.query_job("task").await.unwrap_err();
+        let info = error.downcast_ref::<PaddleProviderError>().unwrap().info();
+        assert_eq!(info.retry_after_secs, Some(7));
+        assert_eq!(
+            info.category,
+            crate::models::domain::OcrErrorCategory::QueueFull
+        );
+        handle.abort();
+    }
+}
+
+#[cfg(test)]
+mod submission_policy_tests {
+    use super::*;
+    use crate::models::domain::WorkflowKind;
+
+    #[test]
+    fn omitted_request_url_uses_custom_runtime_default_and_disables_official_chunking() {
+        let options = BTreeMap::new();
+        assert_eq!(
+            effective_paddle_api_url("  ", " https://paddle.internal/ "),
+            "https://paddle.internal/"
+        );
+        assert_eq!(
+            resolve_paddle_submission_policy_for_base_url(
+                &WorkflowKind::Book,
+                "",
+                "",
+                "https://paddle.internal",
+                &options,
+            ),
+            PaddleSubmissionPolicy::SingleUpload
         );
     }
 }

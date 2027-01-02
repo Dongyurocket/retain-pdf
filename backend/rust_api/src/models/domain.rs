@@ -16,3 +16,4 @@ pub use super::ocr::{
     OcrProviderCredentialSpec, OcrProviderDiagnostics, OcrProviderErrorInfo, OcrProviderKind,
     OcrProviderOptionSpec, OcrProviderPublicDefinition, OcrTaskHandle, OcrTaskState, OcrTaskStatus,
 };
+pub use super::page_selection::PageSelection;

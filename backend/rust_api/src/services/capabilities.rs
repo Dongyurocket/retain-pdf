@@ -8,8 +8,9 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use tokio::process::Command;
 
-use crate::config::ProviderLimitsConfig;
+use crate::config::{PaddleRuntimeConfig, ProviderLimitsConfig};
 use crate::ocr_provider::provider_public_definitions;
+use crate::ocr_provider::paddle::is_default_or_empty_paddle_api_url;
 use crate::runtime_assets::{runtime_assets_status, RuntimeAssetsView};
 
 const DEFAULT_OCR_PROVIDER: &str = "paddle";
@@ -74,9 +75,8 @@ fn desktop_credentials(env: &impl Fn(&str) -> Option<String>) -> DesktopCredenti
 }
 
 fn defaults_view(env: &impl Fn(&str) -> Option<String>) -> DefaultsView {
-    let pick = |name, fallback: &str| {
-        env_non_empty(env, name).unwrap_or_else(|| fallback.to_string())
-    };
+    let pick =
+        |name, fallback: &str| env_non_empty(env, name).unwrap_or_else(|| fallback.to_string());
     DefaultsView {
         ocr_provider: pick("RETAIN_DEFAULT_OCR_PROVIDER", DEFAULT_OCR_PROVIDER),
         translation_model: pick(
@@ -107,15 +107,19 @@ pub async fn capabilities(
     data_root: &Path,
     project_root: &Path,
     limits: &ProviderLimitsConfig,
+    paddle_runtime: &PaddleRuntimeConfig,
+    supports_chunk_resume: bool,
 ) -> CapabilitiesView {
     let mut command = probe_command(python_bin, scripts_dir, data_root);
     let probe = match tokio::time::timeout(Duration::from_secs(6), command.output()).await {
         Ok(Ok(output)) if output.status.success() => serde_json::from_slice(&output.stdout).ok(),
         _ => None,
     };
-    build_view(
+    build_view_with_resume(
         probe,
         limits,
+        paddle_runtime,
+        supports_chunk_resume,
         runtime_assets_status(data_root, Some(project_root)),
     )
 }
@@ -168,19 +172,38 @@ fn probe_command_with_pythonpath(
     command
 }
 
+#[cfg(test)]
 fn build_view(
     probe: Option<Value>,
     limits: &ProviderLimitsConfig,
+    paddle_runtime: &PaddleRuntimeConfig,
     runtime_assets: RuntimeAssetsView,
 ) -> CapabilitiesView {
-    build_view_with_env(probe, limits, runtime_assets, |name| {
-        std::env::var(name).ok()
-    })
+    build_view_with_resume(probe, limits, paddle_runtime, true, runtime_assets)
+}
+
+fn build_view_with_resume(
+    probe: Option<Value>,
+    limits: &ProviderLimitsConfig,
+    paddle_runtime: &PaddleRuntimeConfig,
+    supports_chunk_resume: bool,
+    runtime_assets: RuntimeAssetsView,
+) -> CapabilitiesView {
+    build_view_with_env(
+        probe,
+        limits,
+        paddle_runtime,
+        supports_chunk_resume,
+        runtime_assets,
+        |name| std::env::var(name).ok(),
+    )
 }
 
 fn build_view_with_env(
     probe: Option<Value>,
     limits: &ProviderLimitsConfig,
+    paddle_runtime: &PaddleRuntimeConfig,
+    supports_chunk_resume: bool,
     runtime_assets: RuntimeAssetsView,
     env: impl Fn(&str) -> Option<String>,
 ) -> CapabilitiesView {
@@ -189,16 +212,32 @@ fn build_view_with_env(
     for definition in provider_public_definitions() {
         let (max_bytes, max_pages, chunking) = match definition.key.as_str() {
             "mineru" => (limits.mineru_max_bytes, limits.mineru_max_pages, false),
-            "paddle" => (limits.paddle_max_bytes, limits.paddle_max_pages, true),
+            "paddle" => (
+                limits.paddle_max_bytes,
+                limits.paddle_max_pages,
+                is_default_or_empty_paddle_api_url(&paddle_runtime.default_base_url),
+            ),
             _ => (0, 0, false),
         };
-        providers.insert(
-            definition.key,
-            json!({
-                "max_bytes": max_bytes, "max_pages": max_pages,
-                "supports_auto_chunking": chunking,
-            }),
-        );
+        let mut provider = json!({
+            "max_bytes": max_bytes, "max_pages": max_pages,
+            "supports_auto_chunking": chunking,
+        });
+        if chunking {
+            provider["auto_chunking"] = json!({
+                "version": 1,
+                "local_upload_only": true,
+                "official_endpoint_only": true,
+                "workflows": ["book", "translate", "ocr"],
+                "supports_page_ranges": true,
+                "bypasses_max_bytes": true,
+                "bypasses_max_pages": paddle_runtime.over_999_chunking_enabled,
+                "chunk_pages": paddle_runtime.effective_chunk_pages(limits),
+                "chunk_max_bytes": paddle_runtime.effective_chunk_max_bytes(limits),
+                "supports_resume": supports_chunk_resume,
+            });
+        }
+        providers.insert(definition.key, provider);
     }
     CapabilitiesView {
         edition: "lite",
@@ -247,7 +286,14 @@ mod tests {
             assets: vec![],
         };
 
-        let empty_view = build_view_with_env(None, &ProviderLimitsConfig::default(), assets.clone(), |_| None);
+        let empty_view = build_view_with_env(
+            None,
+            &ProviderLimitsConfig::default(),
+            &PaddleRuntimeConfig::from_env(),
+            true,
+            assets.clone(),
+            |_| None,
+        );
         assert_eq!(empty_view.edition, "lite");
         assert_eq!(
             empty_view.defaults,
@@ -270,6 +316,8 @@ mod tests {
         let populated = build_view_with_env(
             None,
             &ProviderLimitsConfig::default(),
+            &PaddleRuntimeConfig::from_env(),
+            true,
             assets.clone(),
             |name| match name {
                 "RETAIN_PADDLE_API_TOKEN" => Some("secret-paddle-token".into()),
@@ -368,8 +416,12 @@ mod tests {
         assert_eq!(env[OsStr::new("PYTHONPATH")], Some(scripts.as_os_str()));
 
         let existing = std::env::join_paths([&existing_extra]).unwrap();
-        let prepended_cmd =
-            probe_command_with_pythonpath("python-custom", &scripts, &root, Some(existing.as_os_str()));
+        let prepended_cmd = probe_command_with_pythonpath(
+            "python-custom",
+            &scripts,
+            &root,
+            Some(existing.as_os_str()),
+        );
         let prepended_env: BTreeMap<_, _> = prepended_cmd.as_std().get_envs().collect();
         let paths: Vec<_> =
             std::env::split_paths(prepended_env[OsStr::new("PYTHONPATH")].unwrap()).collect();
@@ -388,7 +440,12 @@ mod tests {
             downloads_enabled: false,
             assets: vec![],
         };
-        let view = build_view(None, &limits, assets.clone());
+        let view = build_view(
+            None,
+            &limits,
+            &PaddleRuntimeConfig::from_env(),
+            assets.clone(),
+        );
         assert_eq!(view.render_engines["rpr_fit"]["available"], false);
         assert_eq!(view.render_engines["rpr_fit"]["code"], "probe_failed");
         assert!(view.render_engines["rpr_fit"]["reason"]
@@ -415,6 +472,7 @@ mod tests {
         let view = build_view(
             Some(probe),
             &ProviderLimitsConfig::default(),
+            &PaddleRuntimeConfig::from_env(),
             RuntimeAssetsView {
                 downloads_enabled: false,
                 assets: vec![],
@@ -435,6 +493,7 @@ mod tests {
         let view = build_view(
             Some(probe),
             &ProviderLimitsConfig::default(),
+            &PaddleRuntimeConfig::from_env(),
             RuntimeAssetsView {
                 downloads_enabled: false,
                 assets: vec![],
@@ -442,5 +501,61 @@ mod tests {
         );
         assert_eq!(view.ocr["scan_ocr_installed"], false);
         assert_eq!(view.ocr["scan_ocr_reason"], "python_abi_mismatch");
+    }
+
+    #[test]
+    fn paddle_auto_chunking_reflects_runtime_without_altering_single_upload_limits() {
+        let limits = ProviderLimitsConfig {
+            paddle_max_bytes: 4096,
+            paddle_max_pages: 8,
+            ..ProviderLimitsConfig::default()
+        };
+        for enabled in [false, true] {
+            let runtime = PaddleRuntimeConfig {
+                over_999_chunking_enabled: enabled,
+                chunk_pages: 20,
+                chunk_max_bytes: 8192,
+                max_input_images: 999,
+                ..PaddleRuntimeConfig::from_env()
+            };
+            let view = build_view(
+                None,
+                &limits,
+                &runtime,
+                RuntimeAssetsView {
+                    downloads_enabled: false,
+                    assets: vec![],
+                },
+            );
+            assert_eq!(
+                view.ocr["providers"]["paddle"],
+                json!({
+                    "max_pages": 8, "max_bytes": 4096, "supports_auto_chunking": true,
+                    "auto_chunking": {
+                        "version": 1, "local_upload_only": true, "official_endpoint_only": true,
+                        "workflows": ["book", "translate", "ocr"], "supports_page_ranges": true,
+                        "bypasses_max_bytes": true, "bypasses_max_pages": enabled,
+                        "chunk_pages": 8, "chunk_max_bytes": 4096, "supports_resume": true
+                    }
+                })
+            );
+            assert!(view.ocr["providers"]["mineru"]
+                .get("auto_chunking")
+                .is_none());
+        }
+        let multi_key_view = build_view_with_resume(
+            None,
+            &limits,
+            &PaddleRuntimeConfig::from_env(),
+            false,
+            RuntimeAssetsView {
+                downloads_enabled: false,
+                assets: vec![],
+            },
+        );
+        assert_eq!(
+            multi_key_view.ocr["providers"]["paddle"]["auto_chunking"]["supports_resume"],
+            false
+        );
     }
 }

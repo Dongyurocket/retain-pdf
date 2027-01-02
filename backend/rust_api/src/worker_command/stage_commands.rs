@@ -18,6 +18,15 @@ use super::stage_specs::{
 };
 
 pub(crate) enum WorkerStageCommand<'a> {
+    SplitPaddleChunks {
+        source_pdf_path: &'a Path,
+        output_dir: &'a Path,
+        manifest_path: &'a Path,
+        pages_per_chunk: u32,
+        max_chunk_bytes: u64,
+        reserve_tail_bytes: u64,
+        reuse_intervals: Option<&'a [(u32, u32)]>,
+    },
     NormalizeOcr {
         source_json_path: &'a Path,
         source_pdf_path: &'a Path,
@@ -46,6 +55,29 @@ pub(crate) fn build_worker_stage_command(
     command: WorkerStageCommand<'_>,
 ) -> Result<Vec<String>> {
     match command {
+        WorkerStageCommand::SplitPaddleChunks {
+            source_pdf_path,
+            output_dir,
+            manifest_path,
+            pages_per_chunk,
+            max_chunk_bytes,
+            reserve_tail_bytes,
+            reuse_intervals,
+        } => {
+            let spec = super::stage_specs::write_split_paddle_chunks_stage_spec(
+                job_paths,
+                source_pdf_path,
+                output_dir,
+                manifest_path,
+                pages_per_chunk,
+                max_chunk_bytes,
+                reserve_tail_bytes,
+                reuse_intervals,
+            )?;
+            Ok(super::entrypoints::split_paddle_chunks_command(
+                config, &spec,
+            ))
+        }
         WorkerStageCommand::NormalizeOcr {
             source_json_path,
             source_pdf_path,

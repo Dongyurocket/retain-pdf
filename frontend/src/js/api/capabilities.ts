@@ -4,13 +4,29 @@ import { unwrapEnvelope } from "../job/core.js";
 import { isMockMode } from "../config/runtime.js";
 import type { RuntimeAsset } from "./runtime-assets.js";
 
+export interface OcrAutoChunkingCapabilities {
+  version: number;
+  local_upload_only: boolean;
+  official_endpoint_only: boolean;
+  workflows: string[];
+  supports_page_ranges: boolean;
+  bypasses_max_bytes: boolean;
+  bypasses_max_pages: boolean;
+  chunk_pages: number;
+  chunk_max_bytes: number;
+  supports_resume: boolean;
+}
+
 export interface Capabilities {
   render_engines: { rpr_fit: {
     available: boolean; reason?: string;
     code?: string; node_ok?: boolean; node_version?: string | null; node_error_code?: string | null;
   } };
   ocr: { scan_ocr_installed: boolean; providers: Record<string, {
-    max_bytes: number; max_pages: number; supports_auto_chunking: boolean;
+    max_bytes: number;
+    max_pages: number;
+    supports_auto_chunking: boolean;
+    auto_chunking?: OcrAutoChunkingCapabilities;
   }> };
   runtime_assets: { downloads_enabled: boolean; assets: RuntimeAsset[] };
 }

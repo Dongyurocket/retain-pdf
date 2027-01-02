@@ -14,7 +14,7 @@ import type {
   StatusCardStageRetryAction,
 } from "./status-card-store.js";
 import { APP_EVENTS } from "../../composition/external.js";
-import { FullRetry, StageRetryTools } from "./StageRetryTools.jsx";
+import { FullRetry, resolveNormalOcrRetryTitle, StageRetryTools } from "./StageRetryTools.jsx";
 import { ArtifactExportPanel } from "../../../../shared/react/ArtifactExportPanel.jsx";
 import { ConfirmActionDialog } from "../../../../shared/react/ConfirmActionDialog.jsx";
 
@@ -145,8 +145,9 @@ function resolveSelectedRetry(options: {
   terminal: boolean;
   selectedFlow: string;
   stageActions: Record<string, StatusCardStageRetryAction>;
+  job?: Record<string, any> | null;
 }): { label: string; dispatchStage: string; title: string; disabled: boolean } | null {
-  const { hasJob, terminal, selectedFlow, stageActions } = options;
+  const { hasJob, terminal, selectedFlow, stageActions, job } = options;
   if (!hasJob || !terminal) return null;
   if (selectedFlow !== "ocr" && selectedFlow !== "translate" && selectedFlow !== "render") {
     return null;
@@ -160,14 +161,14 @@ function resolveSelectedRetry(options: {
     return {
       label: action.label || meta.label,
       dispatchStage: meta.dispatchStage,
-      title: action.disabledReason || meta.label,
+      title: action.disabledReason || (flowKey === "ocr" ? resolveNormalOcrRetryTitle(job) : meta.label),
       disabled: false,
     };
   }
   return {
     label: meta.label,
     dispatchStage: meta.dispatchStage,
-    title: meta.label,
+    title: flowKey === "ocr" ? resolveNormalOcrRetryTitle(job) : meta.label,
     disabled: false,
   };
 }
@@ -261,6 +262,7 @@ export function StatusCardEmbedded({
     terminal,
     selectedFlow,
     stageActions,
+    job: snapshot?.job as Record<string, any> | null | undefined,
   });
   const ocrAction = resolveStageAction(stageActions, ["ocr"]);
   const canForceRetry = Boolean(ocrAction ? ocrAction.canRetry : terminal);
@@ -268,7 +270,7 @@ export function StatusCardEmbedded({
     label: "彻底重跑",
     dispatchStage: "ocr",
     disabled: !canForceRetry,
-    title: ocrAction?.disabledReason || "忽略已有 OCR 与翻译缓存，从头重新解析与翻译",
+    title: ocrAction?.disabledReason || "",
   } : null;
   const exportUpdatedAt = `${
     (snapshot?.job as any)?.updated_at

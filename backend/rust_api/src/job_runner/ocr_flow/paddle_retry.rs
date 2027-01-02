@@ -10,6 +10,8 @@ use crate::ocr_provider::OcrErrorCategory;
 
 use super::{polling::should_stop_polling, save_ocr_job};
 
+pub(super) const MAX_RETRY_AFTER_WAIT_SECS: u64 = 120;
+
 fn status_is_transient(status: u16) -> bool {
     status == 429 || (500..600).contains(&status)
 }
@@ -79,16 +81,44 @@ pub(super) fn is_transient_paddle_task_failure(message: &str) -> bool {
 pub(super) fn should_retry_paddle_error(err: &anyhow::Error) -> bool {
     if let Some(provider) = err.downcast_ref::<PaddleProviderError>() {
         let info = provider.info();
-        // Explicit permanent causes win even if a message also mentions a 5xx.
+        if info
+            .retry_after_secs
+            .is_some_and(|seconds| seconds > MAX_RETRY_AFTER_WAIT_SECS)
+        {
+            return false;
+        }
         if matches!(
             info.category,
-            OcrErrorCategory::Unauthorized
+            OcrErrorCategory::QuotaExceeded
+                | OcrErrorCategory::Unauthorized
                 | OcrErrorCategory::PermissionDenied
                 | OcrErrorCategory::InvalidRequest
                 | OcrErrorCategory::TaskNotFound
                 | OcrErrorCategory::PollTimeout
                 | OcrErrorCategory::InvalidProviderResponse
                 | OcrErrorCategory::ResultUnpackFailed
+        ) {
+            return false;
+        }
+        if matches!(info.category, OcrErrorCategory::QueueFull) || info.http_status == Some(429) {
+            return true;
+        }
+        if info.http_status == Some(413) {
+            return false;
+        }
+        if matches!(
+            info.category,
+            OcrErrorCategory::RemoteReadTimeout | OcrErrorCategory::ServiceUnavailable
+        ) || info.http_status.is_some_and(|s| (500..600).contains(&s))
+        {
+            return true;
+        }
+        if !matches!(
+            info.category,
+            OcrErrorCategory::ProviderFailed
+                | OcrErrorCategory::HttpStatus
+                | OcrErrorCategory::ResultDownloadFailed
+                | OcrErrorCategory::Unknown
         ) {
             return false;
         }
@@ -140,11 +170,73 @@ pub(super) fn should_retry_paddle_error(err: &anyhow::Error) -> bool {
     )
 }
 
-fn retry_delay(retry: usize) -> Duration {
-    if cfg!(test) {
-        Duration::from_millis(1)
+pub(super) fn is_quota_exceeded_error(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<PaddleProviderError>()
+        .is_some_and(|e| e.info().category == OcrErrorCategory::QuotaExceeded)
+}
+
+pub(super) fn is_fatal_stop_all_error(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<PaddleProviderError>().is_some_and(|e| {
+        matches!(
+            e.info().category,
+            OcrErrorCategory::QuotaExceeded
+                | OcrErrorCategory::Unauthorized
+                | OcrErrorCategory::PermissionDenied
+                | OcrErrorCategory::InvalidRequest
+                | OcrErrorCategory::TaskNotFound
+                | OcrErrorCategory::PollTimeout
+                | OcrErrorCategory::InvalidProviderResponse
+                | OcrErrorCategory::ResultUnpackFailed
+        )
+    })
+}
+
+pub(super) fn is_queue_full_error(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<PaddleProviderError>().is_some_and(|e| {
+        e.info().category == OcrErrorCategory::QueueFull || e.info().http_status == Some(429)
+    })
+}
+
+pub(super) fn max_retries_for_paddle_error(err: &anyhow::Error, default_max: usize) -> usize {
+    if is_queue_full_error(err) {
+        4
     } else {
-        Duration::from_secs(if retry == 1 { 2 } else { 5 })
+        default_max
+    }
+}
+
+pub(super) fn paddle_retry_delay(retry: usize, err: &anyhow::Error) -> Duration {
+    let delay = compute_paddle_retry_delay_secs(retry, err);
+    if cfg!(test) {
+        return Duration::from_millis(1);
+    }
+    if err
+        .downcast_ref::<PaddleProviderError>()
+        .and_then(|e| e.info().retry_after_secs)
+        .is_some()
+    {
+        return delay;
+    }
+    let jitter = if is_queue_full_error(err) {
+        fastrand::u64(0..=1000)
+    } else {
+        fastrand::u64(0..=250)
+    };
+    delay + Duration::from_millis(jitter)
+}
+
+pub(super) fn compute_paddle_retry_delay_secs(retry: usize, err: &anyhow::Error) -> Duration {
+    if let Some(seconds) = err
+        .downcast_ref::<PaddleProviderError>()
+        .and_then(|e| e.info().retry_after_secs)
+        .filter(|seconds| *seconds <= MAX_RETRY_AFTER_WAIT_SECS)
+    {
+        return Duration::from_secs(seconds);
+    }
+    if is_queue_full_error(err) {
+        Duration::from_secs([5, 10, 20, 30][retry.saturating_sub(1).min(3)])
+    } else {
+        Duration::from_secs([2, 5, 10][retry.saturating_sub(1).min(2)])
     }
 }
 
@@ -181,7 +273,7 @@ pub(super) async fn schedule_paddle_retry(
     if should_stop_polling(deps, &job.job_id, parent_job_id).await {
         return Ok(false);
     }
-    let delay = retry_delay(retry);
+    let delay = paddle_retry_delay(retry, err);
     let reason = err
         .downcast_ref::<PaddleProviderError>()
         .map(PaddleProviderError::stage_detail)
@@ -213,4 +305,94 @@ pub(super) async fn schedule_paddle_retry(
     );
     save_ocr_job(deps, job, parent_job_id).await?;
     Ok(wait_paddle_backoff(deps, &job.job_id, parent_job_id, delay).await)
+}
+
+#[cfg(test)]
+mod contract_tests {
+    use super::*;
+    #[test]
+    fn structured_categories_win_over_http_and_message_heuristics() {
+        for status in [400, 429] {
+            let error = anyhow::Error::new(
+                PaddleProviderError::http_status(
+                    "submit",
+                    reqwest::StatusCode::from_u16(status).unwrap(),
+                    r#"{"code":10010,"msg":"HTTP 400 bad request queue full"}"#,
+                    None,
+                    None,
+                )
+                .with_retry_after_secs(Some(900)),
+            );
+            assert!(!should_retry_paddle_error(&error));
+            assert_eq!(max_retries_for_paddle_error(&error, 2), 4);
+            assert_eq!(
+                error
+                    .downcast_ref::<PaddleProviderError>()
+                    .unwrap()
+                    .info()
+                    .retry_after_secs,
+                Some(900)
+            );
+        }
+        for status in [403, 503] {
+            let error = anyhow::Error::new(PaddleProviderError::http_status(
+                "submit",
+                reqwest::StatusCode::from_u16(status).unwrap(),
+                r#"{"code":12001,"msg":"HTTP 503 quota"}"#,
+                None,
+                None,
+            ));
+            assert!(!should_retry_paddle_error(&error));
+            assert!(is_quota_exceeded_error(&error));
+            assert!(is_fatal_stop_all_error(&error));
+        }
+        let invalid = anyhow::Error::new(PaddleProviderError::http_status(
+            "submit",
+            reqwest::StatusCode::BAD_REQUEST,
+            "bad request",
+            None,
+            None,
+        ));
+        assert!(!should_retry_paddle_error(&invalid));
+    }
+
+    #[test]
+    fn retry_delay_uses_full_server_seconds_and_rejects_over_budget() {
+        let forty_five = anyhow::Error::new(
+            PaddleProviderError::http_status(
+                "download",
+                reqwest::StatusCode::TOO_MANY_REQUESTS,
+                "busy",
+                None,
+                None,
+            )
+            .with_retry_after_secs(Some(45)),
+        );
+        assert_eq!(compute_paddle_retry_delay_secs(1, &forty_five), Duration::from_secs(45));
+        assert_eq!(paddle_retry_delay(1, &forty_five), Duration::from_millis(1));
+
+        let too_long = anyhow::Error::new(
+            PaddleProviderError::http_status(
+                "download",
+                reqwest::StatusCode::TOO_MANY_REQUESTS,
+                "busy",
+                None,
+                None,
+            )
+            .with_retry_after_secs(Some(300)),
+        );
+        assert!(!should_retry_paddle_error(&too_long));
+        assert!(
+            PaddleProviderError::stage_detail(
+                too_long.downcast_ref::<PaddleProviderError>().unwrap()
+            )
+            .contains("超过本地最大退避预算")
+        );
+
+        let exponential = PaddleProviderError::provider_error("submit", 10010, "busy", None);
+        assert_eq!(
+            compute_paddle_retry_delay_secs(3, &anyhow::Error::new(exponential)),
+            Duration::from_secs(20)
+        );
+    }
 }

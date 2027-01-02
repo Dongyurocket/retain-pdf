@@ -2,8 +2,13 @@ use crate::config::ProviderLimitsConfig;
 use crate::error::AppError;
 use std::path::Path;
 
-use crate::models::domain::{OcrProviderKind, UploadRecord, SOURCE_CLEANUP_STRATEGIES};
+use crate::models::domain::{
+    OcrProviderKind, PageSelection, UploadRecord, SOURCE_CLEANUP_STRATEGIES,
+};
 use crate::models::request::CreateJobInput;
+use crate::ocr_provider::paddle::{
+    paddle_upload_bytes, resolve_paddle_submission_policy_for_base_url, PaddleSubmissionPolicy,
+};
 use crate::ocr_provider::{
     configured_provider_credential_env, is_configured_command_provider, parse_provider_kind,
     provider_display_name, provider_token, provider_token_env_name, provider_token_field_name,
@@ -328,6 +333,7 @@ pub fn validate_ocr_provider_request(input: &CreateJobInput) -> Result<(), AppEr
     }
     let provider_kind = require_supported_provider(provider)
         .map_err(|err| AppError::bad_request(err.to_string()))?;
+    validate_remote_page_ranges(input, &provider_kind)?;
     validate_provider_token(input, &provider_kind)?;
     if !input.source.source_url.trim().is_empty()
         && !(input.source.source_url.starts_with("http://")
@@ -367,63 +373,129 @@ pub fn validate_client_ocr_options(input: &CreateJobInput) -> Result<(), AppErro
     Ok(())
 }
 
-pub fn validate_mineru_upload_limits(
+fn validate_remote_page_ranges(
     input: &CreateJobInput,
-    upload: &UploadRecord,
-    limits: &ProviderLimitsConfig,
-    ocr_then_translation: bool,
+    provider: &OcrProviderKind,
 ) -> Result<(), AppError> {
-    match parse_provider_kind(&input.ocr.provider) {
-        OcrProviderKind::Mineru => {
-            validate_upload_limit(
-                upload,
-                "MinerU",
-                limits.mineru_max_bytes,
-                limits.mineru_max_pages,
-                false,
-            )?;
-        }
-        OcrProviderKind::Paddle => {
-            let chunked_upload = crate::ocr_provider::paddle::is_paddle_local_chunking_eligible(
-                &input.workflow,
-                &input.source.source_url,
-                &input.ocr.page_ranges,
-                &input.ocr.paddle_api_url,
-                &input.ocr.options,
-                ocr_then_translation,
-            );
-            validate_upload_limit(
-                upload,
-                "PaddleOCR",
-                if chunked_upload {
-                    0
-                } else {
-                    limits.paddle_max_bytes
-                },
-                limits.paddle_max_pages,
-                true,
-            )?;
-        }
-        OcrProviderKind::Local => {}
-        OcrProviderKind::Unknown => {}
+    let ranges = input.ocr.page_ranges.trim();
+    if *provider == OcrProviderKind::Paddle
+        && !input.source.source_url.trim().is_empty()
+        && !ranges.is_empty()
+        && !ranges.eq_ignore_ascii_case("all")
+    {
+        return Err(AppError::bad_request(
+            "Paddle 远程链接暂不支持指定页码范围，请上传本地 PDF",
+        ));
     }
     Ok(())
 }
 
-fn validate_upload_limit(
+pub fn validate_provider_submission_limits(
+    input: &CreateJobInput,
     upload: &UploadRecord,
+    limits: &ProviderLimitsConfig,
+    over_999_chunking_enabled: bool,
+) -> Result<(), AppError> {
+    validate_provider_submission_limits_with_default_base_url(
+        input,
+        upload,
+        limits,
+        over_999_chunking_enabled,
+        &crate::config::PaddleRuntimeConfig::from_env().default_base_url,
+    )
+}
+
+pub fn validate_provider_submission_limits_with_default_base_url(
+    input: &CreateJobInput,
+    upload: &UploadRecord,
+    limits: &ProviderLimitsConfig,
+    over_999_chunking_enabled: bool,
+    default_base_url: &str,
+) -> Result<(), AppError> {
+    let provider = parse_provider_kind(&input.ocr.provider);
+    validate_remote_page_ranges(input, &provider)?;
+    let selection = PageSelection::parse(&input.ocr.page_ranges, upload.page_count)
+        .map_err(AppError::bad_request)?;
+    let pages = selection.effective_page_count();
+    let start = input.translation.start_page;
+    let end = input.translation.end_page;
+    if input.source.source_url.trim().is_empty()
+        && (start != 0 || end >= 0)
+        && (start < 0
+            || start >= i64::from(pages)
+            || (end >= 0 && (end < start || end >= i64::from(pages))))
+    {
+        return Err(AppError::bad_request(format!(
+            "ocr.page_ranges 选取了 {pages} 页，translation.start_page/end_page ({start}/{end}) 超出子集范围或顺序错误。子集页码从 0 开始，有效范围为 0..{}",
+            pages - 1
+        )));
+    }
+
+    if provider == OcrProviderKind::Paddle
+        && resolve_paddle_submission_policy_for_base_url(
+            &input.workflow,
+            &input.source.source_url,
+            &input.ocr.paddle_api_url,
+            default_base_url,
+            &input.ocr.options,
+        ) == PaddleSubmissionPolicy::BoundedLocalChunks
+    {
+        let max_pages = if over_999_chunking_enabled {
+            0
+        } else {
+            limits.paddle_max_pages
+        };
+        return validate_upload_limit(pages, None, "PaddleOCR", 0, max_pages, true);
+    }
+
+    // The original file size says nothing about the size of a physical subset.
+    let bytes = (!selection.is_subset()).then_some(paddle_upload_bytes(upload.bytes, input.ocr.no_cache));
+    validate_single_upload_limits(&provider, pages, bytes, limits)
+}
+
+pub(crate) fn validate_single_upload_limits(
+    provider: &OcrProviderKind,
+    pages: u32,
+    bytes: Option<u64>,
+    limits: &ProviderLimitsConfig,
+) -> Result<(), AppError> {
+    match provider {
+        OcrProviderKind::Mineru => validate_upload_limit(
+            pages,
+            bytes,
+            "MinerU",
+            limits.mineru_max_bytes,
+            limits.mineru_max_pages,
+            false,
+        ),
+        OcrProviderKind::Paddle => validate_upload_limit(
+            pages,
+            bytes,
+            "PaddleOCR",
+            limits.paddle_max_bytes,
+            limits.paddle_max_pages,
+            true,
+        ),
+        OcrProviderKind::Local | OcrProviderKind::Unknown => Ok(()),
+    }
+}
+
+fn validate_upload_limit(
+    effective_pages: u32,
+    bytes: Option<u64>,
     provider_name: &str,
     max_bytes: u64,
     max_pages: u32,
     bytes_inclusive: bool,
 ) -> Result<(), AppError> {
-    let too_large = max_bytes > 0
-        && if bytes_inclusive {
-            upload.bytes > max_bytes
-        } else {
-            upload.bytes >= max_bytes
-        };
-    if too_large {
+    if let Some(bytes) = bytes.filter(|&size| {
+        max_bytes > 0
+            && if bytes_inclusive {
+                size > max_bytes
+            } else {
+                size >= max_bytes
+            }
+    }) {
         let relation = if bytes_inclusive {
             "不超过"
         } else {
@@ -432,13 +504,12 @@ fn validate_upload_limit(
         return Err(AppError::bad_request(format!(
             "{provider_name} API 限制：PDF 文件大小必须{relation} {:.0}MB；当前文件为 {:.2}MB",
             max_bytes as f64 / 1024.0 / 1024.0,
-            upload.bytes as f64 / 1024.0 / 1024.0
+            bytes as f64 / 1024.0 / 1024.0
         )));
     }
-    if upload.page_count > max_pages {
+    if max_pages > 0 && effective_pages > max_pages {
         return Err(AppError::bad_request(format!(
-            "{provider_name} API 限制：PDF 页数必须不超过 {max_pages} 页；当前文件为 {} 页",
-            upload.page_count
+            "{provider_name} API 限制：PDF 页数必须不超过 {max_pages} 页；当前文件为 {effective_pages} 页"
         )));
     }
     Ok(())
@@ -608,7 +679,7 @@ mod tests {
 
     #[test]
     fn server_only_ocr_options_are_rejected_but_public_options_are_allowed() {
-        for key in ["command", "raw_provider"] {
+        for key in ["command", "raw_provider", "paddle_chunk_policy"] {
             let mut input = CreateJobInput::default();
             input
                 .ocr
@@ -672,7 +743,7 @@ mod tests {
 
     #[test]
     fn paddle_upload_limit_allows_533_pages() {
-        assert!(validate_mineru_upload_limits(
+        assert!(validate_provider_submission_limits(
             &paddle_input(),
             &upload_with_pages(533),
             &default_limits(),
@@ -683,7 +754,7 @@ mod tests {
 
     #[test]
     fn paddle_upload_limit_rejects_pages_above_999() {
-        let err = validate_mineru_upload_limits(
+        let err = validate_provider_submission_limits(
             &paddle_input(),
             &upload_with_pages(1000),
             &default_limits(),
@@ -696,7 +767,7 @@ mod tests {
     #[test]
     fn paddle_chunk_eligible_book_upload_bypasses_whole_file_limit() {
         let input = paddle_input();
-        assert!(validate_mineru_upload_limits(
+        assert!(validate_provider_submission_limits(
             &input,
             &upload_with_size(250, 300 * 1024 * 1024),
             &fixed_provider_limits(),
@@ -709,7 +780,7 @@ mod tests {
     fn paddle_uploaded_translate_workflow_uses_chunked_file_size_exemption() {
         let mut input = paddle_input();
         input.workflow = crate::models::domain::WorkflowKind::Translate;
-        assert!(validate_mineru_upload_limits(
+        assert!(validate_provider_submission_limits(
             &input,
             &upload_with_size(250, 300 * 1024 * 1024),
             &fixed_provider_limits(),
@@ -719,42 +790,44 @@ mod tests {
     }
 
     #[test]
-    fn paddle_chunk_exemption_does_not_apply_to_ineligible_transports_or_workflows() {
+    fn paddle_size_exemption_covers_ocr_and_ranges_but_excludes_single_uploads() {
         let large = upload_with_size(25, 300 * 1024 * 1024);
         let limits = fixed_provider_limits();
 
         let mut ocr_only = paddle_input();
         ocr_only.workflow = crate::models::domain::WorkflowKind::Ocr;
-        assert!(validate_mineru_upload_limits(&ocr_only, &large, &limits, false).is_err());
+        assert!(validate_provider_submission_limits(&ocr_only, &large, &limits, false).is_ok());
 
         let mut selected_pages = paddle_input();
         selected_pages.ocr.page_ranges = "2-10".to_string();
-        assert!(validate_mineru_upload_limits(&selected_pages, &large, &limits, true).is_err());
+        assert!(
+            validate_provider_submission_limits(&selected_pages, &large, &limits, true).is_ok()
+        );
 
         let mut self_hosted = paddle_input();
         self_hosted.ocr.paddle_api_url = "http://paddle.internal".to_string();
-        assert!(validate_mineru_upload_limits(&self_hosted, &large, &limits, true).is_err());
+        assert!(validate_provider_submission_limits(&self_hosted, &large, &limits, true).is_err());
 
         let mut official_cli = paddle_input();
         official_cli.ocr.options.insert(
             "transport".to_string(),
             serde_json::Value::String("official_cli".to_string()),
         );
-        assert!(validate_mineru_upload_limits(&official_cli, &large, &limits, true).is_err());
+        assert!(validate_provider_submission_limits(&official_cli, &large, &limits, true).is_err());
 
         let mut remote_url = paddle_input();
         remote_url.source.source_url = "https://example.com/book.pdf".to_string();
-        assert!(validate_mineru_upload_limits(&remote_url, &large, &limits, true).is_err());
+        assert!(validate_provider_submission_limits(&remote_url, &large, &limits, true).is_err());
     }
 
     #[test]
-    fn paddle_chunk_eligible_book_still_obeys_page_limit() {
+    fn paddle_chunk_eligible_book_obeys_page_limit_with_flag_off() {
         let input = paddle_input();
-        let err = validate_mineru_upload_limits(
+        let err = validate_provider_submission_limits(
             &input,
             &upload_with_size(1000, 10 * 1024 * 1024),
             &fixed_provider_limits(),
-            true,
+            false,
         )
         .expect_err("Paddle page limit remains in force");
         assert!(err.to_string().contains("不超过 999 页"));
@@ -767,7 +840,7 @@ mod tests {
 
     #[test]
     fn local_provider_does_not_apply_remote_upload_limits() {
-        assert!(validate_mineru_upload_limits(
+        assert!(validate_provider_submission_limits(
             &local_input(),
             &upload_with_pages(5000),
             &default_limits(),
@@ -916,7 +989,7 @@ mod tests {
             let mut input = paddle_input();
             input.ocr.paddle_api_url = url.to_string();
             assert!(
-                validate_mineru_upload_limits(&input, &large, &limits, true).is_ok(),
+                validate_provider_submission_limits(&input, &large, &limits, true).is_ok(),
                 "expected official default URL to keep chunk exemption: {url:?}"
             );
         }
@@ -929,7 +1002,7 @@ mod tests {
             let mut input = paddle_input();
             input.ocr.paddle_api_url = custom_url.to_string();
             assert!(
-                validate_mineru_upload_limits(&input, &large, &limits, true).is_err(),
+                validate_provider_submission_limits(&input, &large, &limits, true).is_err(),
                 "expected custom URL to enforce single-request upload limit: {custom_url:?}"
             );
         }
@@ -1013,6 +1086,158 @@ mod tests {
                 err.to_string().contains("render.typst_font_family"),
                 "unexpected error for {disallowed:?}: {err}"
             );
+        }
+    }
+
+    #[test]
+    fn paddle_long_document_admission_uses_flag_and_effective_pages() {
+        use crate::models::domain::WorkflowKind;
+        for workflow in [
+            WorkflowKind::Ocr,
+            WorkflowKind::Translate,
+            WorkflowKind::Book,
+        ] {
+            let mut input = paddle_input();
+            input.workflow = workflow;
+            let mut limits = fixed_provider_limits();
+            for pages in [998, 999, 1000, 1169] {
+                let upload = upload_with_pages(pages);
+                assert_eq!(
+                    validate_provider_submission_limits(&input, &upload, &limits, false).is_ok(),
+                    pages <= 999
+                );
+                assert!(
+                    validate_provider_submission_limits(&input, &upload, &limits, true).is_ok()
+                );
+            }
+            let upload = upload_with_pages(1169);
+            input.ocr.page_ranges = "1-1050".into();
+            assert!(validate_provider_submission_limits(&input, &upload, &limits, false).is_err());
+            assert!(validate_provider_submission_limits(&input, &upload, &limits, true).is_ok());
+            input.ocr.page_ranges = "1000-1169".into();
+            assert!(validate_provider_submission_limits(&input, &upload, &limits, false).is_ok());
+            limits.paddle_max_pages = 8;
+            assert!(validate_provider_submission_limits(&input, &upload, &limits, false).is_err());
+            assert!(validate_provider_submission_limits(&input, &upload, &limits, true).is_ok());
+            input.ocr.paddle_api_url = "https://custom.invalid".into();
+            assert!(validate_provider_submission_limits(&input, &upload, &limits, true).is_err());
+        }
+    }
+
+    #[test]
+    fn paddle_long_document_zero_limit_is_unlimited() {
+        let mut limits = fixed_provider_limits();
+        limits.paddle_max_pages = 0;
+        assert!(validate_provider_submission_limits(
+            &paddle_input(),
+            &upload_with_pages(1169),
+            &limits,
+            false
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn paddle_long_document_dual_ranges_use_subset_coordinates() {
+        let mut input = paddle_input();
+        input.ocr.page_ranges = "501-1000".into();
+        let upload = upload_with_pages(1169);
+        let limits = fixed_provider_limits();
+        for (start, end) in [
+            (501, 1000),
+            (0, 500),
+            (500, -1),
+            (-1, 10),
+            (19, 10),
+            (i64::MAX, -1),
+        ] {
+            input.translation.start_page = start;
+            input.translation.end_page = end;
+            let err =
+                validate_provider_submission_limits(&input, &upload, &limits, true).unwrap_err();
+            assert!(err.to_string().contains("0..499"), "{err}");
+        }
+        input.translation.start_page = 10;
+        input.translation.end_page = 19;
+        assert!(validate_provider_submission_limits(&input, &upload, &limits, false).is_ok());
+        for full in ["", " ALL ", "1-1169"] {
+            input.ocr.page_ranges = full.into();
+            input.translation.end_page = 1168;
+            assert!(validate_provider_submission_limits(&input, &upload, &limits, true).is_ok());
+        }
+    }
+
+    #[test]
+    fn single_upload_byte_limits_and_subset_deferral_preserve_provider_boundaries() {
+        let limits = fixed_provider_limits();
+        for (provider, max, inclusive) in [
+            ("mineru", limits.mineru_max_bytes, false),
+            ("paddle", limits.paddle_max_bytes, true),
+        ] {
+            let mut input = paddle_input();
+            input.ocr.provider = provider.into();
+            input.ocr.options.insert(
+                "paddle_chunk_policy".into(),
+                serde_json::json!("single_upload"),
+            );
+            for bytes in [max - 1, max, max + 1] {
+                let upload = upload_with_size(500, bytes);
+                assert_eq!(
+                    validate_provider_submission_limits(&input, &upload, &limits, true).is_ok(),
+                    bytes < max || (inclusive && bytes == max)
+                );
+            }
+            input.ocr.page_ranges = "499-500".into();
+            assert!(validate_provider_submission_limits(
+                &input,
+                &upload_with_size(1169, max + 1),
+                &limits,
+                false
+            )
+            .is_ok());
+            input.ocr.page_ranges = "all".into();
+            assert!(validate_provider_submission_limits(
+                &input,
+                &upload_with_size(1169, max + 1),
+                &limits,
+                true
+            )
+            .is_err());
+        }
+    }
+
+    #[test]
+    fn remote_paddle_rejects_selected_pages_in_both_validation_entrypoints() {
+        let mut input = paddle_input();
+        input.ocr.paddle_token = "token".into();
+        input.source.source_url = "https://example.org/input.pdf".into();
+        for range in ["1", "1-5", "1-1169", "malformed"] {
+            input.ocr.page_ranges = range.into();
+            for err in [
+                validate_ocr_provider_request(&input).unwrap_err(),
+                validate_provider_submission_limits(
+                    &input,
+                    &upload_with_pages(1169),
+                    &fixed_provider_limits(),
+                    true,
+                )
+                .unwrap_err(),
+            ] {
+                assert!(err
+                    .to_string()
+                    .contains("Paddle 远程链接暂不支持指定页码范围，请上传本地 PDF"));
+            }
+        }
+        for range in ["", " aLL "] {
+            input.ocr.page_ranges = range.into();
+            assert!(validate_ocr_provider_request(&input).is_ok());
+            assert!(validate_provider_submission_limits(
+                &input,
+                &upload_with_pages(999),
+                &fixed_provider_limits(),
+                true
+            )
+            .is_ok());
         }
     }
 }

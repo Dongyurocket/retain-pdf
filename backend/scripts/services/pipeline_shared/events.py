@@ -353,12 +353,16 @@ class PipelineEventWriter:
 def pipeline_event_writer_scope(writer: PipelineEventWriter):
     global _PROCESS_PIPELINE_EVENT_WRITER
     token = _ACTIVE_PIPELINE_EVENT_WRITER.set(writer)
+    snapshot_token = _ACTIVE_PROGRESS_SNAPSHOT.set({})
+    render_progress_token = _ACTIVE_RENDER_PAGE_PROGRESS.set(None)
     with _PROCESS_WRITER_LOCK:
         previous_process_writer = _PROCESS_PIPELINE_EVENT_WRITER
         _PROCESS_PIPELINE_EVENT_WRITER = writer
     try:
         yield writer
     finally:
+        _ACTIVE_RENDER_PAGE_PROGRESS.reset(render_progress_token)
+        _ACTIVE_PROGRESS_SNAPSHOT.reset(snapshot_token)
         _ACTIVE_PIPELINE_EVENT_WRITER.reset(token)
         with _PROCESS_WRITER_LOCK:
             if _PROCESS_PIPELINE_EVENT_WRITER is writer:

@@ -5,29 +5,28 @@ use serde_json::json;
 
 use crate::models::domain::{now_iso, JobRuntimeState};
 use crate::ocr_provider::paddle::{
-    is_paddle_local_chunking_eligible, map_task_status as map_paddle_task_status,
-    normalize_model_name, PaddleClient, PaddleProviderError,
+    map_task_status as map_paddle_task_status, normalize_model_name,
+    resolve_paddle_submission_policy_for_base_url, PaddleClient, PaddleProviderError,
+    PaddleSubmissionPolicy,
 };
 use crate::ocr_provider::OcrTaskHandle;
 
 use super::artifacts::download_source_pdf;
 use super::artifacts::persist_provider_result;
+pub(super) use super::paddle_chunks::run_local_paddle_chunks;
 use super::paddle_errors::attach_paddle_runtime_error;
 use super::paddle_markdown::{
-    materialize_paddle_markdown_artifacts, merge_paddle_chunk_payloads,
-    validate_paddle_payload_page_count,
+    materialize_paddle_markdown_artifacts_with_options, validate_paddle_payload_page_count,
 };
 use super::paddle_payload::build_paddle_optional_payload;
-use super::paddle_retry::{schedule_paddle_retry, should_retry_paddle_error};
-use super::page_subset::write_page_subset;
+use super::paddle_retry::{
+    max_retries_for_paddle_error, schedule_paddle_retry, should_retry_paddle_error,
+};
 use super::polling::{near_done_poll_interval, should_stop_polling, wait_next_poll_or_timeout_for};
 use super::status::{record_provider_trace, update_ocr_job_from_status};
 use crate::job_runner::{ocr_provider_diagnostics_mut, ProcessRuntimeDeps};
 
 use super::save_ocr_job;
-
-const PADDLE_CHUNK_PAGES: u32 = 10;
-const PADDLE_MAX_CHUNK_BYTES: u64 = 50 * 1024 * 1024;
 
 pub(super) async fn run_local_ocr_transport_paddle(
     deps: &ProcessRuntimeDeps,
@@ -44,7 +43,14 @@ pub(super) async fn run_local_ocr_transport_paddle(
     log_paddle_unsupported_options(job);
     let model_name = normalize_model_name(&job.request_payload.ocr.paddle_model);
     job.request_payload.ocr.paddle_model = model_name.clone();
-    if should_chunk_local_paddle_pdf(deps, job, upload_path)? {
+    let inspect_deps = deps.clone();
+    let inspect_job = job.snapshot().into_runtime();
+    let inspect_path = upload_path.to_owned();
+    if tokio::task::spawn_blocking(move || {
+        should_chunk_local_paddle_pdf(&inspect_deps, &inspect_job, &inspect_path)
+    })
+    .await??
+    {
         return run_local_paddle_chunks(
             deps,
             job,
@@ -57,9 +63,13 @@ pub(super) async fn run_local_ocr_transport_paddle(
         )
         .await;
     }
-    let expected_pages = lopdf::Document::load(upload_path)
-        .ok()
-        .map(|doc| doc.get_pages().len());
+    let path = upload_path.to_owned();
+    let expected_pages = tokio::task::spawn_blocking(move || {
+        lopdf::Document::load(path)
+            .ok()
+            .map(|doc| doc.get_pages().len())
+    })
+    .await?;
     run_paddle_execution_with_retry(
         deps,
         job,
@@ -79,143 +89,38 @@ fn should_chunk_local_paddle_pdf(
     job: &JobRuntimeState,
     source_pdf: &Path,
 ) -> Result<bool> {
-    if !is_paddle_local_chunking_eligible(
-        &job.request_payload.workflow,
-        &job.request_payload.source.source_url,
-        &job.request_payload.ocr.page_ranges,
-        &job.request_payload.ocr.paddle_api_url,
-        &job.request_payload.ocr.options,
-        true,
-    ) {
+    let request = &job.request_payload;
+    if resolve_paddle_submission_policy_for_base_url(
+        &request.workflow,
+        &request.source.source_url,
+        &request.ocr.paddle_api_url,
+        &deps.paddle_runtime().default_base_url,
+        &request.ocr.options,
+    ) == PaddleSubmissionPolicy::SingleUpload
+    {
         return Ok(false);
     }
-    let upload_id = job.request_payload.source.upload_id.trim();
-    let Some(upload_id) = (!upload_id.is_empty()).then_some(upload_id) else {
-        return Ok(false);
-    };
-    let uploaded = deps.db.get_upload(upload_id)?;
     let pages = lopdf::Document::load(source_pdf)
         .map_err(|error| anyhow!("cannot inspect Paddle source PDF: {error}"))?
         .get_pages()
         .len();
-    // A selected-page PDF is already a subset. Keep it on the existing path.
-    if pages != uploaded.page_count as usize {
-        return Ok(false);
-    }
-    Ok(pages > PADDLE_CHUNK_PAGES as usize
-        || std::fs::metadata(source_pdf)?.len() > PADDLE_MAX_CHUNK_BYTES)
-}
-
-fn write_bounded_paddle_chunks(
-    source_pdf: &Path,
-    chunk_dir: &Path,
-    start: u32,
-    end: u32,
-    next_index: &mut usize,
-    output: &mut Vec<(u32, u32, PathBuf)>,
-) -> Result<()> {
-    let index = *next_index;
-    *next_index += 1;
-    let path = chunk_dir.join(format!("chunk-{index:04}.pdf"));
-    let pages = (start + 1..=end).collect::<Vec<_>>();
-    write_page_subset(source_pdf, &pages, &path)?;
-    let bytes = std::fs::metadata(&path)?.len();
-    if bytes > PADDLE_MAX_CHUNK_BYTES {
-        let _ = std::fs::remove_file(&path);
-        if end - start <= 1 {
-            return Err(anyhow!(
-                "Paddle page {} exceeds the 50 MB per-chunk upload limit",
-                start + 1
-            ));
-        }
-        let middle = start + (end - start) / 2;
-        write_bounded_paddle_chunks(source_pdf, chunk_dir, start, middle, next_index, output)?;
-        write_bounded_paddle_chunks(source_pdf, chunk_dir, middle, end, next_index, output)?;
-        return Ok(());
-    }
-    output.push((start, end, path));
-    Ok(())
-}
-
-pub(super) async fn run_local_paddle_chunks(
-    deps: &ProcessRuntimeDeps,
-    job: &mut JobRuntimeState,
-    client: &PaddleClient,
-    source_pdf: &Path,
-    model_name: &str,
-    provider_result_json_path: &Path,
-    job_root: &Path,
-    parent_job_id: Option<&str>,
-) -> Result<()> {
-    let chunk_dir = job_root.join("paddle_chunks");
-    std::fs::create_dir_all(&chunk_dir)?;
-    let result = async {
-        let total_pages = lopdf::Document::load(source_pdf)
-            .map_err(|error| anyhow!("cannot inspect Paddle source PDF: {error}"))?
-            .get_pages()
-            .len() as u32;
-        let mut chunks = Vec::new();
-        let mut next_index = 0;
-        let mut start = 0;
-        while start < total_pages {
-            let end = (start + PADDLE_CHUNK_PAGES).min(total_pages);
-            write_bounded_paddle_chunks(
-                source_pdf,
-                &chunk_dir,
-                start,
-                end,
-                &mut next_index,
-                &mut chunks,
-            )?;
-            start = end;
-        }
-        job.append_log(&format!(
-            "paddle chunked upload: {} pages, {} bounded chunks",
-            total_pages,
-            chunks.len()
+    let runtime = deps.paddle_runtime();
+    let limits = &deps.config.provider_limits;
+    if !runtime.over_999_chunking_enabled
+        && limits.paddle_max_pages > 0
+        && pages > limits.paddle_max_pages as usize
+    {
+        return Err(anyhow!(
+            "PaddleOCR API 限制：PDF 页数必须不超过 {} 页；当前文件为 {pages} 页",
+            limits.paddle_max_pages
         ));
-        let mut results = Vec::with_capacity(chunks.len());
-        for (start_page, end_page, chunk_path) in chunks {
-            if should_stop_polling(deps, &job.job_id, parent_job_id).await {
-                return Ok(());
-            }
-            let result_path =
-                chunk_dir.join(format!("chunk-{}-{}.result.json", start_page + 1, end_page));
-            run_paddle_execution_with_retry(
-                deps,
-                job,
-                client,
-                Some(&chunk_path),
-                model_name,
-                &result_path,
-                job_root,
-                parent_job_id,
-                Some((end_page - start_page) as usize),
-            )
-            .await?;
-            if should_stop_polling(deps, &job.job_id, parent_job_id).await || !result_path.exists()
-            {
-                return Ok(());
-            }
-            let payload: serde_json::Value = serde_json::from_slice(&std::fs::read(&result_path)?)?;
-            results.push((start_page, end_page, payload));
-        }
-        if results.is_empty() {
-            return Ok(());
-        }
-        let merged = merge_paddle_chunk_payloads(results)
-            .map_err(|err| attach_paddle_runtime_error(job, err, "download"))?;
-        persist_provider_result(job, provider_result_json_path, &merged).await?;
-        if let Some(markdown_path) =
-            materialize_paddle_markdown_artifacts(&merged, job_root).await?
-        {
-            job.append_log(&format!("published markdown: {}", markdown_path.display()));
-        }
-        Ok(())
     }
-    .await;
-    let _ = std::fs::remove_dir_all(&chunk_dir);
-    result
+    let bytes = paddle_upload_bytes(
+        std::fs::metadata(source_pdf)?.len(),
+        super::paddle_chunks::bypass_cache(job),
+    );
+    Ok(pages > runtime.effective_chunk_pages(limits) as usize
+        || bytes > runtime.effective_chunk_max_bytes(limits))
 }
 
 pub(super) async fn run_remote_ocr_transport_paddle(
@@ -256,8 +161,7 @@ pub(super) async fn run_remote_ocr_transport_paddle(
     .await
 }
 
-/// Each invocation owns exactly one source file or chunk. Completed chunks stay
-/// in the caller's results vector while only this invocation is retried.
+/// Single-upload execution owns its retry accounting and cancellation boundary.
 async fn run_paddle_execution_with_retry(
     deps: &ProcessRuntimeDeps,
     job: &mut JobRuntimeState,
@@ -269,59 +173,79 @@ async fn run_paddle_execution_with_retry(
     parent_job_id: Option<&str>,
     expected_pages: Option<usize>,
 ) -> Result<()> {
-    // Job-level retries account for every request and provide cancellable waits.
+    let job_id = job.job_id.clone();
+    tokio::select! {
+        result=run_paddle_execution_with_retry_inner(deps,job,client,local_path,model_name,result_path,job_root,parent_job_id,expected_pages)=>result,
+        _=async {loop{if should_stop_polling(deps,&job_id,parent_job_id).await{break;}tokio::time::sleep(std::time::Duration::from_millis(50)).await;}}=>Ok(()),
+    }
+}
+
+async fn run_paddle_execution_with_retry_inner(
+    deps: &ProcessRuntimeDeps,
+    job: &mut JobRuntimeState,
+    client: &PaddleClient,
+    local_path: Option<&Path>,
+    model_name: &str,
+    result_path: &Path,
+    job_root: &Path,
+    parent_job_id: Option<&str>,
+    expected_pages: Option<usize>,
+) -> Result<()> {
+    let _permit = super::paddle_chunks::global_paddle_inflight_semaphore(
+        deps.paddle_runtime().global_max_inflight,
+    )
+    .acquire_owned()
+    .await?;
+    // Transport retries are disabled here. Submit retries end once a task id is
+    // acquired, so poll/download failures can never create a second billable task.
     let client = client.without_transport_retries();
     let optional_payload = build_paddle_optional_payload(
         model_name,
         deps.paddle_runtime().max_input_images,
         &job.request_payload.ocr.options,
     );
-    for attempt in 1..=3 {
+    let mut submit_attempt = 1usize;
+    let created = loop {
         if should_stop_polling(deps, &job.job_id, parent_job_id).await {
             return Ok(());
         }
-        let result = async {
-            let created = if let Some(path) = local_path {
-                let (submit_path, guard) = prepare_paddle_submit_path(job, path)
-                    .map_err(|err| attach_paddle_runtime_error(job, err, "prepare"))?;
-                let submitted = client
-                    .submit_local_file(&submit_path, model_name, &optional_payload)
-                    .await;
-                if let Some(path) = guard {
-                    let _ = std::fs::remove_file(path);
-                }
-                submitted
-            } else {
-                client
-                    .submit_remote_url(
-                        &job.request_payload.source.source_url,
-                        model_name,
-                        &optional_payload,
-                    )
-                    .await
+        let result = if let Some(path) = local_path {
+            let (submit_path, guard) = prepare_paddle_submit_path(job, path)
+                .map_err(|err| attach_paddle_runtime_error(job, err, "prepare"))?;
+            let guard = UploadCopyGuard(guard);
+            let max_bytes = deps.config.provider_limits.paddle_max_bytes;
+            if max_bytes > 0 && std::fs::metadata(&submit_path)?.len() > max_bytes {
+                drop(guard);
+                return Err(attach_paddle_runtime_error(
+                    job,
+                    anyhow!(
+                        "PaddleOCR API 限制：PDF 文件大小必须不超过 {:.0}MB；当前提交文件为 {:.2}MB",
+                        max_bytes as f64 / 1024.0 / 1024.0,
+                        std::fs::metadata(&submit_path)?.len() as f64 / 1024.0 / 1024.0
+                    ),
+                    "submit",
+                ));
             }
-            .map_err(|err| attach_paddle_runtime_error(job, err, "submit"))?;
-            run_paddle_poll_loop(
-                deps,
-                job,
-                &client,
-                created.data,
-                created.trace_id,
-                result_path,
-                job_root,
-                parent_job_id,
-                expected_pages,
-            )
-            .await
+            let submitted = client
+                .submit_local_file(&submit_path, model_name, &optional_payload)
+                .await;
+            drop(guard);
+            submitted
+        } else {
+            client
+                .submit_remote_url(
+                    &job.request_payload.source.source_url,
+                    model_name,
+                    &optional_payload,
+                )
+                .await
         }
-        .await;
+        .map_err(|err| attach_paddle_runtime_error(job, err, "submit"));
         match result {
-            Ok(()) => {
-                ocr_provider_diagnostics_mut(job).last_error = None;
-                return Ok(());
-            }
+            Ok(created) => break created,
             Err(err) => {
-                if attempt == 3 || !should_retry_paddle_error(&err) {
+                let max_retries = max_retries_for_paddle_error(&err, 2);
+                if submit_attempt > max_retries || !should_retry_paddle_error(&err) {
                     return Err(err);
                 }
                 let resource = local_path
@@ -331,20 +255,39 @@ async fn run_paddle_execution_with_retry(
                     deps,
                     job,
                     parent_job_id,
-                    "execution",
+                    "submit",
                     &resource,
-                    attempt,
-                    2,
+                    submit_attempt,
+                    max_retries,
                     &err,
                 )
                 .await?
                 {
                     return Ok(());
                 }
+                submit_attempt += 1;
             }
         }
-    }
-    unreachable!("bounded Paddle execution loop returns on its final attempt")
+    };
+    run_paddle_poll_loop(
+        deps,
+        job,
+        &client,
+        created.data,
+        created.trace_id,
+        result_path,
+        job_root,
+        parent_job_id,
+        expected_pages,
+        PaddlePublishMode::FinalSingleShot,
+    )
+    .await
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PaddlePublishMode {
+    FinalSingleShot,
+    ChunkPrivateOnly,
 }
 
 async fn run_paddle_poll_loop(
@@ -357,6 +300,7 @@ async fn run_paddle_poll_loop(
     job_root: &Path,
     parent_job_id: Option<&str>,
     expected_pages: Option<usize>,
+    publish_mode: PaddlePublishMode,
 ) -> Result<()> {
     record_provider_trace(job, trace_id);
     ocr_provider_diagnostics_mut(job).handle.task_id = Some(job_id.clone());
@@ -383,7 +327,9 @@ async fn run_paddle_poll_loop(
                 Ok(task) => break task,
                 Err(err) => {
                     let err = attach_paddle_runtime_error(job, err, "poll");
-                    if poll_retries >= 3 || !should_retry_paddle_error(&err) {
+                    if poll_retries >= max_retries_for_paddle_error(&err, 3)
+                        || !should_retry_paddle_error(&err)
+                    {
                         return Err(err);
                     }
                     poll_retries += 1;
@@ -455,10 +401,37 @@ async fn run_paddle_poll_loop(
                     ))
                 })
                 .map_err(|err| attach_paddle_runtime_error(job, err, "poll"))?;
-            let result = client
-                .download_jsonl_result(&jsonl_url)
-                .await
-                .map_err(|err| attach_paddle_runtime_error(job, err, "download"))?;
+            let mut download_retries = 0;
+            let result = loop {
+                if should_stop_polling(deps, &job.job_id, parent_job_id).await {
+                    return Ok(());
+                }
+                match client.download_jsonl_result(&jsonl_url).await {
+                    Ok(result) => break result,
+                    Err(err) => {
+                        let err = attach_paddle_runtime_error(job, err, "download");
+                        let max = max_retries_for_paddle_error(&err, 3);
+                        if download_retries >= max || !should_retry_paddle_error(&err) {
+                            return Err(err);
+                        }
+                        download_retries += 1;
+                        if !schedule_paddle_retry(
+                            deps,
+                            job,
+                            parent_job_id,
+                            "download",
+                            &jsonl_url,
+                            download_retries,
+                            max,
+                            &err,
+                        )
+                        .await?
+                        {
+                            return Ok(());
+                        }
+                    }
+                }
+            };
             ocr_provider_diagnostics_mut(job).artifacts.full_zip_url = Some(jsonl_url.clone());
             let mut payload = result.payload;
             if let Some(expected) = expected_pages {
@@ -474,11 +447,22 @@ async fn run_paddle_poll_loop(
                     json!(task.trace_id.clone().unwrap_or_default()),
                 );
             }
-            persist_provider_result(job, provider_result_json_path, &payload).await?;
-            if let Some(markdown_path) =
-                materialize_paddle_markdown_artifacts(&payload, job_root).await?
-            {
-                job.append_log(&format!("published markdown: {}", markdown_path.display()));
+            if publish_mode == PaddlePublishMode::FinalSingleShot {
+                persist_provider_result(job, provider_result_json_path, &payload).await?;
+                if let Some(markdown_path) = materialize_paddle_markdown_artifacts_with_options(
+                    &payload,
+                    job_root,
+                    deps.paddle_runtime().allow_private_urls,
+                )
+                .await?
+                {
+                    job.append_log(&format!("published markdown: {}", markdown_path.display()));
+                }
+            } else {
+                super::paddle_cache::atomic_write(
+                    provider_result_json_path,
+                    &serde_json::to_vec(&payload)?,
+                )?;
             }
             return Ok(());
         }
@@ -529,7 +513,7 @@ fn prepare_paddle_submit_path(
     job: &mut JobRuntimeState,
     upload_path: &Path,
 ) -> Result<(PathBuf, Option<PathBuf>)> {
-    if !job.request_payload.ocr.no_cache {
+    if !super::paddle_chunks::bypass_cache(job) {
         return Ok((upload_path.to_path_buf(), None));
     }
     match build_cache_busted_upload_copy(upload_path) {
@@ -545,20 +529,25 @@ fn prepare_paddle_submit_path(
     }
 }
 
-fn build_cache_busted_upload_copy(upload_path: &Path) -> Result<PathBuf> {
+// Fixed width keeps the size check exact even when the retry nonce changes.
+fn cache_bust_comment(unique: u128) -> String {
+    format!(
+        "\n% retain-pdf no-cache bust {:010x}-{unique:032x}\n",
+        std::process::id()
+    )
+}
+
+pub(super) fn paddle_upload_bytes(pdf_bytes: u64, no_cache: bool) -> u64 {
+    crate::ocr_provider::paddle::paddle_upload_bytes(pdf_bytes, no_cache)
+}
+
+pub(super) fn build_cache_busted_upload_copy(upload_path: &Path) -> Result<PathBuf> {
     let mut bytes = std::fs::read(upload_path)?;
     let unique = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|value| value.as_nanos())
         .unwrap_or_default();
-    bytes.extend_from_slice(
-        format!(
-            "\n% retain-pdf no-cache bust {}-{}\n",
-            std::process::id(),
-            unique
-        )
-        .as_bytes(),
-    );
+    bytes.extend_from_slice(cache_bust_comment(unique).as_bytes());
     let temp_path = std::env::temp_dir().join(format!(
         "retainpdf-paddle-nocache-{}-{}.pdf",
         std::process::id(),
@@ -586,7 +575,10 @@ mod tests {
         let copy = build_cache_busted_upload_copy(&source).unwrap();
         let copied = std::fs::read(&copy).unwrap();
         assert!(copied.starts_with(&original));
-        assert!(copied.len() > original.len());
+        assert_eq!(
+            copied.len() as u64,
+            super::paddle_upload_bytes(original.len() as u64, true)
+        );
         assert!(String::from_utf8_lossy(&copied).contains("retain-pdf no-cache bust"));
         assert_eq!(std::fs::read(&source).unwrap(), original);
 
@@ -644,7 +636,7 @@ mod tests {
     }
 
     #[test]
-    fn child_ocr_job_with_propagated_bounded_chunk_policy_chunks_eleven_page_pdf() {
+    fn local_ocr_and_page_ranges_follow_bounded_policy_without_overriding_transport() {
         use crate::models::domain::WorkflowKind;
         use crate::ocr_provider::paddle::{
             is_paddle_local_chunking_eligible, PADDLE_CHUNK_POLICY_BOUNDED_LOCAL,
@@ -653,7 +645,7 @@ mod tests {
         use std::collections::BTreeMap;
 
         let mut opts = BTreeMap::new();
-        assert!(!is_paddle_local_chunking_eligible(
+        assert!(is_paddle_local_chunking_eligible(
             &WorkflowKind::Ocr,
             "",
             "",
@@ -673,8 +665,23 @@ mod tests {
             &opts,
             true,
         ));
-        // Custom endpoint, page_ranges, official_cli, or explicit single_upload still disable chunking.
         assert!(!is_paddle_local_chunking_eligible(
+            &WorkflowKind::Render,
+            "",
+            "",
+            "",
+            &opts,
+            true,
+        ));
+        assert!(!is_paddle_local_chunking_eligible(
+            &WorkflowKind::Ocr,
+            "https://example.org/file.pdf",
+            "",
+            "",
+            &opts,
+            true,
+        ));
+        assert!(is_paddle_local_chunking_eligible(
             &WorkflowKind::Ocr,
             "",
             "1-5",
@@ -690,7 +697,7 @@ mod tests {
             &opts,
             true,
         ));
-        opts.insert("transport".to_string(), serde_json::json!("official_cli"));
+        opts.insert("transport".to_string(), serde_json::json!(" OFFICIAL_cli "));
         assert!(!is_paddle_local_chunking_eligible(
             &WorkflowKind::Ocr,
             "",
@@ -712,5 +719,67 @@ mod tests {
             &opts,
             true,
         ));
+    }
+
+    #[test]
+    fn chunk_dispatch_uses_runtime_bounds_feature_flag_and_physical_subset() {
+        use super::super::failure_regression_tests::test_deps;
+        use super::super::page_subset::tests::build_test_pdf;
+        use super::*;
+        use crate::models::domain::JobSnapshot;
+        use crate::models::request::CreateJobInput;
+
+        let mut deps = test_deps("chunk-dispatch-bounds");
+        let config = std::sync::Arc::get_mut(&mut deps.config).unwrap();
+        config.provider_runtime.paddle.chunk_pages = 20;
+        config.provider_runtime.paddle.max_input_images = 999;
+        config.provider_runtime.paddle.chunk_max_bytes = u64::MAX;
+        config.provider_limits.paddle_max_pages = 999;
+        config.provider_limits.paddle_max_bytes = 0;
+        config.provider_runtime.paddle.over_999_chunking_enabled = false;
+        let mut request = CreateJobInput::default();
+        request.workflow = crate::models::domain::WorkflowKind::Ocr;
+        request.source.upload_id = "original-1169-pages".into();
+        request.ocr.page_ranges = "501-521".into();
+        let mut job = JobSnapshot::new("subset".into(), request, vec![]).into_runtime();
+        let path = deps.persist.data_root.join("selected.pdf");
+        build_test_pdf(&path, 21);
+        assert!(should_chunk_local_paddle_pdf(&deps, &job, &path).unwrap());
+        std::sync::Arc::get_mut(&mut deps.config)
+            .unwrap()
+            .provider_limits
+            .paddle_max_pages = 8;
+        assert!(should_chunk_local_paddle_pdf(&deps, &job, &path).is_err());
+        std::sync::Arc::get_mut(&mut deps.config)
+            .unwrap()
+            .provider_runtime
+            .paddle
+            .over_999_chunking_enabled = true;
+        assert!(should_chunk_local_paddle_pdf(&deps, &job, &path).unwrap());
+        job.request_payload.ocr.options.insert(
+            "paddle_chunk_policy".into(),
+            serde_json::json!("single_upload"),
+        );
+        assert!(!should_chunk_local_paddle_pdf(&deps, &job, &path).unwrap());
+        job.request_payload.ocr.options.clear();
+        build_test_pdf(&path, 1);
+        assert!(!should_chunk_local_paddle_pdf(&deps, &job, &path).unwrap());
+        std::sync::Arc::get_mut(&mut deps.config)
+            .unwrap()
+            .provider_runtime
+            .paddle
+            .chunk_max_bytes = std::fs::metadata(&path).unwrap().len();
+        assert!(!should_chunk_local_paddle_pdf(&deps, &job, &path).unwrap());
+        job.request_payload.ocr.no_cache = true;
+        assert!(should_chunk_local_paddle_pdf(&deps, &job, &path).unwrap());
+    }
+}
+
+struct UploadCopyGuard(Option<PathBuf>);
+impl Drop for UploadCopyGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }

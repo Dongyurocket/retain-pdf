@@ -211,6 +211,8 @@ pub struct CapabilitiesRouteDeps<'a> {
     pub data_root: &'a Path,
     pub project_root: &'a Path,
     pub limits: &'a crate::config::ProviderLimitsConfig,
+    pub paddle_runtime: &'a PaddleRuntimeConfig,
+    pub supports_chunk_resume: bool,
 }
 
 pub fn build_capabilities_route_deps(state: &AppState) -> CapabilitiesRouteDeps<'_> {
@@ -220,6 +222,8 @@ pub fn build_capabilities_route_deps(state: &AppState) -> CapabilitiesRouteDeps<
         data_root: &state.config.data_root,
         project_root: &state.config.project_root,
         limits: &state.config.provider_limits,
+        paddle_runtime: &state.config.provider_runtime.paddle,
+        supports_chunk_resume: state.config.api_keys.len() <= 1,
     }
 }
 

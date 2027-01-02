@@ -74,7 +74,7 @@ export function BookDetailMoreTab({
                 彻底重新翻译
               </p>
               <p className="text-xs leading-relaxed text-muted-foreground">
-                忽略已有 OCR 与翻译缓存，从头重新解析与翻译。
+                忽略已有分片与 OCR/翻译缓存，从头彻底重跑（重新解析与翻译）。
               </p>
             </div>
             <button
@@ -100,8 +100,8 @@ export function BookDetailMoreTab({
       <ConfirmActionDialog
         open={confirmRetranslateOpen}
         title="确认彻底重新翻译？"
-        description="忽略已有 OCR 与翻译缓存，从头重新解析与翻译整份文档。"
-        warning="此操作会重新调用 OCR 与翻译服务并消耗相应 API 额度。"
+        description="忽略已有分片与 OCR/翻译缓存，从头彻底重跑整份文档。如仅需常规重试（存在已完成分片缓存时自动复用），请在「翻译」标签页点击普通「重新 OCR」。"
+        warning="此操作会忽略缓存并重新调用 OCR 与翻译服务，消耗相应 API 额度。"
         confirmLabel="确认重新翻译"
         cancelLabel="取消"
         danger

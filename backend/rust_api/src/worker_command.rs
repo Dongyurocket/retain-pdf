@@ -1005,4 +1005,32 @@ mod tests {
             ],
         );
     }
+    #[test]
+    fn splitter_stage_spec_and_command_match_python_contract() {
+        let config = test_config();
+        let request = build_request(WorkflowKind::Ocr);
+        let paths = build_paths(config.as_ref());
+        let intervals = [(0, 10), (10, 19)];
+        let cmd = build_worker_stage_command(&config.worker_command_runtime(), &request, &paths,
+            WorkerStageCommand::SplitPaddleChunks {
+                source_pdf_path: Path::new("/tmp/source.pdf"), output_dir: Path::new("/tmp/chunks"),
+                manifest_path: Path::new("/tmp/chunks/chunks.manifest.json"), pages_per_chunk: 20,
+                max_chunk_bytes: 52428800, reserve_tail_bytes: 128, reuse_intervals: Some(&intervals),
+            }).unwrap();
+        assert_eq!(cmd[0], config.python_bin);
+        assert_eq!(cmd[1], "-u");
+        assert!(cmd[2].ends_with("run_split_paddle_chunks.py"));
+        assert_eq!(cmd[3], "--spec");
+        let spec = read_spec_from_command(&cmd);
+        assert_eq!(spec["schema_version"], "split-paddle-chunks.stage.v1");
+        assert_eq!(spec["stage"], "split_paddle_chunks");
+        assert_eq!(spec["inputs"]["source_pdf"], "/tmp/source.pdf");
+        assert_eq!(spec["outputs"]["output_dir"], "/tmp/chunks");
+        assert_eq!(spec["outputs"]["manifest_path"], "/tmp/chunks/chunks.manifest.json");
+        assert_eq!(spec["params"]["pages_per_chunk"], 20);
+        assert_eq!(spec["params"]["max_chunk_bytes"], 52428800);
+        assert_eq!(spec["params"]["reserve_tail_bytes"], 128);
+        assert_eq!(spec["params"]["reuse_intervals"], serde_json::json!([[0,10],[10,19]]));
+    }
+
 }

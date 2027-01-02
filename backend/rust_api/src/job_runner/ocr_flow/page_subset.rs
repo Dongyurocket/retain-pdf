@@ -67,6 +67,7 @@ pub(super) fn prepare_uploaded_source_pdf(
     })
 }
 
+#[cfg(test)]
 pub(super) fn write_page_subset(
     source_path: &Path,
     page_numbers: &[u32],
@@ -105,56 +106,13 @@ fn write_page_subset_document(
 }
 
 fn parse_page_ranges(spec: &str, total_pages: u32) -> Result<Vec<u32>> {
-    if total_pages == 0 {
-        return Err(anyhow!("source pdf has no pages"));
-    }
-    if spec.trim().is_empty() {
-        return Ok((1..=total_pages).collect());
-    }
-
-    let mut pages = BTreeSet::new();
-    for raw_part in spec.split(',') {
-        let part = raw_part.trim();
-        if part.is_empty() {
-            continue;
-        }
-        if let Some((start_raw, end_raw)) = part.split_once('-') {
-            let start = parse_page_number(start_raw, total_pages, spec)?;
-            let end = parse_page_number(end_raw, total_pages, spec)?;
-            if start > end {
-                return Err(anyhow!(
-                    "invalid page range '{part}' in '{spec}': start > end"
-                ));
-            }
-            for page in start..=end {
-                pages.insert(page);
-            }
-            continue;
-        }
-        pages.insert(parse_page_number(part, total_pages, spec)?);
-    }
-
-    if pages.is_empty() {
-        return Err(anyhow!("page_ranges '{spec}' did not resolve to any page"));
-    }
-    Ok(pages.into_iter().collect())
-}
-
-fn parse_page_number(raw: &str, total_pages: u32, spec: &str) -> Result<u32> {
-    let value = raw
-        .trim()
-        .parse::<u32>()
-        .with_context(|| format!("invalid page number '{raw}' in '{spec}'"))?;
-    if value == 0 || value > total_pages {
-        return Err(anyhow!(
-            "page number '{value}' is out of bounds for total_pages={total_pages}"
-        ));
-    }
-    Ok(value)
+    crate::models::domain::PageSelection::parse(spec, total_pages)
+        .map(|selection| selection.selected_pages)
+        .map_err(anyhow::Error::msg)
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use lopdf::content::{Content, Operation};
     use lopdf::{dictionary, Object, Stream};
@@ -169,7 +127,7 @@ mod tests {
         dir
     }
 
-    fn build_test_pdf(path: &Path, page_count: u32) {
+    pub(in crate::job_runner::ocr_flow) fn build_test_pdf(path: &Path, page_count: u32) {
         let mut doc = Document::with_version("1.5");
         let pages_id = doc.new_object_id();
         let font_id = doc.add_object(dictionary! {
@@ -288,5 +246,18 @@ mod tests {
 
         assert!(!prepared.is_subset());
         assert_eq!(prepared.provider_page_ranges(), "all");
+    }
+
+    #[test]
+    fn synthetic_1169_page_pdf_retains_four_digit_subset_pages() {
+        let dir = temp_dir("page-subset-1169");
+        let path = dir.join("book.pdf");
+        build_test_pdf(&path, 1169);
+        let source =
+            prepare_uploaded_source_pdf(&path, &dir.join("selected"), "1000-1169").unwrap();
+        assert_eq!(source.total_pages, 1169);
+        assert_eq!(source.selected_pages, (1000..=1169).collect::<Vec<_>>());
+        assert_eq!(Document::load(&source.path).unwrap().get_pages().len(), 170);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

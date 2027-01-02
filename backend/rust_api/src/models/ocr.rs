@@ -164,6 +164,8 @@ pub struct OcrProviderErrorInfo {
     pub operator_hint: Option<String>,
     pub trace_id: Option<String>,
     pub http_status: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after_secs: Option<u64>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]

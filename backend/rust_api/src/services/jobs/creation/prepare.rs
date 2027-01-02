@@ -3,8 +3,9 @@ use crate::models::domain::{JobSnapshot, ResolvedJobSpec, UploadRecord, Workflow
 use crate::models::request::CreateJobInput;
 use crate::services::glossaries::resolve_task_glossary_request;
 use crate::services::job_validation::{
-    reject_encrypted_credentials, resolve_job_credentials, validate_mineru_upload_limits,
-    validate_ocr_provider_request, validate_provider_credentials, validate_render_options,
+    reject_encrypted_credentials, resolve_job_credentials, validate_ocr_provider_request,
+    validate_provider_credentials, validate_provider_submission_limits_with_default_base_url,
+    validate_render_options,
     validate_translation_credentials,
 };
 use crate::storage_paths::resolve_data_path;
@@ -96,6 +97,7 @@ pub(super) fn prepare_ocr_input(
     upload: Option<&UploadRecord>,
 ) -> Result<PreparedOcrInput, AppError> {
     let mut input = input.clone();
+    input.workflow = WorkflowKind::Ocr;
     resolve_job_credentials(&mut input)?;
     validate_ocr_provider_request(&input)?;
     if upload.is_none() && input.source.source_url.trim().is_empty() {
@@ -105,10 +107,15 @@ pub(super) fn prepare_ocr_input(
     }
 
     let mut resolved = ResolvedJobSpec::from_input(input.clone());
-    resolved.workflow = WorkflowKind::Ocr;
     if let Some(upload) = upload {
         resolved.source.upload_id = upload.upload_id.clone();
-        validate_mineru_upload_limits(&input, upload, ctx.config.provider_limits, false)?;
+        validate_provider_submission_limits_with_default_base_url(
+            &input,
+            upload,
+            ctx.config.provider_limits,
+            ctx.config.paddle_runtime.over_999_chunking_enabled,
+            &ctx.config.paddle_runtime.default_base_url,
+        )?;
     }
     Ok(PreparedOcrInput { spec: resolved })
 }
@@ -123,14 +130,12 @@ fn require_translation_upload(
     validate_provider_credentials(input)?;
     validate_render_options(input)?;
     let upload = load_upload_or_404(ctx.db, &input.source.upload_id)?;
-    validate_mineru_upload_limits(
+    validate_provider_submission_limits_with_default_base_url(
         input,
         &upload,
         ctx.config.provider_limits,
-        matches!(
-            &input.workflow,
-            WorkflowKind::Book | WorkflowKind::Translate
-        ),
+        ctx.config.paddle_runtime.over_999_chunking_enabled,
+        &ctx.config.paddle_runtime.default_base_url,
     )?;
     Ok(upload)
 }

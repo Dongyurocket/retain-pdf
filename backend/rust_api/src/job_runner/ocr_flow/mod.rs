@@ -23,12 +23,17 @@ mod mineru_polling;
 mod mineru_retry;
 mod mineru_status_handlers;
 mod paddle;
+pub(crate) mod paddle_cache;
+mod paddle_splitter;
+mod paddle_chunks;
 mod paddle_errors;
 mod paddle_markdown;
 mod paddle_payload;
 mod paddle_retry;
 #[cfg(test)]
 mod paddle_retry_tests;
+#[cfg(test)]
+mod paddle_chunking_tests;
 mod page_subset;
 mod polling;
 mod provider_result;

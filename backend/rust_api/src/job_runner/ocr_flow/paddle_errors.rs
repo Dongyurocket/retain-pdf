@@ -17,6 +17,7 @@ pub(super) fn attach_paddle_runtime_error(
         return err;
     }
     let info = OcrProviderErrorInfo {
+        retry_after_secs: None,
         category: match stage {
             "download" => OcrErrorCategory::ResultDownloadFailed,
             "poll" => OcrErrorCategory::ProviderFailed,

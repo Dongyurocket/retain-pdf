@@ -3,7 +3,7 @@ use crate::models::domain::JobSnapshot;
 use crate::models::request::CreateJobInput;
 use crate::services::job_launcher::start_new_job_execution;
 
-use super::super::validate_mineru_upload_limits;
+use super::super::validate_provider_submission_limits_with_default_base_url;
 use super::context::BundleBuildDeps;
 use super::job_builders::build_translation_job_snapshot_in_memory;
 use super::upload::{
@@ -51,11 +51,16 @@ fn finish_bundle_job(
     stored: crate::models::domain::UploadRecord,
 ) -> Result<JobSnapshot, AppError> {
     request.source.upload_id = stored.upload_id.clone();
-    validate_mineru_upload_limits(
+    validate_provider_submission_limits_with_default_base_url(
         request,
         &stored,
         ctx.submit.snapshot.config.provider_limits,
-        request.workflow == crate::models::domain::WorkflowKind::Book,
+        ctx.submit
+            .snapshot
+            .config
+            .paddle_runtime
+            .over_999_chunking_enabled,
+        &ctx.submit.snapshot.config.paddle_runtime.default_base_url,
     )?;
     let (job, job_paths) = build_translation_job_snapshot_in_memory(&ctx.submit.snapshot, request)?;
     start_new_job_execution(&ctx.submit.launcher, job, &job_paths)

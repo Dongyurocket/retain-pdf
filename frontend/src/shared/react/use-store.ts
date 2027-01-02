@@ -15,6 +15,11 @@ const snapshotCache = new WeakMap();
 function cachedSnapshot(store) {
   if (!snapshotCache.has(store)) {
     snapshotCache.set(store, store.getSnapshot());
+    if (typeof store.subscribe === "function") {
+      store.subscribe((snapshot) => {
+        snapshotCache.set(store, snapshot);
+      });
+    }
   }
   return snapshotCache.get(store);
 }

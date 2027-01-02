@@ -47,11 +47,15 @@ pub struct RetentionSettings {
     pub events_retention_days: u64,
     pub orphan_upload_retention_hours: u64,
     pub derived_cache_retention_days: u64,
+    pub paddle_chunk_cache_ttl_days: u64,
+    pub paddle_chunk_cache_max_bytes: u64,
 }
 
 impl RetentionSettings {
     pub fn from_env() -> Self {
         Self {
+            paddle_chunk_cache_ttl_days: env_u64_allow_zero("RUST_API_PADDLE_CHUNK_CACHE_TTL_DAYS", 7),
+            paddle_chunk_cache_max_bytes: env_u64_allow_zero("RUST_API_PADDLE_CHUNK_CACHE_MAX_BYTES", 5368709120),
             events_retention_days: env_u64_allow_zero("RUST_API_EVENTS_RETENTION_DAYS", 30),
             orphan_upload_retention_hours: env_u64_allow_zero(
                 "RUST_API_ORPHAN_UPLOAD_RETENTION_HOURS",
@@ -104,6 +108,7 @@ pub fn log_startup_settings(settings: &RetentionSettings) {
 /// repeatedly - each call re-evaluates retention windows against the
 /// current time, and the underlying deletes are idempotent.
 pub fn run_cleanup_once(settings: &RetentionSettings, db: &Db, data_root: &Path) -> Result<()> {
+    crate::job_runner::cleanup_paddle_chunk_cache(data_root, settings.paddle_chunk_cache_ttl_days, settings.paddle_chunk_cache_max_bytes)?;
     let expired_idempotency_keys =
         db.delete_expired_idempotency_keys(chrono::Utc::now())?;
     if expired_idempotency_keys > 0 {
@@ -377,6 +382,8 @@ mod tests {
             events_retention_days: 0,
             orphan_upload_retention_hours: 0,
             derived_cache_retention_days: 0,
+            paddle_chunk_cache_ttl_days: 0,
+            paddle_chunk_cache_max_bytes: 0,
         };
         let guard = protect_job_from_cleanup("job-prot");
         run_cleanup_once(&settings, &db, &data_root).unwrap();

@@ -16,6 +16,8 @@ mod job;
 mod library;
 #[path = "models/ocr.rs"]
 mod ocr;
+#[path = "models/page_selection.rs"]
+mod page_selection;
 #[path = "models/public_contract.rs"]
 mod public_contract;
 #[path = "models/redaction.rs"]

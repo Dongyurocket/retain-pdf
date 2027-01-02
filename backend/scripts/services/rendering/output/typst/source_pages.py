@@ -37,13 +37,16 @@ def append_overlay_page_source(
     translated_items: list[dict],
     block_builder: BuildTypstBlockFn,
 ) -> None:
+    del page_count
     render_blocks = build_render_blocks(translated_items, page_width=page_width, page_height=page_height)
-    lines.append(f"#set page(width: {page_width}pt, height: {page_height}pt, margin: 0pt, fill: none)")
+    # Use flat sibling #page(...)[...] calls instead of top-level #set page(...) + #pagebreak():
+    # top-level #set page(...) nests the rest of the document inside a recursive StyledElem chain
+    # and overflows Typst's Windows main-thread stack at >= ~600 pages (0xC00000FD).
+    lines.append(f"#page(width: {page_width}pt, height: {page_height}pt, margin: 0pt, fill: none)[")
     for index, block in enumerate(render_blocks):
         block_id = f"p{page_index}_{block.block_id}_{index}"
         lines.append(block_builder(block_id, block))
-    if page_index + 1 < page_count:
-        lines.append("#pagebreak()")
+    lines.append("]")
 
 
 def append_background_page_source(
@@ -58,17 +61,17 @@ def append_background_page_source(
     translated_items: list[dict],
     block_builder: BuildTypstBlockFn,
 ) -> None:
+    del page_count
     render_blocks = build_render_blocks(translated_items, page_width=page_width, page_height=page_height)
     safe_source_rel = escape_typst_string(str(source_rel).replace("\\", "/"))
-    lines.append(f"#set page(width: {page_width}pt, height: {page_height}pt, margin: 0pt, fill: none)")
+    lines.append(f"#page(width: {page_width}pt, height: {page_height}pt, margin: 0pt, fill: none)[")
     lines.append(
         f'#place(top + left, dx: 0pt, dy: 0pt, image("{safe_source_rel}", page: {source_page_idx + 1}, width: {page_width}pt))'
     )
     for index, block in enumerate(render_blocks):
         block_id = f"bgp{page_index}_{block.block_id}_{index}"
         lines.append(block_builder(block_id, block))
-    if page_index + 1 < page_count:
-        lines.append("#pagebreak()")
+    lines.append("]")
 
 
 def build_book_overlay_source_lines(

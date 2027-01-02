@@ -200,6 +200,18 @@ pub(super) fn test_deps(name: &str) -> ProcessRuntimeDeps {
     )
 }
 
+pub(super) fn reopen_test_deps(config: Arc<AppConfig>) -> ProcessRuntimeDeps {
+    let data = config.data_root.clone();
+    let db = Arc::new(Db::new(config.jobs_db_path.clone(), data));
+    db.init().unwrap();
+    ProcessRuntimeDeps::new(
+        config,
+        db,
+        Arc::new(RwLock::new(HashSet::new())),
+        Arc::new(Semaphore::new(4)),
+    )
+}
+
 fn child_and_parent(deps: &ProcessRuntimeDeps) -> JobRuntimeState {
     let mut parent = JobSnapshot::new("book".into(), CreateJobInput::default(), vec![]);
     parent.status = JobStatusKind::Failed;

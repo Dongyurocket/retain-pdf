@@ -4,9 +4,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde_json::json;
 
-use crate::models::api::{
-    is_sensitive_option_key, sensitive_values, strip_sensitive_option_keys,
-};
+use crate::models::api::{is_sensitive_option_key, sensitive_values, strip_sensitive_option_keys};
 use crate::models::domain::ResolvedJobSpec;
 use crate::ocr_provider::provider_public_definitions;
 use crate::ocr_provider::{
@@ -110,7 +108,8 @@ pub(crate) fn write_translate_stage_spec(
     ensure_specs_dir(job_paths)?;
     let spec_path = translate_stage_spec_path(job_paths);
     let secrets = sensitive_values(request);
-    let mut translation_options = strip_sensitive_option_keys(&request.translation.options, &secrets);
+    let mut translation_options =
+        strip_sensitive_option_keys(&request.translation.options, &secrets);
     if request.ocr.no_cache {
         translation_options.insert("bypass_cache".to_string(), serde_json::Value::Bool(true));
     }
@@ -510,7 +509,10 @@ mod tests {
                     "{label} leaked secret {secret}: {text}"
                 );
             }
-            assert!(text.contains("keep-header"), "{label} must keep safe header");
+            assert!(
+                text.contains("keep-header"),
+                "{label} must keep safe header"
+            );
         }
 
         let _ = fs::remove_dir_all(root);
@@ -540,4 +542,27 @@ mod tests {
 
         let _ = fs::remove_dir_all(root);
     }
+}
+
+pub(crate) fn write_split_paddle_chunks_stage_spec(
+    job_paths: &JobPaths,
+    source_pdf: &Path,
+    output_dir: &Path,
+    manifest_path: &Path,
+    pages_per_chunk: u32,
+    max_chunk_bytes: u64,
+    reserve_tail_bytes: u64,
+    reuse_intervals: Option<&[(u32, u32)]>,
+) -> Result<PathBuf> {
+    ensure_specs_dir(job_paths)?;
+    let path = job_paths.specs_dir.join("split_paddle_chunks.spec.json");
+    let payload = json!({
+        "schema_version": "split-paddle-chunks.stage.v1", "stage": "split_paddle_chunks",
+        "inputs": { "source_pdf": source_pdf },
+        "outputs": { "output_dir": output_dir, "manifest_path": manifest_path },
+        "params": { "pages_per_chunk": pages_per_chunk, "max_chunk_bytes": max_chunk_bytes,
+            "reserve_tail_bytes": reserve_tail_bytes, "reuse_intervals": reuse_intervals }
+    });
+    fs::write(&path, serde_json::to_vec_pretty(&payload)?)?;
+    Ok(path)
 }
